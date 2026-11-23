@@ -1369,7 +1369,13 @@ fn half_sent_upload(home: &Home, w: &mut Wire, book: &str, bytes: &[u8]) -> (Str
 #[test]
 fn an_upload_in_flight_finishes_before_the_close_is_answered() {
     let home = Home::new("close-upload");
-    let server = Server::start_with(&home, &["--answer-grace", "500", "--timers", "10"]);
+    // The grace is counted from the start of the close, and a request not
+    // whole when it runs out is cut (that is what
+    // `an_upload_still_arriving_when_the_grace_runs_out_is_cut_however_active_it_is`
+    // shows). This test is about an upload that is finished in time, so the
+    // grace is far longer than the 300 ms wait below plus any slowness of
+    // the machine: a short one made a slow runner cut the upload.
+    let server = Server::start_with(&home, &["--answer-grace", "60000", "--timers", "10"]);
     home.create(A, "USD");
     let mut w = Wire::new(&home, A);
     w.initialize("uploader");

@@ -547,7 +547,7 @@ impl AppServer {
     /// still opening companies, or waiting for another server to finish
     /// (local.rs INVARIANT 1), is waited for and not given up on; `Err`
     /// only when it has exited (INVARIANT 8), or when a host or another
-    /// live app server has held the books for [`LOST_AFTER`], the same
+    /// live app server has held the books for `LOST_AFTER`, the same
     /// one all that time (the start lost the race: a second window, two
     /// starts at once): this server is then stopped and the words are
     /// [`ANOTHER_HAS_THEM`]. A server that is only finishing, a closing

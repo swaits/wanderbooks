@@ -733,11 +733,11 @@ fn a_set_found_by_many_roads_and_junk_around_it_is_skipped() {
     assert_eq!(v.head, s.head());
     assert_eq!(v.book.as_deref(), Some("acme"));
 
-    // Junk in the set: a file no manifest number has, and (on unix) a
-    // name no program can read as text. Neither is a manifest; the next
-    // backup numbers past both.
+    // Junk in the set: a file no manifest number has, and (where the file
+    // system takes one; macOS refuses it) a name no program can read as
+    // text. Neither is a manifest; the next backup numbers past both.
     std::fs::write(set_of(&disk).join("manifests/not-a-number.json"), b"junk").unwrap();
-    #[cfg(unix)]
+    #[cfg(all(unix, not(target_os = "macos")))]
     {
         use std::os::unix::ffi::OsStringExt;
         let name = std::ffi::OsString::from_vec(vec![0xff, 0xfe]);
@@ -1302,18 +1302,18 @@ fn a_key_file_that_is_not_a_key_is_refused_and_a_missing_one_is_forgotten() {
     assert!(BackupKey::load(&b).unwrap().is_none());
     BackupKey::forget(&b).unwrap();
 
-    // The file is a folder.
+    // The file is a folder. Linux says so; Windows (reading) and macOS and
+    // Windows (removing) say permission denied.
     std::fs::create_dir_all(b.join("local").join("backup-key.json")).unwrap();
-    let err = BackupKey::load(&b).unwrap_err();
-    assert!(
-        matches!(err, BackupError::Io(std::io::ErrorKind::IsADirectory)),
-        "{err:?}"
-    );
-    let err = BackupKey::forget(&b).unwrap_err();
-    assert!(
-        matches!(err, BackupError::Io(std::io::ErrorKind::IsADirectory)),
-        "{err:?}"
-    );
+    let refused = |err: BackupError| {
+        use std::io::ErrorKind::{IsADirectory, PermissionDenied};
+        assert!(
+            matches!(err, BackupError::Io(IsADirectory | PermissionDenied)),
+            "{err:?}"
+        );
+    };
+    refused(BackupKey::load(&b).unwrap_err());
+    refused(BackupKey::forget(&b).unwrap_err());
     std::fs::remove_dir_all(b.join("local").join("backup-key.json")).unwrap();
 
     // Not the words of a key.

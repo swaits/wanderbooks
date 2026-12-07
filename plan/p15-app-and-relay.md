@@ -1,7 +1,7 @@
 # P15: the app is the host, and web assistants reach it through a relay
 
 Status: **design, not started** (2026-11-20). Nothing here is built except
-the throwaway trial server (`~/Code/wb-connect-trial`, outside this repo).
+a throwaway trial server outside this repo (removed 2026-12-07).
 The owner's decisions below were given on 2026-11-20 through the question
 tool; the rest is the lead's proposal and is marked so.
 
@@ -563,7 +563,7 @@ books a unique id at creation.
 
 - **muse.ai.** No report of a self-hosted server working with it;
   guides disagree on how a custom connector is added. Ten minutes with
-  the owner's account against the trial server settles it.
+  the owner's account against a test server settles it.
 - **Claude on the web asks some people to reconnect daily** (open
   reports, the newest 2026-11-16, unanswered). It may not be ours to
   fix.

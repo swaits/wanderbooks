@@ -1,12 +1,14 @@
 # The viewer's fonts
 
 Every font the viewer draws with is in this folder or in
-`crates/ledger-import/fonts/` (the PDFs' fonts, which the viewer shares),
-each beside its licence. `theme.rs` (`font_definitions`) names them all;
-egui's own default font set is switched off, since it includes Ubuntu
-Light under the Ubuntu Font Licence 1.0, which Debian and Fedora class as
-non-free. `deny.toml` does not allow that licence, so the crate that
-carries it (`epaint_default_fonts`) cannot come back unnoticed.
+`crates/ledger-import/fonts/` (the PDFs' fonts, which the viewer shares
+via `ledger_import::fonts::FALLBACKS`), each beside its licence. Both
+`ui/theme.rs` (`bundled_fonts`, GPUI) and `theme.rs` (`font_definitions`,
+egui) name them all; egui's own default font set is switched off, since
+it includes Ubuntu Light under the Ubuntu Font Licence 1.0, which Debian
+and Fedora class as non-free. `deny.toml` does not allow that licence,
+so the crate that carries it (`epaint_default_fonts`) cannot come back
+unnoticed.
 
 | File | What it draws | Licence | From |
 |---|---|---|---|

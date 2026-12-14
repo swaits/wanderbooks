@@ -32,6 +32,8 @@ use gpui::{AppContext, Bounds, WindowBounds, WindowOptions, px, size};
 
 /// Open the window and run until it closes.
 pub fn run(launch: Launch) -> Result<(), Box<dyn std::error::Error>> {
+    let result = std::rc::Rc::new(std::cell::Cell::new(Ok(())));
+    let startup = result.clone();
     gpui_platform::application().run(move |cx| {
         input::bind_keys(cx);
         if let Err(e) = theme::install_fonts(cx) {
@@ -59,11 +61,11 @@ pub fn run(launch: Launch) -> Result<(), Box<dyn std::error::Error>> {
                 view
             });
             if let Err(e) = opened.await {
-                eprintln!("the window could not be opened: {e}");
+                startup.set(Err(format!("the window could not be opened: {e}").into()));
                 cx.update(|cx| cx.quit());
             }
         })
         .detach();
     });
-    Ok(())
+    result.replace(Ok(()))
 }

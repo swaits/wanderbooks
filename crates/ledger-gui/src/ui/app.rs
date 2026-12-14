@@ -82,6 +82,7 @@ pub struct Tab {
     pub nav: Nav,
     /// Its pages' state (what is expanded, what was copied, ranges).
     pub pages: PageState,
+    scroll: ScrollHandle,
     /// Updates taken from the loader, for "Live · N updates".
     pub updates: usize,
     /// Its agent dock, when the viewer offers one (INVARIANT 5).
@@ -102,6 +103,7 @@ impl Tab {
             error: None,
             nav: Nav::new(Route::Overview),
             pages: PageState::default(),
+            scroll: ScrollHandle::new(),
             updates: 0,
             dock: None,
             _dock_events: None,
@@ -122,6 +124,7 @@ impl Tab {
             error: None,
             nav: Nav::new(Route::Overview),
             pages: PageState::default(),
+            scroll: ScrollHandle::new(),
             updates: 0,
             dock: None,
             _dock_events: None,
@@ -146,6 +149,10 @@ impl Tab {
             }
         }
         any
+    }
+
+    fn can_reload(&self) -> bool {
+        self.loader.is_some() || self.error.is_some()
     }
 
     /// Start over: a new loader over the same books (INVARIANT 4).
@@ -197,7 +204,6 @@ pub struct WbApp {
     active: usize,
     mode: Mode,
     focus: FocusHandle,
-    scroll: ScrollHandle,
     wake: Wake,
     /// The books server the window runs, if it runs one (serving.rs).
     serving: crate::serving::Serving,
@@ -322,7 +328,6 @@ impl WbApp {
             active: 0,
             mode: Mode::Light,
             focus: cx.focus_handle(),
-            scroll: ScrollHandle::new(),
             wake,
             serving: crate::serving::Serving::off(),
             first_run: false,
@@ -680,7 +685,7 @@ impl WbApp {
     pub fn go(&mut self, r: Route, cx: &mut Context<Self>) {
         if let Some(t) = self.tab_mut() {
             t.nav.go(r);
-            self.scroll.set_offset(gpui::point(px(0.0), px(0.0)));
+            t.scroll.set_offset(gpui::point(px(0.0), px(0.0)));
             cx.notify();
         }
     }
@@ -690,6 +695,7 @@ impl WbApp {
             && t.nav.can_back()
         {
             t.nav.back();
+            t.scroll.set_offset(gpui::point(px(0.), px(0.)));
             cx.notify();
         }
     }
@@ -699,6 +705,7 @@ impl WbApp {
             && t.nav.can_forward()
         {
             t.nav.forward();
+            t.scroll.set_offset(gpui::point(px(0.), px(0.)));
             cx.notify();
         }
     }
@@ -706,7 +713,9 @@ impl WbApp {
     /// Reload the front tab's books (INVARIANT 4).
     pub fn reload(&mut self, cx: &mut Context<Self>) {
         let wake = self.wake.clone();
-        if let Some(t) = self.tab_mut() {
+        if let Some(t) = self.tab_mut()
+            && t.can_reload()
+        {
             t.reload(wake);
             cx.notify();
         }
@@ -1043,8 +1052,7 @@ impl WbApp {
                 "reload",
                 icon::ARROW_CLOCKWISE,
                 "Reload the books (Ctrl+R)",
-                self.tab()
-                    .is_some_and(|t| t.loader.is_some() || t.error.is_some()),
+                self.tab().is_some_and(Tab::can_reload),
                 p,
                 cx.listener(|this, _, _, cx| this.reload(cx)),
             ))
@@ -1468,7 +1476,7 @@ impl Render for WbApp {
                                     .id("page-scroll")
                                     .role(Role::Main)
                                     .aria_label("Page")
-                                    .track_scroll(&self.scroll)
+                                    .when_some(self.tab(), |el, tab| el.track_scroll(&tab.scroll))
                                     .flex_1()
                                     .min_h(px(0.0))
                                     .w_full()

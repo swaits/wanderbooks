@@ -310,3 +310,30 @@ fn real_books_load_and_reload_through_the_loader(cx: &mut TestAppContext) {
     assert!(cx.debug_bounds("load-error").is_some());
     assert!(cx.debug_bounds("load-retry").is_some());
 }
+
+#[gpui::test]
+fn page_scroll_belongs_to_the_company(cx: &mut TestAppContext) {
+    let (_dir, books) = demo_books();
+    let (view, cx) =
+        cx.add_window_view(move |_, cx| WbApp::with_books(vec![books.clone(), books], cx));
+    cx.simulate_resize(size(px(1024.), px(480.)));
+    cx.run_until_parked();
+    let top = |cx: &mut VisualTestContext| cx.debug_bounds("overview").unwrap().top();
+    let initial = top(cx);
+    cx.simulate_event(gpui::ScrollEvent {
+        position: gpui::point(px(520.), px(310.)),
+        delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(-120.))),
+        modifiers: Default::default(),
+        touch_phase: gpui::TouchPhase::Moved,
+        source: gpui::ScrollSource::Pointer,
+    });
+    cx.run_until_parked();
+    let scrolled = top(cx);
+    assert!(scrolled < initial);
+    view.update(cx, |app, cx| app.activate(1, cx));
+    cx.run_until_parked();
+    assert_eq!(top(cx), initial);
+    view.update(cx, |app, cx| app.activate(0, cx));
+    cx.run_until_parked();
+    assert_eq!(top(cx), scrolled);
+}

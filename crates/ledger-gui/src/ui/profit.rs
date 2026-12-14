@@ -11,12 +11,12 @@ use super::kit::{self, OnPick};
 use super::page::PageCx;
 use super::theme::Palette;
 use crate::fmt;
+use crate::icons as icon;
 use crate::nav::{ReportKind, Route};
 use crate::pages::accounts::RegisterRange;
 use crate::pages::profit::{self as model, SpendRow, pct};
 use crate::pages::reports::Range;
 use chrono::Months;
-use egui_phosphor::regular as icon;
 use gpui::prelude::FluentBuilder;
 use gpui::{
     AnyElement, Context, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement, Role,

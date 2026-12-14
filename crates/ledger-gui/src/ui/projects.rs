@@ -15,12 +15,12 @@ use super::parties::{
 };
 use super::theme::Palette;
 use crate::fmt;
+use crate::icons as icon;
 use crate::nav::Route;
 use crate::pages::projects::{
     self as model, CONTRIBUTION_NOTE, PageFigures, Snap, Standing, kind_words, listed,
     project_events,
 };
-use egui_phosphor::regular as icon;
 use gpui::prelude::FluentBuilder;
 use gpui::{
     AnyElement, Bounds, Context, Hsla, InteractiveElement, IntoElement, ParentElement, PathBuilder,

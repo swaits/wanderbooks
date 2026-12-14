@@ -11,10 +11,10 @@ use super::kit::{self, OnPick};
 use super::page::PageCx;
 use super::theme::Palette;
 use crate::fmt;
+use crate::icons as icon;
 use crate::nav::Route;
 use crate::pages::accounts::RegisterRange;
 use crate::pages::cash::{self as model, Runway};
-use egui_phosphor::regular as icon;
 use gpui::prelude::FluentBuilder;
 use gpui::{
     AnyElement, Context, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement, Role,

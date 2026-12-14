@@ -11,9 +11,9 @@ use super::page::PageCx;
 use super::theme::Palette;
 use crate::books::{Books, Severity};
 use crate::fmt;
+use crate::icons as icon;
 use crate::nav::{ReportKind, Route};
 use crate::pages::reports::Range;
-use egui_phosphor::regular as icon;
 use gpui::prelude::FluentBuilder;
 use gpui::{
     AnyElement, Context, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement, Role,

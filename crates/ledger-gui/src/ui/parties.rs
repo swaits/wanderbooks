@@ -16,13 +16,13 @@ use super::page::PageCx;
 use super::theme::Palette;
 use crate::books::{Books, PartyFlow, PartyInfo};
 use crate::fmt;
+use crate::icons as icon;
 use crate::nav::{ReportKind, Route};
 use crate::pages::parties::{
     self as model, Sort, W9Status, in_kind_text, listed_sub, masked_tin, role_counts, role_label,
     roles_text, sorted, tin_on_file, w9_status,
 };
 use chrono::Datelike;
-use egui_phosphor::regular as icon;
 use gpui::prelude::FluentBuilder;
 use gpui::{
     AnyElement, AppContext, ClipboardItem, Context, Div, Entity, FontWeight, Hsla,

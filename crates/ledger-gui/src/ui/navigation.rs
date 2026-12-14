@@ -25,8 +25,8 @@ use super::app::{Tab, WbApp, section_key};
 use super::kit;
 use super::page;
 use super::theme::{COMPACT_BELOW, Mode, Palette, RAIL_W, SIDEBAR_W, ui_font};
+use crate::icons as icon;
 use crate::nav::{Route, Section};
-use egui_phosphor::regular as icon;
 use gpui::prelude::FluentBuilder;
 use gpui::{
     AnyElement, AnyView, App, AppContext, ClipboardItem, Context, FontWeight, Hsla,

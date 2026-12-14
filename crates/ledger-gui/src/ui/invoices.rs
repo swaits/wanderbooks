@@ -10,12 +10,12 @@ use super::app::WbApp;
 use super::kit::{self, Kpi, Tone};
 use super::page::PageCx;
 use crate::fmt;
+use crate::icons as icon;
 use crate::nav::Route;
 use crate::pages::invoices::{
     Filter, Totals, bill_flags, details, head, invoice_pdf, issued_copy, items, route_of,
     status_text, tie_out, timeline_what, totals, visible,
 };
-use egui_phosphor::regular as icon;
 use gpui::prelude::FluentBuilder;
 use gpui::{
     AnyElement, Context, FontWeight, InteractiveElement, IntoElement, ParentElement, Role,

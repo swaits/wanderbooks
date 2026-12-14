@@ -12,6 +12,7 @@ use super::page::PageCx;
 use super::theme::Palette;
 use crate::books::{Books, EntryInfo};
 use crate::fmt;
+use crate::icons as icon;
 use crate::nav::Route;
 use crate::pages::entry::{
     attachment_facts, attachments_of, attachments_title, class_names, document_of, line_totals,
@@ -19,7 +20,6 @@ use crate::pages::entry::{
 };
 use crate::pages::journal::describe_any;
 use crate::pages::parties::{party_icon, roles_text};
-use egui_phosphor::regular as icon;
 use gpui::prelude::FluentBuilder;
 use gpui::{
     AnyElement, Context, Div, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement,

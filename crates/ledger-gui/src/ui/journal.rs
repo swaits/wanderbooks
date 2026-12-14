@@ -12,9 +12,9 @@ use super::page::PageCx;
 use super::theme::mono_font;
 use super::transactions::{Flash, Search, highlight, query, search_field};
 use crate::fmt;
+use crate::icons as icon;
 use crate::nav::Route;
 use crate::pages::journal::{event_for, own_hash, route_name, rows};
-use egui_phosphor::regular as icon;
 use gpui::prelude::FluentBuilder;
 use gpui::{
     AnyElement, Context, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement, Role,

@@ -12,10 +12,10 @@ use super::kit;
 use super::page::PageCx;
 use super::theme::Palette;
 use crate::fmt;
+use crate::icons as icon;
 use crate::nav::Route;
 use crate::pages::accounts::RegisterRange;
 use crate::pages::reconciliation::{Line, Standing, cleared_total, history, lines, standing};
-use egui_phosphor::regular as icon;
 use gpui::prelude::FluentBuilder;
 use gpui::{
     AnyElement, Context, FontWeight, InteractiveElement, IntoElement, ParentElement, Role,

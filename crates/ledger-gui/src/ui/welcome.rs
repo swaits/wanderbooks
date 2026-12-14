@@ -19,10 +19,10 @@ use super::input::TextField;
 use super::kit::{self, Tone};
 use super::owner_dialogs::field_colors;
 use super::theme::Palette;
+use crate::icons as icon;
 use crate::jobs::Wake;
 use crate::owner::{Agent, FirstRun, Owner};
 use crate::welcome::{MIN_PASSPHRASE, connect_agent, current_step, make_books};
-use egui_phosphor::regular as icon;
 use gpui::prelude::FluentBuilder;
 use gpui::{
     AnyElement, AppContext, Context, Entity, FontWeight, InteractiveElement, IntoElement,

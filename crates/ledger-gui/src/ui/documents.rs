@@ -14,9 +14,9 @@ use super::receipts::Shown;
 use super::theme::Palette;
 use crate::books::Books;
 use crate::fmt;
+use crate::icons as icon;
 use crate::nav::Route;
 use crate::pages::documents::{self as model, file_icon, subject_icon};
-use egui_phosphor::regular as icon;
 use gpui::prelude::FluentBuilder;
 use gpui::{
     AnyElement, AppContext, Context, Div, Entity, FontWeight, InteractiveElement, IntoElement,

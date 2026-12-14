@@ -12,11 +12,11 @@ use super::parties::{page_column, pair};
 use super::theme::Palette;
 use crate::books::Books;
 use crate::fmt;
+use crate::icons as icon;
 use crate::nav::Route;
 use crate::pages::company::{
     self as model, ConventionRow, DecisionRow, OwnersData, Vendor1099Badge,
 };
-use egui_phosphor::regular as icon;
 use gpui::prelude::FluentBuilder;
 use gpui::{
     AnyElement, ClipboardItem, Context, Div, FontWeight, InteractiveElement, IntoElement,

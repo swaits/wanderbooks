@@ -168,7 +168,7 @@ impl Section {
     }
 
     pub fn icon(self) -> &'static str {
-        use egui_phosphor::regular as i;
+        use crate::icons as i;
         match self {
             Section::Overview => i::SQUARES_FOUR,
             Section::Cash => i::BANK,

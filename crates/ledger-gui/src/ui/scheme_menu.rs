@@ -15,11 +15,11 @@
 use super::app::WbApp;
 use super::navigation::text_tooltip;
 use super::theme::{Mode, Palette};
+use crate::icons as icon;
 pub use crate::schemes::Filter as SchemeFilter;
 use crate::schemes::{self, Filter, Scheme};
 /// The schemes the menu lists (for tests and the shell).
 pub use crate::schemes::{OWN, families, own};
-use egui_phosphor::regular as icon;
 use gpui::prelude::FluentBuilder;
 use gpui::{
     AnyElement, Context, Hsla, InteractiveElement, IntoElement, MouseButton, ParentElement, Rgba,

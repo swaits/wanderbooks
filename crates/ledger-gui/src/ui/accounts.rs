@@ -15,10 +15,10 @@ use super::page::PageCx;
 use super::theme::Palette;
 use crate::books::Books;
 use crate::fmt;
+use crate::icons as icon;
 use crate::nav::Route;
 use crate::pages::accounts::{RegisterRange, chart_groups};
 use crate::pages::reconciliation::{Standing, reconcile_prompt, standing};
-use egui_phosphor::regular as icon;
 use gpui::prelude::FluentBuilder;
 use gpui::{
     AnyElement, ClipboardItem, Context, FontWeight, Hsla, InteractiveElement, IntoElement,

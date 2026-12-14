@@ -13,11 +13,11 @@ use super::page::{PageCx, PageState};
 use super::theme::Palette;
 use crate::books::{Books, EntryInfo};
 use crate::fmt;
+use crate::icons as icon;
 use crate::nav::Route;
 use crate::pages::transactions::{
     self as model, Cash, FILTERS, Filter, amount_text, badges, copy_items, sub_text,
 };
-use egui_phosphor::regular as icon;
 use gpui::prelude::FluentBuilder;
 use gpui::{
     AnyElement, AppContext, Context, Entity, FontWeight, InteractiveElement, IntoElement,

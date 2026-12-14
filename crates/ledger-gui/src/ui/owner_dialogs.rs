@@ -28,12 +28,12 @@ use super::app::WbApp;
 use super::input::{TextField, TextFieldColors, TextFieldEvent};
 use super::kit::{self, Tone};
 use super::theme::Palette;
+use crate::icons as icon;
 use crate::jobs::{Hold, Spawner, Wake};
 use crate::owner::{
     BackupState, NewerVersion, OLDER_BACKUP, Owner, PASSPHRASE_WARNING, RestorePlan, Secret,
     UpdateWaiting,
 };
-use egui_phosphor::regular as icon;
 use gpui::prelude::FluentBuilder;
 use gpui::{
     AnyElement, AppContext, Context, Entity, FontWeight, InteractiveElement, IntoElement,

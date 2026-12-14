@@ -1,6 +1,9 @@
 use chrono::Datelike;
 use gpui::prelude::*;
-use gpui::{HeadlessAppContext, Modifiers, TestAppContext, VisualTestContext, px, size};
+use gpui::{
+    HeadlessAppContext, Modifiers, MouseButton, NavigationDirection, TestAppContext,
+    VisualTestContext, px, size,
+};
 use ledger_core::analysis::{Interval, balance_series, pnl_by_interval};
 use ledger_core::reports::{balance_sheet_as_of, profit_and_loss_for_period};
 use rust_decimal::Decimal;
@@ -391,4 +394,85 @@ fn headless_offscreen_fonts_and_phone_width_screenshot() {
             .save(&out)
             .expect("save 1440x920 control screenshot");
     }
+}
+
+fn press_button(cx: &mut VisualTestContext, selector: &'static str, button: MouseButton) {
+    cx.run_until_parked();
+    let at = cx
+        .debug_bounds(selector)
+        .unwrap_or_else(|| panic!("missing debug_bounds for selector `{selector}`"))
+        .center();
+    cx.simulate_mouse_down(at, button, Modifiers::none());
+    cx.simulate_mouse_up(at, button, Modifiers::none());
+    cx.run_until_parked();
+}
+
+/// One slot per drilldown; a new `Route` variant fails to compile here.
+fn drilldown_slot(route: &Route) -> Option<usize> {
+    match route {
+        Route::Overview => None,
+        Route::Cash => Some(0),
+        Route::Profit => Some(1),
+        Route::BalanceSheet => Some(2),
+        Route::ProfitAndLoss { .. } => Some(3),
+        Route::Receivables => Some(4),
+        Route::Payables => Some(5),
+        Route::Account(_) => Some(6),
+        Route::Entry(_) => Some(7),
+        Route::Journal => Some(8),
+    }
+}
+
+#[gpui::test]
+fn mouse_back_button_leaves_every_drilldown(cx: &mut TestAppContext) {
+    let model = OverviewModel::from_demo(build_demo_books(default_today()));
+    let month = model.monthly_bars.len() - 1;
+    let mut openers: Vec<&'static str> = model.kpis.iter().map(|k| k.id).collect();
+    openers.extend([
+        &*Box::leak(format!("bar-month-{month}").into_boxed_str()),
+        "expense-bar-0",
+        "cash-details-link",
+        "recent-row-0",
+        "full-journal-link",
+    ]);
+
+    let (view, cx) = cx.add_window_view(|_window, cx| OverviewApp::new(model, cx));
+    cx.simulate_resize(size(px(1440.0), px(2800.0)));
+    cx.run_until_parked();
+
+    let back = MouseButton::Navigate(NavigationDirection::Back);
+    let forward = MouseButton::Navigate(NavigationDirection::Forward);
+    let route = |cx: &mut VisualTestContext| view.read_with(cx, |v, _| v.route().clone());
+    let terminal_focused = |cx: &mut VisualTestContext| {
+        let handle = view.read_with(cx, |v, cx| v.terminal().read(cx).focus_handle().clone());
+        cx.update(|window, _| handle.is_focused(window))
+    };
+
+    // At the Overview, Back does nothing.
+    for target in ["top-bar", "kpi-cash", "terminal-dock"] {
+        press_button(cx, target, back);
+        assert_eq!(route(cx), Route::Overview, "Back at root over {target}");
+    }
+
+    let mut seen = HashSet::new();
+    for opener in openers {
+        for target in ["top-bar", "drilldown-panel", opener, "terminal-dock"] {
+            click_selector(cx, opener);
+            let opened = route(cx);
+            seen.insert(drilldown_slot(&opened).expect("opener drills down"));
+
+            // Terminal holds keyboard focus, wherever the pointer then is.
+            click_selector(cx, "terminal-dock");
+            assert!(terminal_focused(cx));
+
+            press_button(cx, target, forward);
+            assert_eq!(route(cx), opened, "Forward over {target} is left alone");
+
+            press_button(cx, target, back);
+            assert_eq!(route(cx), Route::Overview, "{opener}: Back over {target}");
+        }
+        // Over the terminal the press leaves its focus and input intact.
+        assert!(terminal_focused(cx));
+    }
+    assert_eq!(seen.len(), 9, "every drilldown was covered");
 }

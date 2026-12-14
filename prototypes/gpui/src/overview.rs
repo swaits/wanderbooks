@@ -12,8 +12,8 @@ use crate::theme::{Palette, ThemeMode, ui_font};
 use gpui::prelude::FluentBuilder;
 use gpui::{
     AppContext, ClipboardItem, Context, Entity, FocusHandle, Focusable, FontWeight,
-    InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Render, Role, ScrollHandle,
-    StatefulInteractiveElement, Styled, Window, div, px,
+    InteractiveElement, IntoElement, KeyDownEvent, MouseButton, NavigationDirection, ParentElement,
+    Render, Role, ScrollHandle, StatefulInteractiveElement, Styled, Window, div, px,
 };
 use std::sync::Arc;
 
@@ -1005,10 +1005,20 @@ impl Render for OverviewApp {
             .track_focus(&self.focus_handle)
             .on_key_down(cx.listener(Self::handle_root_key_down))
             .on_mouse_down(
-                gpui::MouseButton::Left,
+                MouseButton::Left,
                 cx.listener(|this, _ev, window, cx| {
                     window.focus(&this.focus_handle, cx);
                     cx.notify();
+                }),
+            )
+            // The mouse back button works as "Back to Overview" wherever the
+            // pointer is, the terminal dock included.
+            .on_mouse_down(
+                MouseButton::Navigate(NavigationDirection::Back),
+                cx.listener(|this, _ev, _window, cx| {
+                    if this.route != Route::Overview {
+                        this.navigate(Route::Overview, cx);
+                    }
                 }),
             )
             .font(ui_font(FontWeight::NORMAL))

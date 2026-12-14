@@ -111,8 +111,13 @@ pub fn file_name(name: &str, ext: &str) -> String {
 /// file beside any of that name (`name (1).ext`), never over one, never a
 /// part of it left under the name (ledger_store::saving).
 pub fn save(name: &str, ext: &str, bytes: &[u8]) -> Result<PathBuf, String> {
+    save_in(&downloads_dir(), name, ext, bytes)
+}
+
+/// Save to the destination captured when the export was requested.
+pub(crate) fn save_in(dir: &Path, name: &str, ext: &str, bytes: &[u8]) -> Result<PathBuf, String> {
     ledger_store::saving::save_new(
-        &downloads_dir(),
+        dir,
         &file_name(name, ext),
         &file_name("wanderbooks file", ext),
         bytes,

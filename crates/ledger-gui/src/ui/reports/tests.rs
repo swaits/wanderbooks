@@ -138,7 +138,6 @@ fn the_numbers_are_the_ledgers(_cx: &mut TestAppContext) {
 fn every_reports_interaction(cx: &mut TestAppContext) {
     let (_dir, books) = demo_books();
     let downloads = tempfile::tempdir().unwrap();
-    crate::export::set_downloads_dir(downloads.path().to_path_buf());
     let b = books.clone();
     let (view, cx) = cx.add_window_view(move |_, cx| WbApp::with_books(vec![b], cx));
     cx.simulate_resize(size(px(1440.0), px(4000.0)));
@@ -263,6 +262,9 @@ fn every_reports_interaction(cx: &mut TestAppContext) {
 
     // Save PDF: typeset, saved to the downloads folder (opened outside
     // tests), and the page says where.
+    view.update(cx, |app, _| {
+        app.tab_mut().unwrap().pages.reports.downloads = Some(downloads.path().into());
+    });
     click(cx, "report-pdf");
     cx.run_until_parked();
     let pdf = view.read_with(cx, |v, _| {
@@ -274,6 +276,7 @@ fn every_reports_interaction(cx: &mut TestAppContext) {
     else {
         panic!("no PDF: {pdf:?}")
     };
+    assert_eq!(path.parent(), Some(downloads.path()));
     assert!(std::fs::read(&path).unwrap().starts_with(b"%PDF"));
     assert!(drawn(cx, "report-pdf-status"));
     let _ = std::fs::remove_file(&path);
@@ -323,11 +326,11 @@ fn every_reports_interaction(cx: &mut TestAppContext) {
 fn switching_tabs_during_export_keeps_the_result_in_the_source_tab(cx: &mut TestAppContext) {
     let (_dir, books) = demo_books();
     let downloads = tempfile::tempdir().unwrap();
-    crate::export::set_downloads_dir(downloads.path().to_path_buf());
     let built = model::build(&books, ReportKind::ProfitAndLoss, &Setup::default());
     let (view, cx) =
         cx.add_window_view(move |_, cx| WbApp::with_books(vec![books.clone(), books], cx));
     view.update(cx, |app, cx| {
+        app.tab_mut().unwrap().pages.reports.downloads = Some(downloads.path().into());
         super::start_pdf(app, &built.table().unwrap(), &built.pdf, cx);
         app.activate(1, cx);
     });
@@ -336,7 +339,7 @@ fn switching_tabs_during_export_keeps_the_result_in_the_source_tab(cx: &mut Test
         assert_eq!(*app.tabs()[1].pages.reports.pdf.borrow(), Pdf::Idle);
         assert!(matches!(
             *app.tabs()[0].pages.reports.pdf.borrow(),
-            Pdf::Done { result: Ok(_), .. }
+            Pdf::Done { result: Ok(ref path), .. } if path.parent() == Some(downloads.path())
         ));
     });
 }

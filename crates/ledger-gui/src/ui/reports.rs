@@ -74,6 +74,8 @@ pub struct State {
     pub compare: Compare,
     pub open: Option<Menu>,
     pdf: Rc<RefCell<Pdf>>,
+    #[cfg(test)]
+    downloads: Option<std::path::PathBuf>,
     /// What was last copied: an amount's cell (row, column) or the table.
     pub copied: Option<Copied>,
     pub custom: Option<CustomFields>,
@@ -767,10 +769,19 @@ fn start_pdf(this: &mut WbApp, t: &Table, pdf: &PdfInfo, cx: &mut Context<WbApp>
     // move or close or a new export replaces the message.
     let progress = Rc::new(RefCell::new(Pdf::Making));
     tab.pages.reports.pdf = progress.clone();
+    #[cfg(test)]
+    let dir = tab
+        .pages
+        .reports
+        .downloads
+        .clone()
+        .expect("isolated test downloads");
+    #[cfg(not(test))]
+    let dir = crate::export::downloads_dir();
     let job = cx.background_executor().spawn(async move {
         let saved = ledger_import::statement_pdf(&statement, &meta)
             .map_err(|e| e.to_string())
-            .and_then(|bytes| crate::export::save(&name, "pdf", &bytes));
+            .and_then(|bytes| crate::export::save_in(&dir, &name, "pdf", &bytes));
         if let Ok(path) = &saved {
             open_saved(path);
         }

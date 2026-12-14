@@ -701,7 +701,16 @@ fn render_document(
         .child(facts)
         .child(links(pc, a, cx))
         .when_some(a.description.clone(), |d, desc| {
-            d.child(div().text_size(px(13.0)).text_color(p.muted).child(desc))
+            d.child(
+                div()
+                    .id("document-description")
+                    .debug_selector(|| "document-description".to_string())
+                    .role(Role::Note)
+                    .aria_label(desc.clone())
+                    .text_size(px(13.0))
+                    .text_color(p.muted)
+                    .child(desc),
+            )
         })
         .when(a.withdrawn_at.is_some(), |d| {
             d.child(kit::pill(
@@ -733,11 +742,15 @@ fn links(pc: &PageCx<'_>, a: &Attachment, cx: &mut Context<WbApp>) -> Div {
             .child("LINKED TO"),
     );
     if links.is_empty() {
+        let msg = "Nothing yet: filed on its own.";
         col = col.child(
             div()
+                .id("document-links-empty")
+                .role(Role::Status)
+                .aria_label(msg)
                 .text_size(px(12.5))
                 .text_color(p.muted)
-                .child("Nothing yet: filed on its own."),
+                .child(msg),
         );
     }
     for (i, s) in links.iter().enumerate() {
@@ -1313,7 +1326,14 @@ fn markdown_blocks(prefix: &str, src: &str, p: &Palette) -> Vec<AnyElement> {
                     .text_size(px(size))
                     .font_weight(weight)
                     .text_color(p.text)
-                    .child(selectable_text(block_id, content.text, styled, p.selected))
+                    .child(selectable_text_with_a11y(
+                        block_id,
+                        content.text,
+                        styled,
+                        p.selected,
+                        Role::Heading,
+                        Some(level),
+                    ))
                     .into_any_element();
                 wrap_quote(inner, quote, p)
             }
@@ -1358,7 +1378,14 @@ fn markdown_blocks(prefix: &str, src: &str, p: &Palette) -> Vec<AnyElement> {
                             .min_w(px(0.0))
                             .text_size(px(13.5))
                             .text_color(if quote > 0 { p.muted } else { p.text })
-                            .child(selectable_text(block_id, content.text, styled, p.selected)),
+                            .child(selectable_text_with_a11y(
+                                block_id,
+                                content.text,
+                                styled,
+                                p.selected,
+                                Role::ListItem,
+                                None,
+                            )),
                     )
                     .into_any_element();
                 wrap_quote(inner, quote, p)
@@ -1519,6 +1546,17 @@ fn selectable_text(
     styled: StyledText,
     selection_bg: Hsla,
 ) -> AnyElement {
+    selectable_text_with_a11y(id, raw, styled, selection_bg, Role::Label, None)
+}
+
+fn selectable_text_with_a11y(
+    id: impl Into<SharedString>,
+    raw: impl Into<SharedString>,
+    styled: StyledText,
+    selection_bg: Hsla,
+    role: Role,
+    level: Option<usize>,
+) -> AnyElement {
     let id: SharedString = id.into();
     let sel = id.clone();
     let raw: SharedString = raw.into();
@@ -1533,6 +1571,8 @@ fn selectable_text(
             raw,
             styled,
             selection_bg,
+            role,
+            level,
         })
         .into_any_element()
 }
@@ -1542,6 +1582,8 @@ struct SelectableText {
     raw: SharedString,
     styled: StyledText,
     selection_bg: Hsla,
+    role: Role,
+    level: Option<usize>,
 }
 
 impl Element for SelectableText {
@@ -1557,11 +1599,14 @@ impl Element for SelectableText {
     }
 
     fn a11y_role(&self) -> Option<gpui::accesskit::Role> {
-        Some(gpui::accesskit::Role::Label)
+        Some(self.role)
     }
 
     fn write_a11y_info(&self, node: &mut gpui::accesskit::Node) {
-        node.set_value(self.raw.to_string());
+        node.set_label(self.raw.to_string());
+        if let Some(level) = self.level {
+            node.set_level(level);
+        }
     }
 
     fn request_layout(
@@ -1833,11 +1878,16 @@ pub fn card(
     let docs = b.documents_for(subjects);
     let count = (!docs.is_empty())
         .then(|| kit::pill(docs.len().to_string(), p.muted, p.hover).into_any_element());
-    let body = if docs.is_empty() {
+    let body: AnyElement = if docs.is_empty() {
+        let empty_text = empty.to_string();
         div()
+            .id(SharedString::from(format!("{id}-empty")))
+            .role(Role::Status)
+            .aria_label(empty_text.clone())
             .text_size(px(13.0))
             .text_color(p.muted)
-            .child(empty.to_string())
+            .child(empty_text)
+            .into_any_element()
     } else {
         let mut col = div().w_full().flex().flex_col().gap(px(8.0));
         for (i, d) in docs.iter().enumerate() {
@@ -1882,12 +1932,16 @@ pub fn card(
                                 .truncate()
                                 .font_weight(FontWeight::SEMIBOLD),
                             )
-                            .child(
+                            .child({
+                                let sub = model::card_sub(b, d);
                                 div()
+                                    .id(SharedString::from(format!("{id}-{i}-sub")))
+                                    .role(Role::Note)
+                                    .aria_label(sub.clone())
                                     .text_size(px(11.5))
                                     .text_color(p.muted)
-                                    .child(model::card_sub(b, d)),
-                            )
+                                    .child(sub)
+                            })
                             .when(!chips.is_empty(), |c| {
                                 c.child(
                                     div()
@@ -1908,7 +1962,7 @@ pub fn card(
                     ),
             );
         }
-        col
+        col.into_any_element()
     };
     kit::titled_card(id, &p, title.to_string(), count, body).into_any_element()
 }

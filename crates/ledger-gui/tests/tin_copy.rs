@@ -137,8 +137,9 @@ fn gpui_masked_id_copies_only_on_request_and_fails_closed(cx: &mut gpui::TestApp
     );
     let check_masked = |cx: &mut gpui::VisualTestContext| {
         let tree = gpui_support::a11y_tree(cx);
-        assert!(tree.has_label_containing("••••6789"));
+        assert!(tree.has_label("TIN on file ••••6789 (SSN)"));
         assert!(!tree.raw.to_string().contains(SSN));
+        assert!(!tree.raw.to_string().contains("12345"));
     };
     check_masked(cx);
     assert!(cx.read_from_clipboard().is_none());
@@ -146,6 +147,12 @@ fn gpui_masked_id_copies_only_on_request_and_fails_closed(cx: &mut gpui::TestApp
     assert_eq!(
         cx.read_from_clipboard().and_then(|i| i.text()).as_deref(),
         Some(SSN)
+    );
+    check_masked(cx);
+    gpui_support::press_mouse(cx, "party-tin", gpui::MouseButton::Right);
+    assert_eq!(
+        cx.read_from_clipboard().and_then(|i| i.text()).as_deref(),
+        Some("123456789")
     );
     check_masked(cx);
     cx.write_to_clipboard(ClipboardItem::new_string("unchanged".into()));

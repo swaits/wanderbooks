@@ -1109,9 +1109,8 @@ fn entries_without_a_counterparty_need_attention_unless_off() {
     assert!(item(&load(&dir.0)).is_none());
 }
 
-/// The entry page of a marked entry draws, with no party link. (GPUI
-/// gives the "No counterparty: why" line no accessible name; the words'
-/// source, `entry_no_party`, is asserted above.)
+/// The entry page of a marked entry draws its no-counterparty reason,
+/// with no party link.
 #[cfg(feature = "gpui-tests")]
 #[gpui::test]
 fn an_entry_says_it_has_no_counterparty(cx: &mut TestAppContext) {
@@ -1119,7 +1118,13 @@ fn an_entry_says_it_has_no_counterparty(cx: &mut TestAppContext) {
     let b = load(&dir.0);
     let (_view, cx) = gpui_pages::open(cx, b, Route::Entry(transfer), 1100.0, 900.0);
     gpui_support::require_bounds(cx, "entry-facts");
+    gpui_support::require_bounds(cx, "entry-no-party");
     let tree = gpui_support::a11y_tree(cx);
+    assert!(
+        tree.has_label("No counterparty: Between the company's own accounts"),
+        "{:?}",
+        tree.all_labels()
+    );
     assert!(
         !tree
             .nodes
@@ -1522,6 +1527,11 @@ fn the_pages_say_the_basis_and_in_kind(cx: &mut TestAppContext) {
     let b = load(&m.dir.0);
     let (view, cx) = gpui_pages::open(cx, b, Route::Party(m.tobin), 1440.0, 4000.0);
     gpui_support::require_bounds(cx, "party-in-kind");
+    assert!(
+        gpui_support::a11y_tree(cx)
+            .has_label("With property contributed or distributed: paid $250.00, received $600.00")
+    );
+    gpui_pages::assert_shows(cx, "This year (2026) · cash basis");
     gpui_pages::assert_shows(cx, "cash basis");
     gpui_pages::go(&view, cx, Route::Entry(m.property));
     gpui_pages::assert_shows(cx, "Tobin Harlow · received $600.00, in kind (derived)");

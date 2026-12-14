@@ -614,8 +614,12 @@ pub fn render_doc(pc: &PageCx<'_>, doc: DocRef, cx: &mut Context<WbApp>) -> AnyE
                 .flex()
                 .flex_col()
                 .gap(px(4.0))
-                .children(facts.into_iter().map(|(label, value)| {
+                .children(facts.into_iter().enumerate().map(|(i, (label, value))| {
+                    let row_id = SharedString::from(format!("invoice-detail-{i}"));
                     div()
+                        .id(row_id)
+                        .role(Role::Group)
+                        .aria_label(format!("{label}: {value}"))
                         .flex()
                         .flex_row()
                         .flex_wrap()
@@ -764,18 +768,21 @@ pub fn render_doc(pc: &PageCx<'_>, doc: DocRef, cx: &mut Context<WbApp>) -> AnyE
                         .text_size(px(if pc.narrow { 20.0 } else { 26.0 }))
                         .font_weight(FontWeight::BOLD),
                 )
-                .child(
+                .child({
+                    let sub = format!(
+                        "{party} · dated {} · due {}",
+                        fmt::date(date),
+                        fmt::date(due)
+                    );
                     div()
                         .id("invoice-sub")
                         .debug_selector(|| "invoice-sub".to_string())
+                        .role(Role::Note)
+                        .aria_label(sub.clone())
                         .text_size(px(14.0))
                         .text_color(p.muted)
-                        .child(format!(
-                            "{party} · dated {} · due {}",
-                            fmt::date(date),
-                            fmt::date(due)
-                        )),
-                )
+                        .child(sub)
+                })
                 .when(void, |d| {
                     d.child(div().flex().child(kit::pill("Void", p.muted, p.hover)))
                 }),

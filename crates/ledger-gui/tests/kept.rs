@@ -240,6 +240,10 @@ fn books_that_keep_their_settings_say_where_facts_come_from(cx: &mut TestAppCont
     drop(s);
     let h = company(cx, &dir);
     gpui_support::require_bounds(h, "company-profile-empty");
+    assert!(shows(
+        h,
+        "No company facts set yet: your assistant records them as you give them."
+    ));
     let mut s = Store::open(&dir.0.join("books-data")).unwrap();
     s.change_settings(
         &[Change {
@@ -255,6 +259,7 @@ fn books_that_keep_their_settings_say_where_facts_come_from(cx: &mut TestAppCont
         gpui_support::bounds(h, "company-profile-empty").is_none(),
         "the facts are there"
     );
+    assert!(!shows(h, "No company facts"), "the facts are there");
     assert!(shows(h, "Fernhill Labs LLC"));
     assert!(shows(h, &format!("Tobin Harlow · {}", fmt::date(today()))));
 }

@@ -240,6 +240,10 @@ fn the_projects_page_draws_every_project(cx: &mut TestAppContext) {
     let f = fixture("list-drawn");
     let (_view, cx) = open(cx, &f, Route::Projects);
     gpui_support::require_bounds(cx, "projects-summary");
+    assert!(
+        gpui_support::a11y_tree(cx)
+            .has_label("3 projects, all active. Net to date across them: $2,900.00.")
+    );
     for (i, name) in ["alpha app", "Beta", "Zeta site"].iter().enumerate() {
         gpui_support::require_bounds(cx, &format!("project-list-row-{i}"));
         gpui_pages::assert_shows(cx, name);
@@ -307,6 +311,7 @@ fn unrecovered_cost_shows_only_on_spec(cx: &mut TestAppContext) {
     // The devices (an asset) count nothing: direct costs and the
     // unrecovered cost are both the prototype's $300.00.
     gpui_pages::assert_shows(cx, "Unrecovered cost: $300.00");
+    gpui_pages::assert_shows(cx, "if repaid: not a receivable");
     gpui_pages::assert_shows(cx, "Direct costs: $300.00");
     gpui_pages::go(&view, cx, Route::Project(f.zeta));
     assert_eq!(times(cx, "Unrecovered cost"), 0);
@@ -347,6 +352,16 @@ fn the_party_link_opens_the_party(cx: &mut TestAppContext) {
     let (view, cx) = open(cx, &f, Route::Project(f.zeta));
     gpui_support::click(cx, "project-party");
     assert_eq!(gpui_support::route(&view, cx), Route::Party(f.riley));
+}
+
+#[cfg(feature = "gpui-tests")]
+#[gpui::test]
+fn profit_by_project_bar_opens_the_project(cx: &mut TestAppContext) {
+    let f = fixture("profit");
+    let (view, cx) = open(cx, &f, Route::Profit);
+    gpui_pages::assert_shows(cx, "Net income by project, this year");
+    gpui_pages::click_containing(cx, "Zeta site");
+    assert_eq!(gpui_support::route(&view, cx), Route::Project(f.zeta));
 }
 
 #[test]
@@ -677,12 +692,12 @@ fn tile(cx: &mut VisualTestContext, label: &str) -> String {
     found[0].clone()
 }
 
-/// The tiles' figures are ledger-core's, the same books.project returns.
-/// (GPUI gives the standing pill no accessible name: where it stands is
-/// asserted on the model by each test.)
+/// The tiles' figures are ledger-core's, the same books.project returns,
+/// and the standing pill says where it stands (to date, whichever view:
+/// `standing`).
 #[cfg(feature = "gpui-tests")]
 #[track_caller]
-fn assert_snapshot(cx: &mut VisualTestContext, s: &Snap) {
+fn assert_snapshot(cx: &mut VisualTestContext, s: &Snap, standing: Standing) {
     use ledger_gui::fmt::dollars;
     assert_eq!(tile(cx, "Revenue"), dollars(s.revenue), "revenue");
     assert_eq!(
@@ -699,6 +714,12 @@ fn assert_snapshot(cx: &mut VisualTestContext, s: &Snap) {
         Some(m) => assert_eq!(tile(cx, "Contribution margin"), format!("{m}%")),
         None => assert!(gpui_support::bounds(cx, "project-margin").is_none()),
     }
+    assert!(
+        gpui_support::a11y_tree(cx).has_label(standing.words()),
+        "standing pill {:?} not in {:?}",
+        standing.words(),
+        gpui_pages::said(cx)
+    );
 }
 
 #[test]
@@ -722,15 +743,23 @@ fn a_profitable_projects_snapshot_is_ledger_cores() {
     {
         let cx = &mut TestAppContext::single();
         let (_view, cx) = open(cx, &f, Route::Project(f.zeta));
-        assert_snapshot(cx, &s);
+        assert_snapshot(cx, &s, s.standing);
+        gpui_pages::assert_shows(cx, "before overhead");
         gpui_pages::assert_shows(cx, "Snapshot");
         // The Contribution tile says what it leaves out, on hover.
         gpui_pages::assert_shows(cx, CONTRIBUTION_NOTE);
-        // Costs by category: its one expense account, a bar that opens it.
+        // Costs by category: its one expense account, a bar that opens it,
+        // and the costs card's total ($1,800.00).
         gpui_pages::assert_shows(cx, "Costs by category, to date");
         gpui_support::require_bounds(cx, "project-cost-0");
         assert!(gpui_support::bounds(cx, "project-cost-1").is_none());
         gpui_pages::assert_shows(cx, "6000 Contractors");
+        assert_eq!(
+            gpui_support::a11y_tree(cx)
+                .by_element_id("project-costs-total")
+                .and_then(|n| n.label.as_deref()),
+            Some("$1,800.00")
+        );
     }
 }
 
@@ -757,7 +786,7 @@ fn a_loss_making_project_is_in_the_red() {
     {
         let cx = &mut TestAppContext::single();
         let (_view, cx) = open_mini(cx, &m);
-        assert_snapshot(cx, &s);
+        assert_snapshot(cx, &s, Standing::Red);
         // Rent, overhead, is no part of it.
         gpui_pages::assert_hides(cx, "$1,500.00");
         // Both cost accounts, largest first: Software's $500 is above
@@ -792,7 +821,8 @@ fn an_on_spec_projects_snapshot_has_its_unrecovered_cost() {
     {
         let cx = &mut TestAppContext::single();
         let (_view, cx) = open(cx, &f, Route::Project(f.alpha));
-        assert_snapshot(cx, &s);
+        assert_snapshot(cx, &s, Standing::Red);
+        gpui_pages::assert_shows(cx, "if repaid: not a receivable");
         gpui_support::require_bounds(cx, "project-unrecovered");
     }
 }
@@ -808,6 +838,7 @@ fn no_revenue_means_no_margin(cx: &mut TestAppContext) {
     );
     let (_view, cx) = open_mini(cx, &m);
     assert!(gpui_support::bounds(cx, "project-margin").is_none());
+    gpui_pages::assert_shows(cx, "In the red");
     gpui_pages::assert_shows(cx, "−$99.00");
 }
 
@@ -823,9 +854,12 @@ fn a_project_with_no_entries_has_nothing_tagged_yet() {
     {
         let cx = &mut TestAppContext::single();
         let (_view, cx) = open_mini(cx, &m);
-        // GPUI gives these empty-state words no accessible name (standing
-        // and span are asserted above): the empty cards draw, with no
-        // figure, month, cost or margin.
+        let tree = gpui_support::a11y_tree(cx);
+        assert!(tree.has_label("Nothing tagged yet"));
+        assert!(tree.has_label("nothing tagged yet"));
+        assert!(tree.has_label("No tagged lines yet"));
+        assert!(tree.has_label("No costs tagged"));
+        assert!(tree.has_label("No income or spending tagged"));
         assert_eq!(tile(cx, "Revenue"), "$0.00");
         for absent in ["project-margin", "project-months", "project-cost-0"] {
             assert!(gpui_support::bounds(cx, absent).is_none(), "{absent}");
@@ -864,6 +898,16 @@ fn a_reimbursement_above_its_cost_leaves_costs_below_zero() {
         let (_view, cx) = open_mini(cx, &m);
         // Direct costs, and the costs card's total.
         assert_eq!(tile(cx, "Direct costs"), "−$100.00");
+        assert_eq!(
+            gpui_support::a11y_tree(cx)
+                .by_element_id("project-costs-total")
+                .and_then(|n| n.label.as_deref()),
+            Some("−$100.00")
+        );
+        gpui_pages::assert_shows(
+            cx,
+            "Below zero: an account credited more than it cost (a reimbursement).",
+        );
         gpui_support::require_bounds(cx, "project-cost-0");
         gpui_pages::assert_shows(cx, "6000 Contractors");
     }
@@ -890,6 +934,8 @@ fn a_project_started_this_month_charts_one_month() {
     {
         let cx = &mut TestAppContext::single();
         let (_view, cx) = open_mini(cx, &m);
+        gpui_pages::assert_shows(cx, "since Oct 2026");
+        gpui_pages::assert_shows(cx, "In the black");
         gpui_pages::assert_shows(cx, "100.0%");
     }
 }
@@ -960,17 +1006,20 @@ fn the_fiscal_year_switch_shows_the_default_period() {
         let fiscal = |cx: &mut VisualTestContext| {
             view.read_with(cx, |app, _| app.tab().unwrap().pages.projects.fiscal)
         };
-        assert_snapshot(cx, &all);
+        assert_snapshot(cx, &all, Standing::Black);
         gpui_support::click(cx, "project-fiscal");
         assert!(fiscal(cx));
         // The tiles are the fiscal year's; where it stands is still to date,
         // as the to-date cards beside it and the list say.
-        assert_snapshot(cx, &fy);
+        assert_snapshot(cx, &fy, Standing::Black);
+        gpui_pages::assert_hides(cx, "In the red");
+        let span_sub = format!("since {}", ledger_gui::fmt::date(start));
+        assert_eq!(times(cx, &span_sub), 2, "Revenue's and Direct costs' span");
         let since = format!("from {} through", ledger_gui::fmt::date(start));
         gpui_pages::assert_shows(cx, &since);
         gpui_support::click(cx, "project-to-date");
         assert!(!fiscal(cx));
-        assert_snapshot(cx, &all);
+        assert_snapshot(cx, &all, Standing::Black);
         assert_eq!(
             std::fs::read(m.dir.0.join("books-data").join("journal.jsonl")).unwrap(),
             journal,
@@ -1046,7 +1095,12 @@ fn a_cost_repaid_exactly_breaks_even() {
     {
         let cx = &mut TestAppContext::single();
         let (view, cx) = open_mini(cx, &m);
-        assert_snapshot(cx, &s);
+        assert_snapshot(cx, &s, Standing::Even);
+        gpui_pages::assert_shows(cx, "before overhead");
+        gpui_pages::assert_shows(cx, "Tagged costs net to zero");
+        gpui_pages::assert_shows(cx, "Tagged lines net to zero");
+        gpui_pages::assert_hides(cx, "Nothing tagged yet");
+        gpui_pages::assert_hides(cx, "No costs tagged");
         // The list: 0.00 and its cue, not a dash.
         gpui_pages::go(&view, cx, Route::Projects);
         let said = gpui_pages::said(cx);
@@ -1071,6 +1125,9 @@ fn a_fiscal_year_with_nothing_says_so(cx: &mut TestAppContext) {
     );
     let (_view, cx) = open_mini(cx, &m);
     gpui_support::click(cx, "project-fiscal");
+    gpui_pages::assert_shows(cx, "nothing this fiscal year");
+    gpui_pages::assert_shows(cx, "In the black");
+    gpui_pages::assert_hides(cx, "Nothing tagged yet");
 }
 
 /// The by-month chart's running net is ledger-core's months_net_to_date:
@@ -1246,15 +1303,36 @@ fn an_invoice_and_a_bill_show_each_lines_project(cx: &mut TestAppContext) {
     drop(s);
     let mut own = cx.clone();
     let (view, cx) = gpui_pages::open(&mut own, load(&dir), Route::Overview, 1440.0, 2000.0);
-    for (entry, title, project, id) in [
-        (inv_entry, "invoice 1, due apr 1, 2026", "Zeta site", zeta),
-        (bill_entry, "bill 1, due apr 8, 2026", "Harbor app", harbor),
+    for (entry, title, kept, untagged, project, id) in [
+        (
+            inv_entry,
+            "invoice 1, due apr 1, 2026",
+            "Design",
+            "Rush fee",
+            "Zeta site",
+            zeta,
+        ),
+        (
+            bill_entry,
+            "bill 1, due apr 8, 2026",
+            "Illustration",
+            "Postage",
+            "Harbor app",
+            harbor,
+        ),
     ] {
         gpui_pages::go(&view, cx, Route::Entry(entry));
         let said = gpui_pages::said(cx);
         assert!(
             said.iter().any(|s| s.to_lowercase().contains(title)),
             "{title} in {said:#?}"
+        );
+        let tree = gpui_support::a11y_tree(cx);
+        assert!(tree.has_label(kept), "{kept} in {:?}", tree.all_labels());
+        assert!(
+            tree.has_label(untagged),
+            "{untagged} in {:?}",
+            tree.all_labels()
         );
         // The entry's tagged line and the document's line: two links, one
         // project; the untagged lines, none.

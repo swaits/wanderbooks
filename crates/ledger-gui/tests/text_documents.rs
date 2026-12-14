@@ -118,12 +118,40 @@ fn a_markdown_document_is_drawn_as_formatted_text(cx: &mut TestAppContext) {
     drop(s);
     let (view, cx) = open(cx, &dir, Route::Document(md));
     gpui_support::require_bounds(cx, "document-text");
-    // Drawn as Markdown, the byte-order mark dropped; nothing says it
-    // can't be shown.
+    gpui_support::require_bounds(cx, "document-description");
+    let tree = gpui_support::a11y_tree(cx);
+    // The heading is its own text as a Heading, without the "#" or the
+    // byte-order mark; the list items are ListItems; the description
+    // shows; nothing says it can't be shown.
+    assert!(tree.has_label("Studio plan"), "{:?}", tree.all_labels());
+    assert!(
+        tree.nodes_with_role("Heading")
+            .iter()
+            .any(|n| n.label.as_deref() == Some("Studio plan") && n.level == Some(1)),
+        "{:?}",
+        tree.nodes_with_role("Heading")
+    );
+    assert!(!tree.has_label_containing("# Studio"));
+    assert!(!gpui_pages::shows(cx, "# Studio"));
+    assert!(!gpui_pages::shows(cx, "\u{feff}"));
+    let all_items = tree.nodes_with_role("ListItem");
+    let items: Vec<_> = all_items
+        .into_iter()
+        .filter(|n| {
+            n.element_id
+                .as_deref()
+                .is_some_and(|id| id.starts_with("document-md-"))
+        })
+        .collect();
+    assert_eq!(items.len(), 2, "{items:?}");
+    assert!(tree.has_label("Chess openings"), "{:?}", tree.all_labels());
+    assert!(tree.has_label("Route planner"), "{:?}", tree.all_labels());
+    gpui_pages::assert_shows(cx, "Plan for the studio");
+    gpui_pages::assert_hides(cx, "can't be previewed");
+    gpui_pages::assert_hides(cx, "Can't show");
     let (text, markdown) = drawn_text(&view, cx, md);
     assert!(markdown);
     assert!(text.starts_with("# Studio plan"), "{text:?}");
-    assert!(text.contains("Chess openings") && text.contains("Route planner"));
     assert!(gpui_support::bounds(cx, "document-error").is_none());
 }
 
@@ -146,6 +174,9 @@ fn a_plain_text_document_is_its_text_and_bad_text_says_so(cx: &mut TestAppContex
     drop(s);
     let (view, cx) = open(cx, &dir, Route::Document(txt));
     gpui_support::require_bounds(cx, "document-text");
+    gpui_pages::assert_shows(cx, "Meeting notes");
+    gpui_pages::assert_shows(cx, "all agreed");
+    gpui_pages::assert_hides(cx, "Can't show");
     let (text, markdown) = drawn_text(&view, cx, txt);
     assert_eq!(
         (text.as_str(), markdown),
@@ -168,6 +199,7 @@ fn the_documents_page_draws_text_tiles(cx: &mut TestAppContext) {
     drop(s);
     let (view, cx) = open(cx, &dir, Route::Documents);
     gpui_support::require_bounds(cx, &format!("doc-tile-{md}"));
+    gpui_support::require_bounds(cx, &format!("doc-thumb-text-{md}"));
     assert!(gpui_support::bounds(cx, &format!("doc-thumb-failed-{md}")).is_none());
     assert_eq!(gpui_support::route(&view, cx), Route::Documents);
 }

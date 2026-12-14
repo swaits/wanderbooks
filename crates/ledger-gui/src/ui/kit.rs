@@ -326,10 +326,15 @@ pub fn kpi_tile(
                 .whitespace_nowrap()
                 .child(k.value),
         )
-        .children(
-            k.sub
-                .map(|(t, c)| div().text_size(px(12.0)).text_color(c).child(t)),
-        )
+        .children(k.sub.map(|(t, c)| {
+            div()
+                .id(ElementId::Name(SharedString::from(format!("{id}-sub"))))
+                .role(Role::Note)
+                .aria_label(t.clone())
+                .text_size(px(12.0))
+                .text_color(c)
+                .child(t)
+        }))
         .children(k.spark)
 }
 
@@ -383,8 +388,15 @@ pub fn rule(p: &Palette) -> Div {
 }
 
 /// Nothing to show yet: an icon, a title, a line of why.
-pub fn empty(glyph: &str, title: &str, why: &str, p: &Palette) -> Div {
+pub fn empty(glyph: &str, title: &str, why: &str, p: &Palette) -> Stateful<Div> {
+    let title_str = title.to_string();
+    let why_id = SharedString::from(format!("empty-{title}-why"));
     div()
+        .id(ElementId::Name(SharedString::from(format!(
+            "empty-{title}"
+        ))))
+        .role(Role::Status)
+        .aria_label(title_str.clone())
         .w_full()
         .py(px(24.0))
         .flex()
@@ -397,14 +409,18 @@ pub fn empty(glyph: &str, title: &str, why: &str, p: &Palette) -> Div {
                 .text_size(px(13.5))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(p.muted)
-                .child(title.to_string()),
+                .child(title_str),
         )
         .when(!why.is_empty(), |d| {
+            let why_str = why.to_string();
             d.child(
                 div()
+                    .id(ElementId::Name(why_id))
+                    .role(Role::Note)
+                    .aria_label(why_str.clone())
                     .text_size(px(12.5))
                     .text_color(p.faint)
-                    .child(why.to_string()),
+                    .child(why_str),
             )
         })
 }

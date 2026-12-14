@@ -27,6 +27,7 @@ pub mod cash;
 pub mod charts;
 pub mod connect;
 pub mod dock;
+pub mod documents;
 pub mod entry;
 pub mod input;
 pub mod journal;
@@ -41,6 +42,7 @@ pub mod palette;
 pub mod parties;
 pub mod profit;
 pub mod projects;
+pub mod receipts;
 pub mod reconciliation;
 pub mod reports;
 pub mod scheme_menu;
@@ -52,6 +54,8 @@ pub mod welcome;
 mod connect_tests;
 #[cfg(all(test, feature = "gpui-tests"))]
 mod directory_tests;
+#[cfg(all(test, feature = "gpui-tests"))]
+mod documents_tests;
 #[cfg(all(test, feature = "gpui-tests"))]
 mod financial_tests;
 #[cfg(all(test, feature = "gpui-tests"))]

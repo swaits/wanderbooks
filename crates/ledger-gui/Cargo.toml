@@ -23,7 +23,7 @@ required-features = ["gpui-tests"]
 [features]
 # The GPUI viewer, off by default while the port from egui is under way. It
 # needs Rust 1.100 or newer (gpui-macros 0.3.0).
-gpui-ui = ["dep:gpui", "dep:gpui_platform", "dep:async-channel"]
+gpui-ui = ["dep:gpui", "dep:gpui_platform", "dep:async-channel", "dep:pulldown-cmark"]
 # GPUI's headless test support, as features so that no dev-dependency brings
 # GPUI into a build that did not ask for it (the server-only build's tests).
 gpui-tests = ["gpui-ui", "gpui/test-support", "gpui_platform/test-support"]
@@ -63,6 +63,8 @@ alacritty_terminal = "0.26"
 # `wayland` and `x11` are not default features: without them Linux falls back
 # to a text system that draws no glyphs.
 gpui = { version = "0.3.0", optional = true }
+# Markdown documents in the GPUI viewer (already built for egui_commonmark).
+pulldown-cmark = { version = "0.13", default-features = false, optional = true }
 gpui_platform = { version = "0.3.0", features = ["font-kit", "wayland", "x11"], optional = true }
 # The loader and PTY use this channel to wake the GPUI event loop.
 async-channel = { version = "2", optional = true }

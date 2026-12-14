@@ -5265,6 +5265,7 @@ dependencies = [
  "libc",
  "notify",
  "proptest",
+ "pulldown-cmark",
  "rfd",
  "rust_decimal",
  "serde",

@@ -56,7 +56,7 @@ in CI that the floor never falls between commits.
 
 | Area | Counterpart | Status | Notes |
 |---|---|---|---|
-| GPUI desktop viewer | Existing Wanderbooks viewer | partial | Opt in with `cargo run -p ledger-gui --features gpui-ui -- --demo`. Overview, Reports, Cash, Profit, Accounts and Reconciliation use the same books and report builders as the default viewer. The GPUI shell tests cover navigation, mouse Back and Forward, search, tab isolation, accessibility and narrow layouts. The Books menu and first-run wizard use the existing owner operations. Connect shows server status and handles web approvals. Transactions, entries and journal events support search and drilldowns. Parties and Projects support filters and drilldowns. Clicking a masked taxpayer ID copies it from the vault. Linked documents and some detail cards are still being ported. |
+| GPUI desktop viewer | Existing Wanderbooks viewer | partial | Opt in with `cargo run -p ledger-gui --features gpui-ui -- --demo`. Overview, Reports, Cash, Profit, Accounts and Reconciliation use the same books and report builders as the default viewer. The GPUI shell tests cover navigation, mouse Back and Forward, search, tab isolation, accessibility and narrow layouts. The Books menu and first-run wizard use the existing owner operations. Connect shows server status and handles web approvals. Transactions, entries and journal events support search and drilldowns. Parties and Projects support filters and drilldowns. Clicking a masked taxpayer ID copies it from the vault. Documents supports filtering, previews and saving verified copies. Some detail cards are still being ported. |
 
 ### P0 guard rails (2026-10-16)
 

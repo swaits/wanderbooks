@@ -98,6 +98,16 @@ impl Tab {
     /// A tab over `source`, its loader started and waking with `wake`.
     pub fn open(source: Source, wake: Wake) -> Tab {
         let jobs = Jobs::new();
+        let pages = PageState::default();
+        // Thumbnails are kept in the user's cache; tests keep none.
+        let thumbs = if cfg!(test) {
+            None
+        } else {
+            crate::receipts::thumb_dir()
+        };
+        pages
+            .receipts
+            .attach(jobs.spawner(), Some(wake.clone()), thumbs);
         let loader = Some(Loader::spawn_in(source.clone(), wake, &jobs.spawner()));
         Tab {
             source,
@@ -106,7 +116,7 @@ impl Tab {
             books: None,
             error: None,
             nav: Nav::new(Route::Overview),
-            pages: PageState::default(),
+            pages,
             scroll: ScrollHandle::new(),
             updates: 0,
             dock: None,
@@ -118,17 +128,20 @@ impl Tab {
     /// A tab over books already loaded, with no loader (tests,
     /// screenshots).
     pub fn with_books(books: Arc<Books>) -> Tab {
+        let jobs = Jobs::new();
+        let pages = PageState::default();
+        pages.receipts.attach(jobs.spawner(), None, None);
         Tab {
             source: Source {
                 data_dir: books.data_dir.clone(),
                 today: Some(books.today),
             },
             loader: None,
-            jobs: Jobs::new(),
+            jobs,
             books: Some(books),
             error: None,
             nav: Nav::new(Route::Overview),
-            pages: PageState::default(),
+            pages,
             scroll: ScrollHandle::new(),
             updates: 0,
             dock: None,
@@ -155,7 +168,7 @@ impl Tab {
                 Update::Show(target) => self.show(target),
             }
         }
-        any | self.owner.poll()
+        any | self.pages.receipts.pump() | self.owner.poll()
     }
 
     fn can_reload(&self) -> bool {

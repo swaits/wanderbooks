@@ -55,9 +55,7 @@ fn grid(ui: &mut Ui, b: &Books, selected: Option<u64>, shell: &mut Shell<'_>) {
             ),
             "attach a receipt or document",
         );
-        let mut cats: Vec<String> = b.attachments.iter().map(|a| a.category.clone()).collect();
-        cats.sort();
-        cats.dedup();
+        let cats = categories(b);
         let st = &mut shell.state.documents;
         ui.horizontal_wrapped(|ui| {
             ui.add(
@@ -76,17 +74,8 @@ fn grid(ui: &mut Ui, b: &Books, selected: Option<u64>, shell: &mut Shell<'_>) {
                     st.category = Some(c.clone());
                 }
             }
-            // One subject's files (plan P6 step 6): every subject any
-            // document is evidence of, and the company's own.
-            let mut subjects: Vec<Subject> = Vec::new();
-            for a in &b.attachments {
-                if let Some(e) = a.entry_id {
-                    subjects.push(Subject::Entry(e));
-                }
-                subjects.extend(b.links_of(a.id));
-            }
-            subjects.sort();
-            subjects.dedup();
+            // One subject's files (plan P6 step 6).
+            let subjects = subjects(b);
             egui::ComboBox::from_id_salt("documents-subject")
                 .selected_text(match st.subject {
                     None => "Any subject".to_string(),
@@ -111,29 +100,7 @@ fn grid(ui: &mut Ui, b: &Books, selected: Option<u64>, shell: &mut Shell<'_>) {
             ui.checkbox(&mut st.show_withdrawn, "Show withdrawn");
         });
         ui.add_space(12.0);
-        let q = st.query.to_lowercase();
-        let docs: Vec<&Attachment> = b
-            .attachments
-            .iter()
-            .rev()
-            .filter(|a| st.show_withdrawn || a.withdrawn_at.is_none())
-            .filter(|a| st.category.as_ref().is_none_or(|c| &a.category == c))
-            .filter(|a| match st.subject {
-                None => true,
-                Some(s) => {
-                    a.entry_id.map(Subject::Entry) == Some(s) || b.links_of(a.id).contains(&s)
-                }
-            })
-            .filter(|a| {
-                q.is_empty()
-                    || a.file_name.to_lowercase().contains(&q)
-                    || a.description
-                        .as_deref()
-                        .unwrap_or("")
-                        .to_lowercase()
-                        .contains(&q)
-            })
-            .collect();
+        let docs = listed(b, st);
         if docs.is_empty() {
             widgets::card(ui, |ui| widgets::empty(ui, icon::FILES, "No documents", ""));
             return;
@@ -146,12 +113,7 @@ fn grid(ui: &mut Ui, b: &Books, selected: Option<u64>, shell: &mut Shell<'_>) {
         // Grouped by category unless one is chosen (plan P6 step 6): a
         // heading, then its files; the subject filter narrows each group.
         let by_category = st.category.is_none();
-        let mut groups: std::collections::BTreeMap<String, Vec<&Attachment>> =
-            std::collections::BTreeMap::new();
-        for a in docs {
-            groups.entry(a.category.clone()).or_default().push(a);
-        }
-        for (category, files) in groups {
+        for (category, files) in grouped(docs) {
             if by_category {
                 ui.label(
                     RichText::new(fmt::label(&category))
@@ -251,13 +213,7 @@ fn tile(
             );
         }
     }
-    // Title: what it proves, else what it is.
-    let title = a
-        .entry_id
-        .and_then(|e| b.entry(e))
-        .map(|e| e.description.clone())
-        .or_else(|| a.description.clone())
-        .unwrap_or_else(|| a.file_name.clone());
+    let title = tile_title(b, a);
     let max_chars = ((w - 20.0) / 7.2) as usize;
     let title = if title.chars().count() > max_chars {
         title.chars().take(max_chars - 1).collect::<String>() + "…"
@@ -271,18 +227,7 @@ fn tile(
         theme::semibold(12.5),
         p.text,
     );
-    let sub = match (a.entry_id, &a.withdrawn_at) {
-        (_, Some(_)) => format!("Withdrawn · {}", a.file_name),
-        (Some(e), None) => match b.entry(e) {
-            Some(x) => format!(
-                "#{e} · {} · {}",
-                fmt::date_short(x.date),
-                fmt::dollars_or(x.amount)
-            ),
-            None => format!("#{e}"),
-        },
-        (None, None) => format!("{} · {}", fmt::label(&a.category), a.file_name),
-    };
+    let sub = tile_sub(b, a);
     let sub = if sub.chars().count() > max_chars + 4 {
         sub.chars().take(max_chars + 3).collect::<String>() + "…"
     } else {
@@ -461,23 +406,7 @@ pub fn subject_icon(s: Subject) -> &'static str {
 pub fn subject_chip(ui: &mut Ui, b: &Books, s: Subject, go: &mut Option<Route>) {
     let p = pal(ui.ctx());
     let route = b.subject_route(s);
-    // A reconciliation's chip names its date before anything is cut.
-    let mut label = match s {
-        Subject::Reconciliation(r) => b.reconciliation(r).map_or_else(
-            || b.subject_label(s),
-            |r| {
-                format!(
-                    "Reconciliation, {} through {}",
-                    b.account_name(r.account_id),
-                    fmt::date(r.statement_date)
-                )
-            },
-        ),
-        _ => b.subject_label(s),
-    };
-    if label.chars().count() > 60 {
-        label = label.chars().take(59).collect::<String>() + "…";
-    }
+    let label = chip_label(b, s);
     let r = ui.add(
         egui::Button::new(
             RichText::new(format!("{} {label}", subject_icon(s)))
@@ -576,26 +505,10 @@ fn document_row(ui: &mut Ui, b: &Books, d: &Attachment, here: &[Subject], go: &m
             {
                 *go = Some(Route::Document(d.id));
             }
-            let mut sub = vec![];
-            match b.statement(d.id) {
-                None => sub.push(fmt::label(&d.category)),
-                Some(st) => sub.push(format!(
-                    "Statement {} – {}, closing {}",
-                    fmt::date_short(st.period_start),
-                    fmt::date(st.period_end),
-                    fmt::dollars(st.closing_balance)
-                )),
-            }
-            if let Some(desc) = &d.description {
-                sub.push(desc.clone());
-            }
+            let sub = card_sub(b, d);
             ui.add(
-                egui::Label::new(
-                    RichText::new(sub.join(" · "))
-                        .font(theme::regular(11.5))
-                        .color(p.muted),
-                )
-                .wrap(),
+                egui::Label::new(RichText::new(sub).font(theme::regular(11.5)).color(p.muted))
+                    .wrap(),
             );
             let elsewhere: Vec<Subject> = b
                 .links_of(d.id)
@@ -678,6 +591,143 @@ fn links_section(ui: &mut Ui, b: &Books, a: &Attachment, go: &mut Option<Route>)
             }
         });
     }
+}
+
+// ---- the model both viewers draw (ui/documents.rs is the GPUI one) ----
+
+/// Every category any document is filed under, sorted.
+pub fn categories(b: &Books) -> Vec<String> {
+    let mut cats: Vec<String> = b.attachments.iter().map(|a| a.category.clone()).collect();
+    cats.sort();
+    cats.dedup();
+    cats
+}
+
+/// Every subject any document is evidence of, and the company's own.
+pub fn subjects(b: &Books) -> Vec<Subject> {
+    let mut subjects: Vec<Subject> = Vec::new();
+    for a in &b.attachments {
+        if let Some(e) = a.entry_id {
+            subjects.push(Subject::Entry(e));
+        }
+        subjects.extend(b.links_of(a.id));
+    }
+    subjects.sort();
+    subjects.dedup();
+    subjects
+}
+
+/// The documents the filters let through, newest first.
+pub fn listed<'a>(b: &'a Books, st: &State) -> Vec<&'a Attachment> {
+    let q = st.query.to_lowercase();
+    b.attachments
+        .iter()
+        .rev()
+        .filter(|a| st.show_withdrawn || a.withdrawn_at.is_none())
+        .filter(|a| st.category.as_ref().is_none_or(|c| &a.category == c))
+        .filter(|a| match st.subject {
+            None => true,
+            Some(s) => a.entry_id.map(Subject::Entry) == Some(s) || b.links_of(a.id).contains(&s),
+        })
+        .filter(|a| {
+            q.is_empty()
+                || a.file_name.to_lowercase().contains(&q)
+                || a.description
+                    .as_deref()
+                    .unwrap_or("")
+                    .to_lowercase()
+                    .contains(&q)
+        })
+        .collect()
+}
+
+/// `docs` by category, in the category's order.
+pub fn grouped(docs: Vec<&Attachment>) -> std::collections::BTreeMap<String, Vec<&Attachment>> {
+    let mut groups: std::collections::BTreeMap<String, Vec<&Attachment>> =
+        std::collections::BTreeMap::new();
+    for a in docs {
+        groups.entry(a.category.clone()).or_default().push(a);
+    }
+    groups
+}
+
+/// A tile's title: what it proves, else what it is.
+pub fn tile_title(b: &Books, a: &Attachment) -> String {
+    a.entry_id
+        .and_then(|e| b.entry(e))
+        .map(|e| e.description.clone())
+        .or_else(|| a.description.clone())
+        .unwrap_or_else(|| a.file_name.clone())
+}
+
+/// A tile's line under its title.
+pub fn tile_sub(b: &Books, a: &Attachment) -> String {
+    match (a.entry_id, &a.withdrawn_at) {
+        (_, Some(_)) => format!("Withdrawn · {}", a.file_name),
+        (Some(e), None) => match b.entry(e) {
+            Some(x) => format!(
+                "#{e} · {} · {}",
+                fmt::date_short(x.date),
+                fmt::dollars_or(x.amount)
+            ),
+            None => format!("#{e}"),
+        },
+        (None, None) => format!("{} · {}", fmt::label(&a.category), a.file_name),
+    }
+}
+
+/// A reconciliation chip's label names its date; any chip's is cut at
+/// sixty characters.
+pub fn chip_label(b: &Books, s: Subject) -> String {
+    let label = match s {
+        Subject::Reconciliation(r) => b.reconciliation(r).map_or_else(
+            || b.subject_label(s),
+            |r| {
+                format!(
+                    "Reconciliation, {} through {}",
+                    b.account_name(r.account_id),
+                    fmt::date(r.statement_date)
+                )
+            },
+        ),
+        _ => b.subject_label(s),
+    };
+    if label.chars().count() > 60 {
+        label.chars().take(59).collect::<String>() + "…"
+    } else {
+        label
+    }
+}
+
+/// A file's line under its name in a documents card: its category (a
+/// statement's dates and closing balance) and description.
+pub fn card_sub(b: &Books, d: &Attachment) -> String {
+    let mut sub = vec![];
+    match b.statement(d.id) {
+        None => sub.push(fmt::label(&d.category)),
+        Some(st) => sub.push(format!(
+            "Statement {} – {}, closing {}",
+            fmt::date_short(st.period_start),
+            fmt::date(st.period_end),
+            fmt::dollars(st.closing_balance)
+        )),
+    }
+    if let Some(desc) = &d.description {
+        sub.push(desc.clone());
+    }
+    sub.join(" · ")
+}
+
+/// A copy of `a` in `dir` (the Downloads folder), never over a file
+/// there: its path. The books are only read.
+pub fn save_copy_in(
+    b: &Books,
+    a: &Attachment,
+    dir: &std::path::Path,
+) -> Result<std::path::PathBuf, String> {
+    let bytes = b.attachment_bytes(a)?;
+    let (stem, ext) = crate::export::split_name(&a.file_name);
+    crate::export::save_in(dir, stem, ext, &bytes)
 }
 
 #[cfg(test)]

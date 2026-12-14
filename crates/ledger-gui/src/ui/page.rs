@@ -13,7 +13,7 @@
 use super::app::WbApp;
 use super::theme::Palette;
 use super::{
-    accounts, capital, cash, connect, journal, kit, overview, parties, profit, projects,
+    accounts, capital, cash, connect, documents, journal, kit, overview, parties, profit, projects,
     reconciliation, reports, transactions,
 };
 use crate::books::Books;
@@ -72,6 +72,11 @@ pub struct PageState {
     pub transactions: transactions::State,
     /// The Journal's search, step toggle and paging.
     pub journal: journal::State,
+    /// The documents list's filters and search, and a document's "Save
+    /// a copy" outcome.
+    pub documents: documents::State,
+    /// This tab's renders of receipts and documents.
+    pub receipts: super::receipts::Receipts,
 }
 
 /// The page for `pc.route`. Routes not ported yet say so (ui/app.rs
@@ -94,6 +99,8 @@ pub fn render(pc: &PageCx<'_>, cx: &mut Context<WbApp>) -> AnyElement {
         Route::Entry(id) => transactions::render(pc, Some(*id), cx),
         Route::Journal => journal::render(pc, None, cx),
         Route::JournalEvent(seq) => journal::render(pc, Some(*seq), cx),
+        Route::Documents => documents::render(pc, None, cx),
+        Route::Document(id) => documents::render(pc, Some(*id), cx),
         r => kit::unported(&title(r, Some(pc.books)), &pc.p).into_any_element(),
     }
 }

@@ -1,157 +1,248 @@
-//! books.show requests drive the viewer to the right place.
+//! `books.show` requests drive the viewer to the right place.
+//!
+//! Pure resolver checks (`show_resolve_...`) run by default; full GPUI viewer
+//! integration tests run under `gpui-tests` (`src/ui/connect_tests.rs` also
+//! checks `books_show` for connect/ops flow).
 
-use egui_kittest::Harness;
+#[cfg(feature = "gpui-tests")]
+#[path = "support/gpui.rs"]
+mod gpui_support;
+
+use chrono::NaiveDate;
+use ledger_gui::books::Books;
 use ledger_gui::nav::{ReportKind, Route};
-use ledger_gui::{App, Source, data};
+#[cfg(feature = "gpui-tests")]
+use ledger_gui::pages::accounts::RegisterRange;
+use ledger_gui::pages::reports::{Columns, Compare, Range};
+use ledger_gui::{Source, data, show};
 use ledger_store::ops::ViewerTarget;
+use std::sync::Arc;
 
-/// A test's dir, removed when the test ends, pass or panic.
-struct TestDir(std::path::PathBuf);
-
-impl Drop for TestDir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
+fn day(y: i32, m: u32, d: u32) -> NaiveDate {
+    NaiveDate::from_ymd_opt(y, m, d).unwrap()
 }
 
-#[test]
-fn show_requests_navigate_the_viewer() {
-    let today = chrono::NaiveDate::from_ymd_opt(2026, 10, 12).unwrap();
-    let dir = std::env::temp_dir().join(format!("ledger-gui-show-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    let _cleanup = TestDir(dir.clone());
-    ledger_gui::demo::build(&dir, today).unwrap();
-    let source = Source {
-        data_dir: dir.join("books-data"),
+fn demo_books_at(today: NaiveDate) -> (tempfile::TempDir, Arc<Books>) {
+    let dir = tempfile::Builder::new()
+        .prefix("wb-gui-show-")
+        .tempdir()
+        .expect("tempdir");
+    ledger_gui::demo::build(dir.path(), today).expect("demo books build");
+    let books = data::load_once(&Source {
+        data_dir: dir.path().join("books-data"),
         today: Some(today),
-    };
-    let books = data::load_once(&source).unwrap();
+    })
+    .expect("demo books load");
+    (dir, Arc::new(books))
+}
+
+#[cfg(feature = "gpui-tests")]
+fn apply_show(
+    view: &gpui::Entity<ledger_gui::ui::WbApp>,
+    cx: &mut gpui::VisualTestContext,
+    target: ViewerTarget,
+) {
+    view.update(cx, |app, cx| {
+        app.tab_mut().unwrap().show(target);
+        cx.notify();
+    });
+    cx.run_until_parked();
+}
+
+/// Pure resolver checks (BS-period-3, defects 15-16), always run by default.
+#[test]
+fn show_resolve_matches_valid_and_refuses_inverted_targets() {
+    let today = day(2026, 10, 20);
+    let (_dir, books) = demo_books_at(today);
+
+    let shown = show::resolve(
+        &books,
+        ViewerTarget::Report {
+            report: "profit_and_loss".into(),
+            start: None,
+            end: Some("2025-06-30".into()),
+            columns: None,
+            compare: None,
+        },
+    )
+    .expect("end-only report resolves");
+    assert_eq!(shown.route, Route::Reports(ReportKind::ProfitAndLoss));
+    assert_eq!(
+        shown.report,
+        Some((
+            Columns::Total,
+            Compare::None,
+            Range::Custom(day(2025, 1, 1), day(2025, 6, 30)),
+        ))
+    );
+
+    assert!(
+        show::resolve(
+            &books,
+            ViewerTarget::Report {
+                report: "profit_and_loss".into(),
+                start: Some("2026-12-31".into()),
+                end: Some("2026-01-01".into()),
+                columns: None,
+                compare: None,
+            },
+        )
+        .is_none()
+    );
+    assert!(
+        show::resolve(
+            &books,
+            ViewerTarget::Account {
+                code: "9999".into(),
+                start: None,
+                end: None,
+            },
+        )
+        .is_none()
+    );
+}
+
+#[cfg(feature = "gpui-tests")]
+#[gpui::test]
+fn show_requests_navigate_the_viewer(cx: &mut gpui::TestAppContext) {
+    let today = day(2026, 10, 12);
+    let (_dir, books) = demo_books_at(today);
     let rent = books.ledger.chart().find_by_code("6200").unwrap().id;
     let laptop = books.ledger.asset_by_tag("js-0001").unwrap().id;
-    let mut h = Harness::builder()
-        .with_size(egui::vec2(1440.0, 920.0))
-        .build_eframe(|cc| App::with_books(&cc.egui_ctx, books, true, Route::Overview));
+    let (view, cx) = gpui_support::open_app(
+        cx,
+        books.clone(),
+        gpui::size(gpui::px(1440.0), gpui::px(920.0)),
+    );
 
     // "Compare this quarter's P&L with the same quarter last year, by month."
-    h.state_mut().show(ViewerTarget::Report {
-        report: "profit_and_loss".into(),
-        start: Some("2026-07-01".into()),
-        end: Some("2026-09-30".into()),
-        columns: Some("month".into()),
-        compare: Some("prior_year".into()),
+    apply_show(
+        &view,
+        cx,
+        ViewerTarget::Report {
+            report: "profit_and_loss".into(),
+            start: Some("2026-07-01".into()),
+            end: Some("2026-09-30".into()),
+            columns: Some("month".into()),
+            compare: Some("prior_year".into()),
+        },
+    );
+    assert_eq!(
+        gpui_support::route(&view, cx),
+        Route::Reports(ReportKind::ProfitAndLoss)
+    );
+    gpui_support::require_bounds(cx, "report");
+    view.read_with(cx, |app, _| {
+        let pages = &app.tab().unwrap().pages;
+        assert_eq!(
+            pages.report_range,
+            Range::Custom(day(2026, 7, 1), day(2026, 9, 30))
+        );
+        assert_eq!(pages.reports.columns, Columns::Month);
+        assert_eq!(pages.reports.compare, Compare::PriorYear);
     });
-    h.run_steps(2);
-    assert_eq!(
-        h.state_mut().route(),
-        &Route::Reports(ReportKind::ProfitAndLoss)
-    );
-    let st = &h.state_mut().state_mut().reports;
-    assert_eq!(
-        st.range,
-        ledger_gui::pages::reports::Range::Custom(
-            chrono::NaiveDate::from_ymd_opt(2026, 7, 1).unwrap(),
-            chrono::NaiveDate::from_ymd_opt(2026, 9, 30).unwrap()
-        )
-    );
-    assert_eq!(st.columns, ledger_gui::pages::reports::Columns::Month);
 
     // "Show me the rent account for the summer."
-    h.state_mut().show(ViewerTarget::Account {
-        code: "6200".into(),
-        start: Some("2026-06-01".into()),
-        end: Some("2026-08-31".into()),
+    apply_show(
+        &view,
+        cx,
+        ViewerTarget::Account {
+            code: "6200".into(),
+            start: Some("2026-06-01".into()),
+            end: Some("2026-08-31".into()),
+        },
+    );
+    assert_eq!(gpui_support::route(&view, cx), Route::Account(rent));
+    gpui_support::require_bounds(cx, "account");
+    view.read_with(cx, |app, _| {
+        assert_eq!(
+            app.tab().unwrap().pages.account_range,
+            RegisterRange::Dates(day(2026, 6, 1), day(2026, 8, 31))
+        );
     });
-    h.run_steps(2);
-    assert_eq!(h.state_mut().route(), &Route::Account(rent));
 
     // "Find every Adobe charge."
-    h.state_mut().show(ViewerTarget::Search {
-        query: "adobe".into(),
+    apply_show(
+        &view,
+        cx,
+        ViewerTarget::Search {
+            query: "adobe".into(),
+        },
+    );
+    assert_eq!(gpui_support::route(&view, cx), Route::Transactions);
+    gpui_support::require_bounds(cx, "transactions");
+    let query = view.read_with(cx, |app, cx| {
+        app.tab()
+            .unwrap()
+            .pages
+            .transactions
+            .search
+            .as_ref()
+            .map(|f| f.read(cx).text().to_string())
     });
-    h.run_steps(2);
-    assert_eq!(h.state_mut().route(), &Route::Transactions);
-    assert_eq!(h.state_mut().state_mut().transactions.query, "adobe");
+    assert_eq!(query.as_deref(), Some("adobe"));
 
     // "Show me the asset register", "the laptop", "the register at June 30".
-    h.state_mut().show(ViewerTarget::Page {
-        page: "assets".into(),
-    });
-    h.run_steps(2);
-    assert_eq!(h.state_mut().route(), &Route::Assets);
-    h.state_mut().show(ViewerTarget::Asset { asset_id: laptop });
-    h.run_steps(2);
-    assert_eq!(h.state_mut().route(), &Route::Asset(laptop));
-    h.state_mut().show(ViewerTarget::Report {
-        report: "fixed_asset_register".into(),
-        start: None,
-        end: Some("2026-06-30".into()),
-        columns: None,
-        compare: None,
-    });
-    h.run_steps(2);
-    assert_eq!(
-        h.state_mut().route(),
-        &Route::Reports(ReportKind::FixedAssetRegister)
+    apply_show(
+        &view,
+        cx,
+        ViewerTarget::Page {
+            page: "assets".into(),
+        },
     );
-    assert!(matches!(
-        h.state_mut().state_mut().reports.range,
-        ledger_gui::pages::reports::Range::Custom(_, e)
-            if e == chrono::NaiveDate::from_ymd_opt(2026, 6, 30).unwrap()
-    ));
+    assert_eq!(gpui_support::route(&view, cx), Route::Assets);
+    gpui_support::require_bounds(cx, "assets");
+    apply_show(&view, cx, ViewerTarget::Asset { asset_id: laptop });
+    assert_eq!(gpui_support::route(&view, cx), Route::Asset(laptop));
+    gpui_support::require_bounds(cx, "asset");
+    apply_show(
+        &view,
+        cx,
+        ViewerTarget::Report {
+            report: "fixed_asset_register".into(),
+            start: None,
+            end: Some("2026-06-30".into()),
+            columns: None,
+            compare: None,
+        },
+    );
+    assert_eq!(
+        gpui_support::route(&view, cx),
+        Route::Reports(ReportKind::FixedAssetRegister)
+    );
+    view.read_with(cx, |app, _| {
+        assert!(matches!(
+            app.tab().unwrap().pages.report_range,
+            Range::Custom(_, e) if e == day(2026, 6, 30)
+        ));
+    });
+
     // An unknown asset is ignored.
-    h.state_mut().show(ViewerTarget::Asset { asset_id: 999 });
-    h.run_steps(1);
+    apply_show(&view, cx, ViewerTarget::Asset { asset_id: 999 });
     assert_eq!(
-        h.state_mut().route(),
-        &Route::Reports(ReportKind::FixedAssetRegister)
+        gpui_support::route(&view, cx),
+        Route::Reports(ReportKind::FixedAssetRegister)
     );
-    h.state_mut().show(ViewerTarget::Search {
-        query: "adobe".into(),
-    });
-    h.run_steps(2);
+    apply_show(
+        &view,
+        cx,
+        ViewerTarget::Search {
+            query: "adobe".into(),
+        },
+    );
+    assert_eq!(gpui_support::route(&view, cx), Route::Transactions);
 
     // Unknown accounts are ignored, not crashes.
-    h.state_mut().show(ViewerTarget::Account {
-        code: "9999".into(),
-        start: None,
-        end: None,
-    });
-    assert_eq!(h.state_mut().route(), &Route::Transactions);
-}
-
-/// The demo books (calendar fiscal year) in a viewer, at `today`.
-fn demo(
-    tag: &str,
-    today: chrono::NaiveDate,
-) -> (TestDir, Harness<'static, App>, ledger_gui::books::Books) {
-    demo_sized(tag, today, 920.0)
-}
-
-/// [`demo`] in a window `height` tall (the register's date row sits below
-/// an account's cards: tall enough to click it).
-fn demo_sized(
-    tag: &str,
-    today: chrono::NaiveDate,
-    height: f32,
-) -> (TestDir, Harness<'static, App>, ledger_gui::books::Books) {
-    let dir = std::env::temp_dir().join(format!("ledger-gui-show-{tag}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    let guard = TestDir(dir.clone());
-    ledger_gui::demo::build(&dir, today).unwrap();
-    let source = Source {
-        data_dir: dir.join("books-data"),
-        today: Some(today),
-    };
-    let books = data::load_once(&source).unwrap();
-    let copy = data::load_once(&source).unwrap();
-    let h = Harness::builder()
-        .with_size(egui::vec2(1440.0, height))
-        .build_eframe(move |cc| App::with_books(&cc.egui_ctx, books, true, Route::Overview));
-    (guard, h, copy)
-}
-
-fn day(y: i32, m: u32, d: u32) -> chrono::NaiveDate {
-    chrono::NaiveDate::from_ymd_opt(y, m, d).unwrap()
+    apply_show(
+        &view,
+        cx,
+        ViewerTarget::Account {
+            code: "9999".into(),
+            start: None,
+            end: None,
+        },
+    );
+    assert_eq!(gpui_support::route(&view, cx), Route::Transactions);
 }
 
 /// Defect 15, repros 1.1.1-1.1.2 (BS-period-3): a target the viewer
@@ -159,14 +250,21 @@ fn day(y: i32, m: u32, d: u32) -> chrono::NaiveDate {
 /// the end (an earlier writer's, or a hand-edited ops/show.jsonl), text
 /// that isn't a date, an unknown split or comparison. The page, the
 /// report's range and split, and the register's range stay as they were.
-#[test]
-fn show_never_swaps_an_inverted_target_defect_15() {
-    use ledger_gui::pages::accounts::RegisterRange;
-    use ledger_gui::pages::reports::{Columns, Compare, Range};
-    let (_dir, mut h, _) = demo("inverted", day(2026, 10, 20));
-    h.state_mut().state_mut().reports.range = Range::LastMonth;
-    h.state_mut().state_mut().reports.columns = Columns::Quarter;
-    h.state_mut().state_mut().accounts.range = RegisterRange::All;
+#[cfg(feature = "gpui-tests")]
+#[gpui::test]
+fn show_never_swaps_an_inverted_target_defect_15(cx: &mut gpui::TestAppContext) {
+    let (_dir, books) = demo_books_at(day(2026, 10, 20));
+    let (view, cx) =
+        gpui_support::open_app(cx, books, gpui::size(gpui::px(1440.0), gpui::px(920.0)));
+    view.update(cx, |app, cx| {
+        let pages = &mut app.tab_mut().unwrap().pages;
+        pages.report_range = Range::LastMonth;
+        pages.reports.columns = Columns::Quarter;
+        pages.account_range = RegisterRange::All;
+        cx.notify();
+    });
+    cx.run_until_parked();
+
     let report =
         |start: Option<&str>, end: Option<&str>, columns: Option<&str>, compare: Option<&str>| {
             ViewerTarget::Report {
@@ -195,14 +293,19 @@ fn show_never_swaps_an_inverted_target_defect_15() {
             end: None,
         },
     ] {
-        h.state_mut().show(target.clone());
-        h.run_steps(2);
-        assert_eq!(h.state_mut().route(), &Route::Overview, "{target:?}");
-        let st = h.state_mut().state_mut();
-        assert_eq!(st.reports.range, Range::LastMonth, "{target:?}");
-        assert_eq!(st.reports.columns, Columns::Quarter, "{target:?}");
-        assert_eq!(st.reports.compare, Compare::None, "{target:?}");
-        assert_eq!(st.accounts.range, RegisterRange::All, "{target:?}");
+        apply_show(&view, cx, target.clone());
+        assert_eq!(
+            gpui_support::route(&view, cx),
+            Route::Overview,
+            "{target:?}"
+        );
+        view.read_with(cx, |app, _| {
+            let pages = &app.tab().unwrap().pages;
+            assert_eq!(pages.report_range, Range::LastMonth, "{target:?}");
+            assert_eq!(pages.reports.columns, Columns::Quarter, "{target:?}");
+            assert_eq!(pages.reports.compare, Compare::None, "{target:?}");
+            assert_eq!(pages.account_range, RegisterRange::All, "{target:?}");
+        });
     }
 }
 
@@ -212,12 +315,16 @@ fn show_never_swaps_an_inverted_target_defect_15() {
 /// fiscal year to date, named "Year to date"); dates that are a preset's
 /// show under its name; an account target with no dates opens the
 /// register on the default.
-#[test]
-fn show_report_with_only_end_uses_that_years_start_defect_16() {
-    use ledger_gui::pages::accounts::RegisterRange;
-    use ledger_gui::pages::reports::Range;
+#[cfg(feature = "gpui-tests")]
+#[gpui::test]
+fn show_report_with_only_end_uses_that_years_start_defect_16(cx: &mut gpui::TestAppContext) {
     let today = day(2026, 10, 20);
-    let (_dir, mut h, books) = demo("only-end", today);
+    let (_dir, books) = demo_books_at(today);
+    let (view, cx) = gpui_support::open_app(
+        cx,
+        books.clone(),
+        gpui::size(gpui::px(1440.0), gpui::px(920.0)),
+    );
     let report = |start: Option<&str>, end: Option<&str>| ViewerTarget::Report {
         report: "profit_and_loss".into(),
         start: start.map(Into::into),
@@ -225,45 +332,63 @@ fn show_report_with_only_end_uses_that_years_start_defect_16() {
         columns: None,
         compare: None,
     };
-    h.state_mut().show(report(None, Some("2025-06-30")));
-    h.run_steps(2);
-    assert_eq!(
-        h.state_mut().state_mut().reports.range,
-        Range::Custom(day(2025, 1, 1), day(2025, 6, 30))
-    );
-    h.state_mut().state_mut().reports.range = Range::LastMonth;
-    h.state_mut().show(report(None, None));
-    h.run_steps(2);
-    assert_eq!(h.state_mut().state_mut().reports.range, Range::YearToDate);
-    assert_eq!(Range::YearToDate.dates(&books), (day(2026, 1, 1), today));
-    // What books.show sends for no dates: the same, by name.
-    h.state_mut()
-        .show(report(Some("2026-01-01"), Some("2026-10-20")));
-    h.run_steps(2);
-    assert_eq!(h.state_mut().state_mut().reports.range, Range::YearToDate);
-    h.state_mut()
-        .show(report(Some("2026-09-01"), Some("2026-09-30")));
-    h.run_steps(2);
-    assert_eq!(h.state_mut().state_mut().reports.range, Range::LastMonth);
-    // Only a start: through today.
-    h.state_mut().show(report(Some("2026-03-15"), None));
-    h.run_steps(2);
-    assert_eq!(
-        h.state_mut().state_mut().reports.range,
-        Range::Custom(day(2026, 3, 15), today)
-    );
-    // An account with no dates (an earlier writer's): the default.
-    h.state_mut().state_mut().accounts.range = RegisterRange::All;
-    h.state_mut().show(ViewerTarget::Account {
-        code: "1000".into(),
-        start: None,
-        end: None,
+
+    apply_show(&view, cx, report(None, Some("2025-06-30")));
+    view.read_with(cx, |app, _| {
+        assert_eq!(
+            app.tab().unwrap().pages.report_range,
+            Range::Custom(day(2025, 1, 1), day(2025, 6, 30))
+        );
     });
-    h.run_steps(2);
-    assert_eq!(
-        h.state_mut().state_mut().accounts.range,
-        RegisterRange::Default
+
+    view.update(cx, |app, _| {
+        app.tab_mut().unwrap().pages.report_range = Range::LastMonth;
+    });
+    apply_show(&view, cx, report(None, None));
+    view.read_with(cx, |app, _| {
+        assert_eq!(app.tab().unwrap().pages.report_range, Range::YearToDate);
+    });
+    assert_eq!(Range::YearToDate.dates(&books), (day(2026, 1, 1), today));
+
+    // What books.show sends for no dates: the same, by name.
+    apply_show(&view, cx, report(Some("2026-01-01"), Some("2026-10-20")));
+    view.read_with(cx, |app, _| {
+        assert_eq!(app.tab().unwrap().pages.report_range, Range::YearToDate);
+    });
+
+    apply_show(&view, cx, report(Some("2026-09-01"), Some("2026-09-30")));
+    view.read_with(cx, |app, _| {
+        assert_eq!(app.tab().unwrap().pages.report_range, Range::LastMonth);
+    });
+
+    // Only a start: through today.
+    apply_show(&view, cx, report(Some("2026-03-15"), None));
+    view.read_with(cx, |app, _| {
+        assert_eq!(
+            app.tab().unwrap().pages.report_range,
+            Range::Custom(day(2026, 3, 15), today)
+        );
+    });
+
+    // An account with no dates (an earlier writer's): the default.
+    view.update(cx, |app, _| {
+        app.tab_mut().unwrap().pages.account_range = RegisterRange::All;
+    });
+    apply_show(
+        &view,
+        cx,
+        ViewerTarget::Account {
+            code: "1000".into(),
+            start: None,
+            end: None,
+        },
     );
+    view.read_with(cx, |app, _| {
+        assert_eq!(
+            app.tab().unwrap().pages.account_range,
+            RegisterRange::Default
+        );
+    });
     assert_eq!(
         RegisterRange::Default.dates(&books),
         (day(2026, 1, 1), today)
@@ -275,37 +400,62 @@ fn show_report_with_only_end_uses_that_years_start_defect_16() {
 /// books.show of an account (which sends the resolved dates), the button
 /// shows every date, the books' first entry through today; from there,
 /// "Fiscal year to date" goes back.
-#[test]
-fn show_all_dates_is_one_click_from_a_shown_register() {
-    use egui_kittest::kittest::Queryable;
-    use ledger_gui::pages::accounts::RegisterRange;
+#[cfg(feature = "gpui-tests")]
+#[gpui::test]
+fn show_all_dates_is_one_click_from_a_shown_register(cx: &mut gpui::TestAppContext) {
     let today = day(2026, 10, 20);
-    let (_dir, mut h, books) = demo_sized("all-dates", today, 3000.0);
+    let (_dir, books) = demo_books_at(today);
     let id = books.ledger.chart().find_by_code("1000").unwrap().id;
-    h.state_mut().show(ViewerTarget::Account {
-        code: "1000".into(),
-        start: Some("2026-01-01".into()),
-        end: Some("2026-10-20".into()),
-    });
-    h.run_steps(2);
-    assert_eq!(h.state_mut().route(), &Route::Account(id));
-    assert_eq!(
-        h.state_mut().state_mut().accounts.range,
-        RegisterRange::Dates(day(2026, 1, 1), today)
+    let (view, cx) = gpui_support::open_app(
+        cx,
+        books.clone(),
+        gpui::size(gpui::px(1440.0), gpui::px(3000.0)),
     );
-    h.get_by_label("Show all dates").click();
-    h.run_steps(2);
-    assert_eq!(h.state_mut().state_mut().accounts.range, RegisterRange::All);
+    apply_show(
+        &view,
+        cx,
+        ViewerTarget::Account {
+            code: "1000".into(),
+            start: Some("2026-01-01".into()),
+            end: Some("2026-10-20".into()),
+        },
+    );
+    assert_eq!(gpui_support::route(&view, cx), Route::Account(id));
+    view.read_with(cx, |app, _| {
+        assert_eq!(
+            app.tab().unwrap().pages.account_range,
+            RegisterRange::Dates(day(2026, 1, 1), today)
+        );
+    });
+
+    assert_eq!(
+        gpui_support::a11y_tree(cx)
+            .by_element_id("register-range-toggle")
+            .and_then(|n| n.label.as_deref()),
+        Some("Show all dates")
+    );
+    gpui_support::click(cx, "register-range-toggle");
+    view.read_with(cx, |app, _| {
+        assert_eq!(app.tab().unwrap().pages.account_range, RegisterRange::All);
+    });
     let first = books.kpis.first_entry.unwrap();
     assert_eq!(RegisterRange::All.dates(&books), (first.min(today), today));
     assert!(
         first < day(2026, 1, 1),
         "the demo's books began before this year"
     );
-    h.get_by_label("Fiscal year to date").click();
-    h.run_steps(2);
+
     assert_eq!(
-        h.state_mut().state_mut().accounts.range,
-        RegisterRange::Default
+        gpui_support::a11y_tree(cx)
+            .by_element_id("register-range-toggle")
+            .and_then(|n| n.label.as_deref()),
+        Some("Fiscal year to date")
     );
+    gpui_support::click(cx, "register-range-toggle");
+    view.read_with(cx, |app, _| {
+        assert_eq!(
+            app.tab().unwrap().pages.account_range,
+            RegisterRange::Default
+        );
+    });
 }

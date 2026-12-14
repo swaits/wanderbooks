@@ -21,177 +21,279 @@
 //!   2. Over each, every page renders: every route the books have ids
 //!      for, every report kind over this and last year, all time, and
 //!      custom ranges out to chrono's edges, split every way and compared
-//!      every way, the
-//!      party pages over every period, the asset register and account
-//!      registers on chrono's first and last days.
+//!      every way, the party pages over every period, the asset register
+//!      and account registers on chrono's first and last days.
 //! ```
+//!
+//! Pure loading/model tests run by default; GPUI page-rendering shards run
+//! under `gpui-tests` (`tests/gpui_compat.rs` mirrors these shards too).
 
+#[cfg(feature = "gpui-tests")]
+#[path = "support/gpui.rs"]
+mod gpui_support;
 #[path = "support/old_books.rs"]
 mod old_books_support;
 
-use chrono::NaiveDate;
-use egui_kittest::Harness;
-use ledger_gui::books::PartyPeriod;
-use ledger_gui::nav::{ReportKind, Route};
-use ledger_gui::pages::accounts::RegisterRange;
-use ledger_gui::pages::reports::{Columns, Compare, Range};
-use ledger_gui::{App, Source, data};
-use old_books_support::{
-    SETTINGS, SHARDS, TODAY, copy_books, d, fixture_dirs, load, old_books, routes, stage, temp,
-    write_settings,
-};
+use ledger_gui::data;
+use old_books_support::{SETTINGS, copy_books, d, fixture_dirs, load, stage, temp, write_settings};
 use std::path::Path;
 
-/// Render `route` (a panic is in its first frame).
-fn show(h: &mut Harness<'_, App>, route: Route) {
-    h.state_mut().goto(route);
-    h.run_steps(1);
-}
+#[cfg(feature = "gpui-tests")]
+mod gpui_tests {
+    use super::gpui_support;
+    use super::old_books_support::{SHARDS, TODAY, d, old_books, routes};
+    use chrono::NaiveDate;
+    use gpui::{Entity, TestAppContext, VisualTestContext, px, size};
+    use ledger_gui::books::PartyPeriod;
+    use ledger_gui::data::{self, Source};
+    use ledger_gui::nav::{ReportKind, Route};
+    use ledger_gui::pages::accounts::RegisterRange;
+    use ledger_gui::pages::reports::{Columns, Compare, Range};
+    use ledger_gui::ui::WbApp;
+    use std::sync::Arc;
 
-/// INVARIANTS 1-2, in eight shards run side by side.
-#[test]
-fn every_page_renders_over_books_an_earlier_version_wrote_0() {
-    every_page_renders(0, SHARDS);
-}
-
-#[test]
-fn every_page_renders_over_books_an_earlier_version_wrote_1() {
-    every_page_renders(1, SHARDS);
-}
-
-#[test]
-fn every_page_renders_over_books_an_earlier_version_wrote_2() {
-    every_page_renders(2, SHARDS);
-}
-
-#[test]
-fn every_page_renders_over_books_an_earlier_version_wrote_3() {
-    every_page_renders(3, SHARDS);
-}
-
-#[test]
-fn every_page_renders_over_books_an_earlier_version_wrote_4() {
-    every_page_renders(4, SHARDS);
-}
-
-#[test]
-fn every_page_renders_over_books_an_earlier_version_wrote_5() {
-    every_page_renders(5, SHARDS);
-}
-
-#[test]
-fn every_page_renders_over_books_an_earlier_version_wrote_6() {
-    every_page_renders(6, SHARDS);
-}
-
-#[test]
-fn every_page_renders_over_books_an_earlier_version_wrote_7() {
-    every_page_renders(7, SHARDS);
-}
-
-/// Every page over the old books whose index is `shard` mod `of`.
-fn every_page_renders(shard: usize, of: usize) {
-    let today = d(TODAY.0, TODAY.1, TODAY.2);
-    // OLD_BOOKS_ONLY=<parts of names, comma-separated>: only those books
-    // (debugging, and mutation runs).
-    let only = std::env::var("OLD_BOOKS_ONLY").ok();
-    for (name, dir) in old_books(shard, of) {
-        if only
-            .as_deref()
-            .is_some_and(|o| !o.split(',').any(|part| name.contains(part)))
-        {
-            continue;
-        }
-        let source = Source {
-            data_dir: dir.0.join("books-data"),
-            today: Some(today),
-        };
-        let books = data::load_once(&source)
-            .unwrap_or_else(|e| panic!("{name}: the viewer can't load it: {e}"));
-        let routes = routes(&books);
-        let parties: Vec<_> = books.ledger.parties().map(|p| p.id).collect();
-        let accounts: Vec<_> = books.ledger.chart().all().map(|a| a.id).collect();
-        let edges = [
-            NaiveDate::MIN,
-            d(1, 1, 1),
-            today,
-            d(9999, 12, 31),
-            NaiveDate::MAX,
-        ];
-        let mut h = Harness::builder()
-            .with_size(egui::vec2(1280.0, 800.0))
-            .build_eframe(|cc| App::with_books(&cc.egui_ctx, books, false, Route::Overview));
-        h.run_steps(2);
-        for route in routes {
-            show(&mut h, route);
-        }
-        // Every report over the ranges the books' own dates reach (the
-        // other presets are today's, the same in any books), split and
-        // compared every way.
-        let mut ranges = vec![Range::YearToDate, Range::LastYear, Range::AllTime];
-        for (s, e) in [
-            (NaiveDate::MIN, NaiveDate::MAX),
-            (d(1, 1, 1), d(9999, 12, 31)),
-            (d(9999, 1, 1), NaiveDate::MAX),
-            (NaiveDate::MIN, d(1, 12, 31)),
-        ] {
-            ranges.push(Range::Custom(s, e));
-        }
-        for kind in ReportKind::ALL {
-            // The views a report has: split (P&L, balance sheet, cash
-            // flow), or compared (those three and the tax summary, on one
-            // column), else one.
-            let splittable = matches!(
-                kind,
-                ReportKind::ProfitAndLoss | ReportKind::BalanceSheet | ReportKind::CashFlow
-            );
-            let comparable = splittable || kind == ReportKind::TaxSummary;
-            let mut views = vec![(Columns::Total, Compare::None)];
-            if comparable {
-                views.push((Columns::Total, Compare::PriorPeriod));
-                views.push((Columns::Total, Compare::PriorYear));
+    fn assert_route_rendered(cx: &mut VisualTestContext, name: &str, route: &Route) {
+        let mut has = |sel: &'static str| cx.debug_bounds(sel).is_some();
+        assert!(
+            !has("unported"),
+            "{name}: `{route:?}` rendered unported placeholder"
+        );
+        assert!(
+            has("page-scroll"),
+            "{name}: missing page-scroll for {route:?}"
+        );
+        match route {
+            Route::Overview => assert!(has("overview"), "{name}: missing overview for {route:?}"),
+            Route::Transactions => {
+                assert!(
+                    has("transactions"),
+                    "{name}: missing transactions for {route:?}"
+                )
             }
-            if splittable {
-                views.extend(
-                    [Columns::Month, Columns::Quarter, Columns::Year].map(|c| (c, Compare::None)),
+            Route::Entry(_) => {
+                assert!(
+                    has("entry") || has("no-entry"),
+                    "{name}: missing entry/no-entry for {route:?}"
                 );
             }
-            for range in &ranges {
-                for &(columns, compare) in &views {
-                    let st = &mut h.state_mut().state_mut().reports;
-                    st.range = *range;
-                    st.columns = columns;
-                    st.compare = compare;
-                    show(&mut h, Route::Reports(kind));
+            Route::Cash => assert!(has("cash"), "{name}: missing cash for {route:?}"),
+            Route::Profit => assert!(has("profit"), "{name}: missing profit for {route:?}"),
+            Route::Reports(_) => assert!(has("report"), "{name}: missing report for {route:?}"),
+            Route::Accounts => assert!(has("accounts"), "{name}: missing accounts for {route:?}"),
+            Route::Account(_) => assert!(has("account"), "{name}: missing account for {route:?}"),
+            Route::Assets => assert!(has("assets"), "{name}: missing assets for {route:?}"),
+            Route::Asset(_) => assert!(has("asset"), "{name}: missing asset for {route:?}"),
+            Route::Parties => assert!(has("parties"), "{name}: missing parties for {route:?}"),
+            Route::Party(_) => assert!(has("party"), "{name}: missing party for {route:?}"),
+            Route::Projects => assert!(has("projects"), "{name}: missing projects for {route:?}"),
+            Route::Project(_) => assert!(has("project"), "{name}: missing project for {route:?}"),
+            Route::Documents => {
+                assert!(has("documents"), "{name}: missing documents for {route:?}")
+            }
+            Route::Document(_) => {
+                assert!(
+                    has("document-name"),
+                    "{name}: missing document-name for {route:?}"
+                )
+            }
+            Route::Journal => assert!(has("journal"), "{name}: missing journal for {route:?}"),
+            Route::JournalEvent(_) => {
+                assert!(
+                    has("journal-event") || has("no-event"),
+                    "{name}: missing journal-event/no-event for {route:?}"
+                );
+            }
+            Route::Company => assert!(has("company"), "{name}: missing company for {route:?}"),
+            Route::Invoice(_) | Route::Bill(_) => {
+                assert!(
+                    has("invoice") || has("invoice-missing"),
+                    "{name}: missing invoice/invoice-missing for {route:?}"
+                );
+            }
+            Route::Receivables | Route::Payables => {
+                assert!(has("invoices"), "{name}: missing invoices for {route:?}")
+            }
+            Route::Reconciliation(_) => {
+                assert!(
+                    has("reconciliation"),
+                    "{name}: missing reconciliation for {route:?}"
+                )
+            }
+            Route::Connect => {}
+        }
+    }
+
+    fn show(view: &Entity<WbApp>, cx: &mut VisualTestContext, name: &str, route: Route) {
+        gpui_support::go(view, cx, route.clone());
+        assert_eq!(gpui_support::route(view, cx), route);
+        assert_route_rendered(cx, name, &route);
+    }
+
+    fn every_page_renders(cx: &mut TestAppContext, shard: usize, of: usize) {
+        let today = d(TODAY.0, TODAY.1, TODAY.2);
+        // OLD_BOOKS_ONLY=<parts of names, comma-separated>: only those books
+        // (debugging, and mutation runs).
+        let only = std::env::var("OLD_BOOKS_ONLY").ok();
+        for (name, dir) in old_books(shard, of) {
+            if only
+                .as_deref()
+                .is_some_and(|o| !o.split(',').any(|part| name.contains(part)))
+            {
+                continue;
+            }
+            let source = Source {
+                data_dir: dir.0.join("books-data"),
+                today: Some(today),
+            };
+            let books = data::load_once(&source)
+                .unwrap_or_else(|e| panic!("{name}: the viewer can't load it: {e}"));
+            let routes = routes(&books);
+            let parties: Vec<_> = books.ledger.parties().map(|p| p.id).collect();
+            let accounts: Vec<_> = books.ledger.chart().all().map(|a| a.id).collect();
+            let edges = [
+                NaiveDate::MIN,
+                d(1, 1, 1),
+                today,
+                d(9999, 12, 31),
+                NaiveDate::MAX,
+            ];
+
+            {
+                let (view, vcx) =
+                    gpui_support::open_app(cx, Arc::new(books), size(px(1280.0), px(800.0)));
+                for route in routes {
+                    show(&view, vcx, &name, route);
                 }
+
+                // Every report over the ranges the books' own dates reach, split
+                // and compared every way.
+                let mut ranges = vec![Range::YearToDate, Range::LastYear, Range::AllTime];
+                for (s, e) in [
+                    (NaiveDate::MIN, NaiveDate::MAX),
+                    (d(1, 1, 1), d(9999, 12, 31)),
+                    (d(9999, 1, 1), NaiveDate::MAX),
+                    (NaiveDate::MIN, d(1, 12, 31)),
+                ] {
+                    ranges.push(Range::Custom(s, e));
+                }
+                for kind in ReportKind::ALL {
+                    let splittable = matches!(
+                        kind,
+                        ReportKind::ProfitAndLoss | ReportKind::BalanceSheet | ReportKind::CashFlow
+                    );
+                    let comparable = splittable || kind == ReportKind::TaxSummary;
+                    let mut views = vec![(Columns::Total, Compare::None)];
+                    if comparable {
+                        views.push((Columns::Total, Compare::PriorPeriod));
+                        views.push((Columns::Total, Compare::PriorYear));
+                    }
+                    if splittable {
+                        views.extend(
+                            [Columns::Month, Columns::Quarter, Columns::Year]
+                                .map(|c| (c, Compare::None)),
+                        );
+                    }
+                    for range in &ranges {
+                        for &(columns, compare) in &views {
+                            view.update(vcx, |app, cx| {
+                                let st = &mut app.tab_mut().unwrap().pages;
+                                st.report_range = *range;
+                                st.reports.columns = columns;
+                                st.reports.compare = compare;
+                                st.reports.custom = None;
+                                st.reports.open = None;
+                                app.go(Route::Reports(kind), cx);
+                            });
+                            vcx.run_until_parked();
+                            assert_route_rendered(vcx, &name, &Route::Reports(kind));
+                        }
+                    }
+                }
+
+                // Every party over every period.
+                let min_year: i32 = NaiveDate::MIN.format("%Y").to_string().parse().unwrap();
+                for period in [
+                    PartyPeriod::ThisYear,
+                    PartyPeriod::LastYear,
+                    PartyPeriod::AllTime,
+                    PartyPeriod::Year(min_year),
+                    PartyPeriod::Year(0),
+                    PartyPeriod::Year(10000),
+                    PartyPeriod::Year(262142),
+                ] {
+                    view.update(vcx, |app, cx| {
+                        app.tab_mut().unwrap().pages.parties.filter.period = period;
+                        app.go(Route::Parties, cx);
+                    });
+                    vcx.run_until_parked();
+                    assert_route_rendered(vcx, &name, &Route::Parties);
+                    for &p in &parties {
+                        show(&view, vcx, &name, Route::Party(p));
+                    }
+                }
+
+                // The asset register and account registers at chrono's edges.
+                for at in edges {
+                    view.update(vcx, |app, cx| {
+                        app.tab_mut().unwrap().pages.assets.as_of = Some(at);
+                        app.go(Route::Assets, cx);
+                    });
+                    vcx.run_until_parked();
+                    assert_route_rendered(vcx, &name, &Route::Assets);
+                    view.update(vcx, |app, _| {
+                        app.tab_mut().unwrap().pages.account_range =
+                            RegisterRange::Dates(NaiveDate::MIN, at);
+                    });
+                    for &a in &accounts {
+                        show(&view, vcx, &name, Route::Account(a));
+                    }
+                }
+
+                vcx.update(|w, _| w.remove_window());
             }
+            cx.run_until_parked();
+            eprintln!("{name}: every GPUI page rendered");
         }
-        // Every party over every period.
-        for period in [
-            PartyPeriod::ThisYear,
-            PartyPeriod::LastYear,
-            PartyPeriod::AllTime,
-            PartyPeriod::Year(NaiveDate::MIN.format("%Y").to_string().parse().unwrap()),
-            PartyPeriod::Year(0),
-            PartyPeriod::Year(10000),
-            PartyPeriod::Year(262142),
-        ] {
-            h.state_mut().state_mut().parties.period = period;
-            show(&mut h, Route::Parties);
-            for &p in &parties {
-                show(&mut h, Route::Party(p));
-            }
-        }
-        // The asset register and account registers at chrono's edges.
-        for at in edges {
-            h.state_mut().state_mut().assets.as_of = Some(at);
-            show(&mut h, Route::Assets);
-            h.state_mut().state_mut().accounts.range = RegisterRange::Dates(NaiveDate::MIN, at);
-            for &a in &accounts {
-                show(&mut h, Route::Account(a));
-            }
-        }
-        eprintln!("{name}: every page rendered");
+    }
+
+    #[gpui::test]
+    fn every_page_renders_over_books_an_earlier_version_wrote_0(cx: &mut TestAppContext) {
+        every_page_renders(cx, 0, SHARDS);
+    }
+
+    #[gpui::test]
+    fn every_page_renders_over_books_an_earlier_version_wrote_1(cx: &mut TestAppContext) {
+        every_page_renders(cx, 1, SHARDS);
+    }
+
+    #[gpui::test]
+    fn every_page_renders_over_books_an_earlier_version_wrote_2(cx: &mut TestAppContext) {
+        every_page_renders(cx, 2, SHARDS);
+    }
+
+    #[gpui::test]
+    fn every_page_renders_over_books_an_earlier_version_wrote_3(cx: &mut TestAppContext) {
+        every_page_renders(cx, 3, SHARDS);
+    }
+
+    #[gpui::test]
+    fn every_page_renders_over_books_an_earlier_version_wrote_4(cx: &mut TestAppContext) {
+        every_page_renders(cx, 4, SHARDS);
+    }
+
+    #[gpui::test]
+    fn every_page_renders_over_books_an_earlier_version_wrote_5(cx: &mut TestAppContext) {
+        every_page_renders(cx, 5, SHARDS);
+    }
+
+    #[gpui::test]
+    fn every_page_renders_over_books_an_earlier_version_wrote_6(cx: &mut TestAppContext) {
+        every_page_renders(cx, 6, SHARDS);
+    }
+
+    #[gpui::test]
+    fn every_page_renders_over_books_an_earlier_version_wrote_7(cx: &mut TestAppContext) {
+        every_page_renders(cx, 7, SHARDS);
     }
 }
 
@@ -315,8 +417,6 @@ fn books_that_keep_no_settings_read_no_file_beside_them() {
 #[test]
 fn old_books_classes_read_as_projects() {
     let mut seen = 0;
-    // Copies of their own: the shards above copy the same fixtures under
-    // the fixtures' names, side by side.
     let fixtures = fixture_dirs();
     let copies = fixtures.iter().map(|f| {
         let name = f.file_name().unwrap().to_string_lossy().to_string();
@@ -347,8 +447,6 @@ fn old_books_classes_read_as_projects() {
         sorted.sort();
         assert_eq!(names, sorted, "{name}: alphabetical");
     }
-    // No fixture holds a class: books with the lines an earlier version
-    // wrote for one (class.added, a line tagged with it), and nothing more.
     let t = temp("old-class");
     let data = t.0.join("books-data");
     let mut store = ledger_store::Store::create(&data, ledger_core::Currency::USD).unwrap();

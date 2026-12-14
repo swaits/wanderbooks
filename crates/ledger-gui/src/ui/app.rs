@@ -163,6 +163,7 @@ impl Tab {
                     self.books = Some(b);
                     self.error = None;
                     self.updates += 1;
+                    self.pages.receipts.refresh();
                 }
                 Update::Error(e) => self.error = Some(e),
                 Update::Show(target) => self.show(target),

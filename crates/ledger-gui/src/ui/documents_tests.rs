@@ -370,3 +370,41 @@ fn verified_pdf_draws_its_page(cx: &mut TestAppContext) {
     });
     assert!(matches!(result, Shown::Pages(pages) if pages.len() == 1));
 }
+
+/// A render still under way when its file changes answers too late: its
+/// picture is of bytes the books no longer hold.
+#[gpui::test]
+fn a_late_render_of_a_changed_file_is_dropped(_: &mut TestAppContext) {
+    let f = books();
+    let mut receipts = super::receipts::Receipts::default();
+    let (done, answered) = std::sync::mpsc::channel();
+    let jobs = crate::jobs::Jobs::new();
+    let wake = Arc::new(move || {
+        let _ = done.send(());
+    });
+    receipts.attach(jobs.spawner(), Some(wake), None);
+    let a = f.books.attachments.iter().find(|a| a.id == f.picture);
+    let a = a.expect("the picture");
+    let ask =
+        |r: &super::receipts::Receipts| r.full(&a.blob_sha, &a.mime_type, f.books.blob_root());
+    assert!(matches!(ask(&receipts), Shown::Loading));
+    answered
+        .recv_timeout(std::time::Duration::from_secs(20))
+        .expect("the render answers");
+    let blob = walk(&f.books.blob_root(), &a.blob_sha).unwrap();
+    // Large, so reading it again takes longer than the lines below.
+    std::fs::write(blob, vec![0; 64 << 20]).unwrap();
+    receipts.refresh();
+    // Asked again with the old answer still waiting to be taken.
+    assert!(matches!(ask(&receipts), Shown::Loading));
+    receipts.pump();
+    assert!(
+        matches!(ask(&receipts), Shown::Loading),
+        "the old picture came back"
+    );
+    answered
+        .recv_timeout(std::time::Duration::from_secs(20))
+        .expect("the file is read again");
+    receipts.pump();
+    assert!(matches!(ask(&receipts), Shown::Failed(_)));
+}

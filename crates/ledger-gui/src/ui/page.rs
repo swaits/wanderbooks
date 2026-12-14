@@ -13,8 +13,8 @@
 use super::app::WbApp;
 use super::theme::Palette;
 use super::{
-    accounts, capital, cash, connect, kit, overview, parties, profit, projects, reconciliation,
-    reports,
+    accounts, capital, cash, connect, journal, kit, overview, parties, profit, projects,
+    reconciliation, reports, transactions,
 };
 use crate::books::Books;
 use crate::nav::Route;
@@ -67,6 +67,11 @@ pub struct PageState {
     pub parties: parties::State,
     /// The projects list's status filter and a project's snapshot span.
     pub projects: crate::pages::projects::State,
+    /// The Transactions page's search, filter, paging and copy menu (its
+    /// account filter is `accounts.find_account`).
+    pub transactions: transactions::State,
+    /// The Journal's search, step toggle and paging.
+    pub journal: journal::State,
 }
 
 /// The page for `pc.route`. Routes not ported yet say so (ui/app.rs
@@ -85,6 +90,10 @@ pub fn render(pc: &PageCx<'_>, cx: &mut Context<WbApp>) -> AnyElement {
         Route::Party(id) => parties::render_party(pc, *id, cx),
         Route::Projects => projects::render_list(pc, cx),
         Route::Project(id) => projects::render_project(pc, *id, cx),
+        Route::Transactions => transactions::render(pc, None, cx),
+        Route::Entry(id) => transactions::render(pc, Some(*id), cx),
+        Route::Journal => journal::render(pc, None, cx),
+        Route::JournalEvent(seq) => journal::render(pc, Some(*seq), cx),
         r => kit::unported(&title(r, Some(pc.books)), &pc.p).into_any_element(),
     }
 }

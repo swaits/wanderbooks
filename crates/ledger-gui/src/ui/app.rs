@@ -178,6 +178,13 @@ impl Tab {
             self.pages.reports.open = None;
             self.pages.report_range = range;
         }
+        if let Some(query) = s.search {
+            self.pages.accounts.find_account = None;
+            self.pages.transactions = super::transactions::State {
+                initial_query: Some(query),
+                ..Default::default()
+            };
+        }
         self.nav.go(s.route);
         self.scroll.set_offset(gpui::point(px(0.), px(0.)));
     }

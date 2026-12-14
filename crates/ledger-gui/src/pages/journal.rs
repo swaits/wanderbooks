@@ -1358,6 +1358,37 @@ pub fn describe_any(b: &Books, line: &JournalLine) -> Event {
     }
 }
 
+/// The journal's rows, newest first: every event whose sentence or type
+/// holds `query` (any case), less the entry-building steps (drafted, a
+/// line added) when `hide_steps`.
+pub fn rows<'a>(b: &'a Books, query: &str, hide_steps: bool) -> Vec<(&'a JournalLine, Event)> {
+    let q = query.trim().to_lowercase();
+    b.history
+        .iter()
+        .rev()
+        .filter(|(l, st)| !(hide_steps && st.counts() && describe(b, l).is_none()))
+        .map(|(l, st)| (l, event_for(b, l, *st)))
+        .filter(|(l, e)| {
+            q.is_empty() || e.text.to_lowercase().contains(&q) || l.line_type.contains(&q)
+        })
+        .collect()
+}
+
+/// An event's own hash: the SHA-256 of its canonical line.
+pub fn own_hash(line: &JournalLine) -> String {
+    ledger_store::journal::sha256_hex(line.to_canonical().as_bytes())
+}
+
+/// The name of a place an event links to.
+pub fn route_name(b: &Books, r: &Route) -> String {
+    let d = crate::palette::describe(b, r);
+    if d.is_empty() {
+        r.section().title().to_string()
+    } else {
+        d
+    }
+}
+
 pub fn show(ui: &mut Ui, b: &Books, selected: Option<u64>, shell: &mut Shell<'_>) {
     if let Some(seq) = selected
         && let Some((line, standing)) = b.history.get(seq.saturating_sub(1) as usize)
@@ -1396,18 +1427,7 @@ fn list(ui: &mut Ui, b: &Books, selected: Option<u64>, shell: &mut Shell<'_>) {
             ui.checkbox(&mut st.hide_steps, "Hide entry-building steps");
         });
         ui.add_space(10.0);
-        let q = st.query.to_lowercase();
-        let hide = st.hide_steps;
-        let rows: Vec<(&JournalLine, Event)> = b
-            .history
-            .iter()
-            .rev()
-            .filter(|(l, st)| !(hide && st.counts() && describe(b, l).is_none()))
-            .map(|(l, st)| (l, event_for(b, l, *st)))
-            .filter(|(l, e)| {
-                q.is_empty() || e.text.to_lowercase().contains(&q) || l.line_type.contains(&q)
-            })
-            .collect();
+        let rows = rows(b, &st.query, st.hide_steps);
         widgets::card(ui, |ui| {
             let row_h = 34.0;
             egui::ScrollArea::vertical()
@@ -1515,19 +1535,16 @@ fn detail(
             fact(ui, "Type", &line.line_type);
             fact(ui, "Recorded", &fmt::timestamp(&line.ts));
             fact(ui, "Previous", &line.prev);
-            let own = ledger_store::journal::sha256_hex(line.to_canonical().as_bytes());
+            let own = own_hash(line);
             fact(ui, "This hash", &own);
             for r in ev.route.iter().chain(&ev.also) {
                 ui.add_space(6.0);
                 if ui
-                    .button(format!("{} Open {}", icon::ARROW_SQUARE_OUT, {
-                        let d = crate::palette::describe(b, r);
-                        if d.is_empty() {
-                            r.section().title().to_string()
-                        } else {
-                            d
-                        }
-                    }))
+                    .button(format!(
+                        "{} Open {}",
+                        icon::ARROW_SQUARE_OUT,
+                        route_name(b, r)
+                    ))
                     .clicked()
                 {
                     shell.go(r.clone());

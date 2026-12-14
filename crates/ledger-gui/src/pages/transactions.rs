@@ -43,6 +43,86 @@ pub fn matches(e: &EntryInfo, st: &State) -> bool {
     f && a && t
 }
 
+/// The entries a search and filters leave, newest first (as
+/// [`Books::entries`] holds them).
+pub fn rows<'a>(b: &'a Books, st: &State) -> Vec<&'a EntryInfo> {
+    b.entries.iter().filter(|e| matches(e, st)).collect()
+}
+
+/// How a row's amount reads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Cash {
+    /// Cash in: green, with a plus.
+    In,
+    /// Cash out: with its minus.
+    Out,
+    /// Moves no cash (its size, muted), or can't be summed exactly.
+    None,
+}
+
+/// A row's amount: cash in with a plus, cash out with its minus, an
+/// entry that moves no cash its size.
+pub fn amount_text(e: &EntryInfo) -> (String, Cash) {
+    match e.cash_effect {
+        Some(c) if c > rust_decimal::Decimal::ZERO => (format!("+{}", fmt::money(c)), Cash::In),
+        Some(c) if c < rust_decimal::Decimal::ZERO => (fmt::money(c), Cash::Out),
+        Some(_) => (fmt::money_or(e.amount), Cash::None),
+        None => (fmt::CANT_COMPUTE.to_string(), Cash::None),
+    }
+}
+
+/// A row's second line: number, origin, party (it's what's cut last when
+/// the row is narrow), accounts.
+pub fn sub_text(b: &Books, e: &EntryInfo) -> String {
+    let accounts: Vec<String> = e.accounts.iter().map(|a| b.account_name(*a)).collect();
+    match &e.party {
+        Some(v) => format!("#{} · {} · {v} · {}", e.id, e.origin, accounts.join(" → ")),
+        None => format!("#{} · {} · {}", e.id, e.origin, accounts.join(" → ")),
+    }
+}
+
+/// A row's badges: DRAFT, REVERSED, REVERSAL.
+pub fn badges(e: &EntryInfo) -> Vec<&'static str> {
+    let mut v = Vec::new();
+    if e.status == EntryStatus::Draft {
+        v.push("DRAFT");
+    }
+    if e.reversed_by.is_some() {
+        v.push("REVERSED");
+    }
+    if e.reversal_of.is_some() {
+        v.push("REVERSAL");
+    }
+    v
+}
+
+/// A row's copy menu: amount, cash effect (only when it moves cash),
+/// entry number, description.
+pub fn copy_items(e: &EntryInfo) -> Vec<(&'static str, String)> {
+    let mut v = vec![(
+        "Copy amount",
+        fmt::plain(&fmt::money_or(e.amount)).unwrap_or_default(),
+    )];
+    if !e.cash_effect.is_some_and(|c| c.is_zero()) {
+        v.push((
+            "Copy cash effect",
+            fmt::plain(&fmt::money_or(e.cash_effect)).unwrap_or_default(),
+        ));
+    }
+    v.push(("Copy entry number", format!("#{}", e.id)));
+    v.push(("Copy description", e.description.clone()));
+    v
+}
+
+/// The filter choices, in order.
+pub const FILTERS: [(Filter, &str); 5] = [
+    (Filter::All, "All"),
+    (Filter::Posted, "Posted"),
+    (Filter::Drafts, "Drafts"),
+    (Filter::WithReceipt, "With receipt"),
+    (Filter::NoReceipt, "No receipt"),
+];
+
 pub fn show(ui: &mut Ui, b: &Books, selected: Option<u64>, shell: &mut Shell<'_>) {
     match selected.and_then(|id| b.entry(id)) {
         Some(e) => {
@@ -93,7 +173,7 @@ fn list(ui: &mut Ui, b: &Books, selected: Option<u64>, shell: &mut Shell<'_>) {
             ui.horizontal(|ui| filters(ui, b, st));
         }
         ui.add_space(12.0);
-        let rows: Vec<&EntryInfo> = b.entries.iter().filter(|e| matches(e, st)).collect();
+        let rows = rows(b, st);
         if rows.is_empty() {
             widgets::card(ui, |ui| {
                 widgets::empty(
@@ -136,20 +216,9 @@ fn row(ui: &mut Ui, b: &Books, e: &EntryInfo, on: bool, since_update: f64) -> eg
     let p = pal(ui.ctx());
     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 50.0), Sense::click());
     resp.context_menu(|ui| {
-        widgets::copy_item(
-            ui,
-            "Copy amount",
-            &fmt::plain(&fmt::money_or(e.amount)).unwrap_or_default(),
-        );
-        if !e.cash_effect.is_some_and(|c| c.is_zero()) {
-            widgets::copy_item(
-                ui,
-                "Copy cash effect",
-                &fmt::plain(&fmt::money_or(e.cash_effect)).unwrap_or_default(),
-            );
+        for (label, text) in copy_items(e) {
+            widgets::copy_item(ui, label, &text);
         }
-        widgets::copy_item(ui, "Copy entry number", &format!("#{}", e.id));
-        widgets::copy_item(ui, "Copy description", &e.description);
     });
     let fresh = b.fresh.contains(&e.id) && since_update < 8.0;
     if on {
@@ -183,11 +252,11 @@ fn row(ui: &mut Ui, b: &Books, e: &EntryInfo, on: bool, since_update: f64) -> eg
     // icon and the amount. Cash in reads green with a plus, cash out with
     // a minus; entries that don't move cash show their size, muted.
     let text_left = left + 44.0;
-    let (amount, color) = match e.cash_effect {
-        Some(c) if c > rust_decimal::Decimal::ZERO => (format!("+{}", fmt::money(c)), p.positive),
-        Some(c) if c < rust_decimal::Decimal::ZERO => (fmt::money(c), p.text),
-        Some(_) => (fmt::money_or(e.amount), p.muted),
-        None => (fmt::CANT_COMPUTE.to_string(), p.muted),
+    let (amount, look) = amount_text(e);
+    let color = match look {
+        Cash::In => p.positive,
+        Cash::Out => p.text,
+        Cash::None => p.muted,
     };
     let amount_w = painter
         .layout_no_wrap(amount.clone(), theme::semibold(14.0), color)
@@ -203,12 +272,7 @@ fn row(ui: &mut Ui, b: &Books, e: &EntryInfo, on: bool, since_update: f64) -> eg
         p.text,
         max_w,
     );
-    let accounts: Vec<String> = e.accounts.iter().map(|a| b.account_name(*a)).collect();
-    // The party first: it's what's cut last when the row is narrow.
-    let sub = match &e.party {
-        Some(v) => format!("#{} · {} · {v} · {}", e.id, e.origin, accounts.join(" → ")),
-        None => format!("#{} · {} · {}", e.id, e.origin, accounts.join(" → ")),
-    };
+    let sub = sub_text(b, e);
     widgets::clipped_text(
         &painter,
         egui::pos2(text_left, rect.center().y + 10.0),
@@ -226,16 +290,10 @@ fn row(ui: &mut Ui, b: &Books, e: &EntryInfo, on: bool, since_update: f64) -> eg
         theme::semibold(14.0),
         color,
     );
-    let mut badges: Vec<(&str, egui::Color32)> = Vec::new();
-    if e.status == EntryStatus::Draft {
-        badges.push(("DRAFT", p.warning));
-    }
-    if e.reversed_by.is_some() {
-        badges.push(("REVERSED", p.muted));
-    }
-    if e.reversal_of.is_some() {
-        badges.push(("REVERSAL", p.muted));
-    }
+    let badges: Vec<(&str, egui::Color32)> = badges(e)
+        .into_iter()
+        .map(|t| (t, if t == "DRAFT" { p.warning } else { p.muted }))
+        .collect();
     let mut x = right;
     for (text, color) in badges {
         let g = painter.layout_no_wrap(text.to_string(), theme::semibold(10.0), color);
@@ -263,13 +321,7 @@ fn row(ui: &mut Ui, b: &Books, e: &EntryInfo, on: bool, since_update: f64) -> eg
 }
 
 fn filters(ui: &mut Ui, b: &Books, st: &mut State) {
-    let options = [
-        (Filter::All, "All"),
-        (Filter::Posted, "Posted"),
-        (Filter::Drafts, "Drafts"),
-        (Filter::WithReceipt, "With receipt"),
-        (Filter::NoReceipt, "No receipt"),
-    ];
+    let options = FILTERS;
     // The segmented control needs about 330 points; narrower, a dropdown.
     if ui.available_width() >= 340.0 {
         widgets::segmented(ui, &mut st.filter, &options);

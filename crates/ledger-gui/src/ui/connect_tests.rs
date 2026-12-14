@@ -502,4 +502,33 @@ fn books_show_goes_where_the_agent_asked_and_ignores_what_it_cannot_honour(
             chrono::NaiveDate::from_ymd_opt(2026, 2, 28).unwrap()
         )
     );
+    for query in ["Checking", "Savings"] {
+        view.update(cx, |v, _| {
+            let pages = &mut v.tab_mut().unwrap().pages;
+            pages.accounts.find_account = Some(1);
+            pages.transactions.filter = crate::pages::transactions::Filter::Drafts;
+        });
+        assert_eq!(
+            show(
+                &view,
+                cx,
+                T::Search {
+                    query: query.into()
+                }
+            ),
+            Route::Transactions
+        );
+        view.read_with(cx, |v, cx| {
+            let pages = &v.tab().unwrap().pages;
+            assert_eq!(pages.accounts.find_account, None);
+            assert_eq!(
+                pages.transactions.filter,
+                crate::pages::transactions::Filter::All
+            );
+            assert_eq!(
+                pages.transactions.search.as_ref().unwrap().read(cx).text(),
+                query
+            );
+        });
+    }
 }

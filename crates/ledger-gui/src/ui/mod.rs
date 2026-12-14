@@ -17,6 +17,8 @@
 //! - `menu`, `owner_dialogs`: the Books and Export menus, the "+", the
 //!   owner's dialogs and notices; `welcome`: the first run
 //! - `parties`, `projects`: the directories and one party or project
+//! - `transactions`, `entry`, `journal`: every entry, one entry, and the
+//!   journal (the audit trail)
 
 pub mod accounts;
 pub mod app;
@@ -25,7 +27,9 @@ pub mod cash;
 pub mod charts;
 pub mod connect;
 pub mod dock;
+pub mod entry;
 pub mod input;
+pub mod journal;
 pub mod kit;
 pub mod lifecycle;
 pub mod menu;
@@ -41,6 +45,7 @@ pub mod reconciliation;
 pub mod reports;
 pub mod scheme_menu;
 pub mod theme;
+pub mod transactions;
 pub mod welcome;
 
 #[cfg(all(test, feature = "gpui-tests", unix))]
@@ -49,6 +54,8 @@ mod connect_tests;
 mod directory_tests;
 #[cfg(all(test, feature = "gpui-tests"))]
 mod financial_tests;
+#[cfg(all(test, feature = "gpui-tests"))]
+mod ledger_tests;
 #[cfg(all(test, feature = "gpui-tests", unix))]
 mod lifecycle_tests;
 #[cfg(all(test, feature = "gpui-tests"))]

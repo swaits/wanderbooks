@@ -27,7 +27,7 @@ fn sel(id: &SharedString) -> impl Fn() -> String + 'static {
     move || s.clone()
 }
 
-/// A glyph of the Phosphor icon font (`egui_phosphor::regular::*`
+/// A glyph of the Phosphor icon font (`crate::icons::*`
 /// constants are plain strings, shared with the egui viewer).
 pub fn icon(glyph: &str, size: f32, color: Hsla) -> Div {
     div()

@@ -47,9 +47,7 @@ pub const POLL: Duration = Duration::from_secs(2);
 /// polls, and the time a slow request is allowed.
 pub const STALE: Duration = Duration::from_secs(15);
 
-/// The Phosphor font's plugs apart and plugs together ([`Link::glyph`]).
-const PLUGS: &str = "\u{EB56}";
-const PLUGS_CONNECTED: &str = "\u{EB5A}";
+use crate::icons::{PLUGS, PLUGS_CONNECTED};
 
 /// Whether an assistant is connected to a company, and whether it is
 /// working (INVARIANT 1).
@@ -660,7 +658,9 @@ mod tests {
 
     #[test]
     fn the_glyphs_are_the_fonts_plugs() {
-        assert_eq!(PLUGS, egui_phosphor::regular::PLUGS);
-        assert_eq!(PLUGS_CONNECTED, egui_phosphor::regular::PLUGS_CONNECTED);
+        assert_eq!(Link::None.glyph(), Some(PLUGS));
+        assert_eq!(Link::Connected.glyph(), Some(PLUGS_CONNECTED));
+        assert_eq!(PLUGS, "\u{EB56}");
+        assert_eq!(PLUGS_CONNECTED, "\u{EB5A}");
     }
 }

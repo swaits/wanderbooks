@@ -49,6 +49,7 @@ trap 'rm -rf "$work"' EXIT
 font_map=(
     "crates/ledger-gui/assets/fonts/InterTab-*.ttf|crates/ledger-gui/assets/fonts/Inter-LICENSE.txt"
     "crates/ledger-gui/assets/fonts/Hack-Regular.ttf|crates/ledger-gui/assets/fonts/Hack-LICENSE.txt"
+    "crates/ledger-gui/assets/fonts/Phosphor.ttf|crates/ledger-gui/assets/fonts/Phosphor-LICENSE.txt"
     "crates/ledger-gui/assets/fonts/NotoEmoji-Regular.ttf|crates/ledger-gui/assets/fonts/NotoEmoji-LICENSE.txt"
     "crates/ledger-gui/assets/fonts/emoji-icon-font.ttf|crates/ledger-gui/assets/fonts/emoji-icon-font-LICENSE.txt"
     # The PDFs' Inter is the same font and licence as the viewer's.

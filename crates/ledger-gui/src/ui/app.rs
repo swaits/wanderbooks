@@ -52,10 +52,10 @@ use super::preferences::{self, Company};
 use super::theme::{COMPACT_BELOW, Mode, Palette, RAIL_W, SIDEBAR_W, ui_font};
 use crate::books::Books;
 use crate::data::{Loader, Source, Update};
+use crate::icons as icon;
 use crate::jobs::{Jobs, Wake, Watch};
 use crate::nav::{Nav, Route, Section};
 use crate::owner::{Agent, Owner};
-use egui_phosphor::regular as icon;
 use gpui::prelude::FluentBuilder;
 use gpui::{
     AnyElement, AppContext, Context, Entity, FocusHandle, Focusable, FontWeight,

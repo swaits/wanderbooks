@@ -18,8 +18,8 @@ use super::kit;
 use super::navigation::text_tooltip;
 use super::owner_dialogs;
 use super::theme::{COMPACT_BELOW, Palette, RAIL_W, SIDEBAR_W};
+use crate::icons as icon;
 use chrono::Datelike;
-use egui_phosphor::regular as icon;
 use gpui::prelude::FluentBuilder;
 use gpui::{
     AnyElement, Context, InteractiveElement, IntoElement, MouseButton, ParentElement, Role,

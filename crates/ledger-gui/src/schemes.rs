@@ -779,7 +779,7 @@ mod painted {
         // Render::Loading) until its picture comes, whenever that is: not
         // a word of the page (its contrast is still checked). CI's slower
         // machines caught a page drawn with a few still loading.
-        let button = format!("{} {label}", egui_phosphor::regular::PALETTE);
+        let button = format!("{} {label}", crate::icons::PALETTE);
         texts
             .iter()
             .filter(|t| t.text != button && t.text != "…")

@@ -41,10 +41,10 @@ use super::page::PageCx;
 use super::theme::Palette;
 use crate::connect::{CHATGPT_NOTE, MOST_CARDS, OTHER_NOTE, Progress, claude_steps, web_progress};
 use crate::connections::{Connection, Link, Status, describe, program_name};
+use crate::icons as icon;
 use crate::jobs::{Hold, Spawner, Wake};
 use crate::nav::Route;
 use crate::owner::{Agent, Owner, WebConnect, WebRequest, WebStep};
-use egui_phosphor::regular as icon;
 use gpui::prelude::FluentBuilder;
 use gpui::{
     AnyElement, ClipboardItem, Context, Div, FontWeight, Hsla, InteractiveElement, IntoElement,

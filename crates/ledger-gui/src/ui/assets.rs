@@ -14,6 +14,7 @@ use super::kit::{self, Kpi, Tone};
 use super::page::PageCx;
 use super::theme::Palette;
 use crate::fmt;
+use crate::icons as icon;
 use crate::nav::{ReportKind, Route};
 use crate::pages::accounts::RegisterRange;
 use crate::pages::assets::{
@@ -21,7 +22,6 @@ use crate::pages::assets::{
     status_text, unposted,
 };
 use chrono::NaiveDate;
-use egui_phosphor::regular as icon;
 use gpui::prelude::FluentBuilder;
 use gpui::{
     AnyElement, AppContext, ClipboardItem, Context, Entity, FontWeight, InteractiveElement,

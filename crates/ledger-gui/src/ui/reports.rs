@@ -15,13 +15,13 @@ use super::page::PageCx;
 use super::theme::Palette;
 use crate::books::Books;
 use crate::fmt;
+use crate::icons as icon;
 use crate::nav::{ReportKind, Route};
 use crate::pages::reports::model::{
     self, Body, Built, Columns, Compare, Controls, Drill, GROUPS, Kind, PdfInfo, Range, Setup,
     Table,
 };
 use chrono::NaiveDate;
-use egui_phosphor::regular as icon;
 use gpui::prelude::FluentBuilder;
 use gpui::{
     AnyElement, AppContext, ClipboardItem, Context, Entity, FontWeight, Hsla, InteractiveElement,

@@ -8,7 +8,7 @@ use std::borrow::Cow;
 
 pub const UI_FONT_FAMILY: &str = "InterTab tnum";
 pub const MONO_FONT_FAMILY: &str = "Hack";
-pub const ICON_FONT_FAMILY: &str = "Phosphor";
+pub const ICON_FONT_FAMILY: &str = crate::icons::FONT_FAMILY;
 
 /// The fonts the viewer draws with, the same files the egui viewer ships.
 pub fn bundled_fonts() -> Vec<Cow<'static, [u8]>> {
@@ -17,7 +17,7 @@ pub fn bundled_fonts() -> Vec<Cow<'static, [u8]>> {
         Cow::Borrowed(include_bytes!("../../assets/fonts/InterTab-SemiBold.ttf")),
         Cow::Borrowed(include_bytes!("../../assets/fonts/InterTab-Bold.ttf")),
         Cow::Borrowed(include_bytes!("../../assets/fonts/Hack-Regular.ttf")),
-        Cow::Borrowed(egui_phosphor::Variant::Regular.font_bytes()),
+        Cow::Borrowed(crate::icons::FONT_BYTES),
     ]
 }
 
@@ -177,3 +177,69 @@ pub const COMPACT_BELOW: f32 = crate::company::COMPACT_BELOW;
 /// Full sidebar width, and the rail's.
 pub const SIDEBAR_W: f32 = 224.0;
 pub const RAIL_W: f32 = 60.0;
+
+#[cfg(all(test, feature = "gpui-tests"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bundled_fonts_include_independent_phosphor_bytes() {
+        let fonts = bundled_fonts();
+        assert!(
+            fonts
+                .iter()
+                .any(|bytes| bytes.as_ref() == crate::icons::FONT_BYTES),
+            "bundled_fonts must embed crate::icons::FONT_BYTES"
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn offscreen_text_system_registers_phosphor_and_resolves_all_icons() {
+        let text_system = gpui_platform::current_platform(true).text_system();
+        let mut cx = gpui::HeadlessAppContext::new(text_system);
+        cx.update(|app| {
+            install_fonts(app).expect("bundled fonts register on GPUI text system");
+            let families = app.text_system().all_font_names();
+            for family in [UI_FONT_FAMILY, MONO_FONT_FAMILY, ICON_FONT_FAMILY] {
+                assert!(
+                    families.iter().any(|name| name == family),
+                    "bundled family `{family}` missing from text system: {families:?}"
+                );
+            }
+            let font_id = app.text_system().resolve_font(&icon_font());
+            let resolved = app
+                .text_system()
+                .get_font_for_id(font_id)
+                .expect("ICON_FONT_FAMILY must resolve directly, not via fallback");
+            assert_eq!(resolved.family.as_ref(), ICON_FONT_FAMILY);
+
+            for &(name, glyph) in crate::icons::ALL {
+                let mut chars = glyph.chars();
+                let ch = chars.next().expect("non-empty icon");
+                assert!(chars.next().is_none(), "icon {name} must be 1 char");
+                let adv = app
+                    .text_system()
+                    .advance(font_id, gpui::px(16.0), ch)
+                    .unwrap_or_else(|e| {
+                        panic!("icon {name} ({glyph:?}) missing in {ICON_FONT_FAMILY}: {e:#}")
+                    });
+                assert!(
+                    adv.width > gpui::px(0.0),
+                    "icon {name} advance width must be positive, got {:?}",
+                    adv.width
+                );
+                let bounds = app
+                    .text_system()
+                    .typographic_bounds(font_id, gpui::px(16.0), ch)
+                    .unwrap_or_else(|e| {
+                        panic!("icon {name} bounds missing in {ICON_FONT_FAMILY}: {e:#}")
+                    });
+                assert!(
+                    bounds.size.width > gpui::px(0.0) && bounds.size.height > gpui::px(0.0),
+                    "icon {name} typographic bounds must be non-empty, got {bounds:?}"
+                );
+            }
+        });
+    }
+}

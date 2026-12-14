@@ -81,6 +81,7 @@ async-channel = { version = "2", optional = true }
 libc = "0.2"
 
 [dev-dependencies]
+ttf-parser = "0.25"
 chrono = "0.4"
 egui_kittest = { version = "0.36", features = ["wgpu", "snapshot", "eframe"] }
 proptest = "1"

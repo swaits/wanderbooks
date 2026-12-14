@@ -1,5 +1,5 @@
 //! The GPUI viewer's shared kit: cards, KPI tiles, buttons, links, pills,
-//! copy buttons, navigation rows, tables, empty and "not ported yet"
+//! copy buttons, navigation rows, tables, and empty
 //! states. Every page builds from these, so a look is decided once.
 //!
 //! Every interactive piece takes an `id` (its GPUI element id and its
@@ -407,26 +407,6 @@ pub fn empty(glyph: &str, title: &str, why: &str, p: &Palette) -> Div {
                     .child(why.to_string()),
             )
         })
-}
-
-/// A page the GPUI viewer does not draw yet, said plainly (never a stub
-/// that looks like it works): what it is, and that the egui viewer still
-/// has it.
-pub fn unported(title: &str, p: &Palette) -> Stateful<Div> {
-    card(p)
-        .id("unported")
-        .debug_selector(|| "unported".to_string())
-        .role(Role::Status)
-        .aria_label(format!("{title}: not in the new viewer yet"))
-        .child(heading(title.to_string(), 1, p))
-        .child(
-            div()
-                .text_size(px(13.5))
-                .text_color(p.muted)
-                .child(format!(
-                    "{title} is not in the new viewer yet. It is still in the current viewer (run without the gpui-ui feature)."
-                )),
-        )
 }
 
 /// A plain table: a header row and rows of cells, the first column

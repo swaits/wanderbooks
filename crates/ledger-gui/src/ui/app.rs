@@ -15,7 +15,7 @@
 //!      at once (pump). No page draws a number the books do not hold.
 //!   2. Back and Forward (top bar, Alt+Left/Right, the mouse's back and
 //!      forward buttons) move the front tab's Nav only.
-//!   3. Loading, a failed load, and a route not ported yet are each said
+//!   3. Loading and a failed load are each said
 //!      as such, never drawn as an empty page that looks finished.
 //!   4. Reload drops the tab's loader (letting go of the books) and starts
 //!      a new one over the same Source.
@@ -281,7 +281,6 @@ pub struct WbApp {
     pub(super) wake: Wake,
     /// The books server the window runs, if it runs one (serving.rs).
     pub(super) serving: crate::serving::Serving,
-    first_run: bool,
     /// The navigation's own state (ui/navigation.rs).
     navui: super::navigation::NavUi,
     _pump: Option<gpui::Task<()>>,
@@ -407,7 +406,6 @@ impl WbApp {
         .detach();
         match launch {
             Launch::FirstRun { root, today, state } => {
-                app.first_run = true;
                 let p = app.palette();
                 app.welcome = Some(super::welcome::WelcomeUi::new(state, root, today, &p, cx));
             }
@@ -482,7 +480,7 @@ impl WbApp {
 
     /// Whether the tab bar is currently displayed.
     pub fn has_tab_bar(&self) -> bool {
-        self.tabs.len() > 1 || (self.root.is_some() && !self.first_run)
+        self.tabs.len() > 1 || (self.root.is_some() && self.welcome.is_none())
     }
 
     /// An app over books already loaded, one tab each (tests,
@@ -501,7 +499,6 @@ impl WbApp {
             focus: cx.focus_handle(),
             wake,
             serving: crate::serving::Serving::off(),
-            first_run: false,
             navui: super::navigation::NavUi::default(),
             _pump: None,
             owner: None,
@@ -1033,7 +1030,6 @@ impl WbApp {
                 }
                 self.open(Source { data_dir, today }, cx);
                 self.welcome = None;
-                self.first_run = false;
                 self.save(cx);
             }
             Err(why) => {
@@ -1487,7 +1483,7 @@ impl WbApp {
     }
 
     fn body(&mut self, p: &Palette, width: f32, cx: &mut Context<Self>) -> AnyElement {
-        let notices = if self.first_run {
+        let notices = if self.welcome.is_some() {
             Vec::new()
         } else {
             super::owner_dialogs::notices(self, p, cx)
@@ -1508,11 +1504,8 @@ impl WbApp {
 
     fn page(&self, p: &Palette, width: f32, cx: &mut Context<Self>) -> AnyElement {
         let narrow = width < 560.0;
-        if self.first_run {
-            return match &self.welcome {
-                Some(w) => super::welcome::page(w, p, cx),
-                None => kit::unported("First-run setup", p).into_any_element(),
-            };
+        if let Some(welcome) = &self.welcome {
+            return super::welcome::page(welcome, p, cx);
         }
         let Some(t) = self.tab() else {
             let sub = if self.root.is_some() {

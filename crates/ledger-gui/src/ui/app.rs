@@ -784,6 +784,11 @@ impl WbApp {
             any |= t.pump();
         }
         any |= self.pump_assist();
+        if matches!(self.dialog, Dialog::Held(_)) && self.holding().is_empty() {
+            self.dialog = Dialog::Off;
+            self._dialog_watch = None;
+            any = true;
+        }
         self.first_connect(cx);
         if any {
             cx.notify();
@@ -982,7 +987,66 @@ impl WbApp {
         }
     }
 
+    /// Whether any modal or overlay is up over the active view.
+    pub fn has_modal(&self) -> bool {
+        !matches!(self.dialog, Dialog::Off)
+            || self
+                .tab()
+                .is_some_and(|t| !matches!(t.owner.dialog, super::owner_dialogs::OwnerDialog::None))
+            || self.web_prompt_visible()
+            || !matches!(self.menu, super::menu::Open::None)
+            || self.navui.palette.is_some()
+            || self.navui.schemes.is_open()
+    }
+
+    /// Whether the web-assistant prompt modal is currently shown over the page.
+    pub(super) fn web_prompt_visible(&self) -> bool {
+        self.tab().is_some_and(|t| {
+            t.nav.current != Route::Connect && !self.status_of(self.active).web_pending.is_empty()
+        })
+    }
+
+    /// Handle the mouse's Back button: dismiss or block the topmost
+    /// modal/overlay before ever navigating the tab behind it.
+    fn mouse_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match &self.dialog {
+            Dialog::Off => {}
+            Dialog::WarnTab(..) | Dialog::WarnWindow(_) | Dialog::Held(_) => {
+                self.answer(false, window, cx);
+                return;
+            }
+            Dialog::Closing | Dialog::Report(_) => return,
+        }
+        if self
+            .tab()
+            .is_some_and(|t| !matches!(t.owner.dialog, super::owner_dialogs::OwnerDialog::None))
+        {
+            super::owner_dialogs::press(self, super::owner_dialogs::Press::Cancel, cx);
+            return;
+        }
+        if self.web_prompt_visible() {
+            return;
+        }
+        if !matches!(self.menu, super::menu::Open::None) {
+            self.close_menus_notify(cx);
+            return;
+        }
+        if self.navui.palette.is_some() {
+            super::palette::close(self, window, cx);
+            return;
+        }
+        if self.navui.schemes.is_open() {
+            self.navui.schemes.close();
+            cx.notify();
+            return;
+        }
+        self.back(cx);
+    }
+
     pub fn back(&mut self, cx: &mut Context<Self>) {
+        if self.has_modal() {
+            return;
+        }
         if let Some(t) = self.tab_mut()
             && t.nav.can_back()
         {
@@ -993,6 +1057,9 @@ impl WbApp {
     }
 
     pub fn forward(&mut self, cx: &mut Context<Self>) {
+        if self.has_modal() {
+            return;
+        }
         if let Some(t) = self.tab_mut()
             && t.nav.can_forward()
         {
@@ -1099,6 +1166,26 @@ impl WbApp {
                 let on = i == self.active;
                 let title: SharedString = t.title().into();
                 let hover = p.hover;
+                let held = t.jobs.holding();
+                let close_btn = kit::icon_button(
+                    format!("tab-close-{i}"),
+                    icon::X,
+                    format!("Close {title}"),
+                    held.is_none(),
+                    p,
+                    cx.listener(move |this, _, _, cx| {
+                        // The tab under it must not take the click.
+                        cx.stop_propagation();
+                        this.ask_close(i, cx)
+                    }),
+                );
+                let close_btn = match held {
+                    Some(why) => close_btn
+                        .aria_label(format!("Close {title}: {why}"))
+                        .aria_description(why)
+                        .on_click(|_, _, cx| cx.stop_propagation()),
+                    None => close_btn,
+                };
                 div()
                     .id(("tab", i))
                     .debug_selector(move || format!("tab-{i}"))
@@ -1131,18 +1218,7 @@ impl WbApp {
                             .whitespace_nowrap()
                             .child(title.clone()),
                     )
-                    .child(kit::icon_button(
-                        format!("tab-close-{i}"),
-                        icon::X,
-                        format!("Close {title}"),
-                        true,
-                        p,
-                        cx.listener(move |this, _, _, cx| {
-                            // The tab under it must not take the click.
-                            cx.stop_propagation();
-                            this.ask_close(i, cx)
-                        }),
-                    ))
+                    .child(close_btn)
             }))
             .when(self.root.is_some(), |d| {
                 d.child(super::menu::plus(self, p, cx))
@@ -1293,6 +1369,7 @@ impl WbApp {
         Some(
             div()
                 .id("dialog-scrim")
+                .debug_selector(|| "dialog-scrim".to_string())
                 .absolute()
                 .top_0()
                 .left_0()
@@ -1310,6 +1387,8 @@ impl WbApp {
                         .role(Role::AlertDialog)
                         .aria_label(heading.clone())
                         .max_w(px(480.0))
+                        .max_h_full()
+                        .overflow_y_scroll()
                         .gap(px(8.0))
                         .child(
                             div()
@@ -1534,7 +1613,7 @@ impl Render for WbApp {
             )
             .on_mouse_down(
                 MouseButton::Navigate(NavigationDirection::Back),
-                cx.listener(|this, _, _, cx| this.back(cx)),
+                cx.listener(|this, _, window, cx| this.mouse_back(window, cx)),
             )
             .on_mouse_down(
                 MouseButton::Navigate(NavigationDirection::Forward),

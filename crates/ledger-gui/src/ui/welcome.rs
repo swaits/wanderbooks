@@ -64,6 +64,14 @@ pub enum Step {
     Open,
 }
 
+struct CallWake(Wake);
+
+impl Drop for CallWake {
+    fn drop(&mut self) {
+        (self.0)();
+    }
+}
+
 impl WelcomeUi {
     pub fn new(
         state: FirstRun,
@@ -130,9 +138,10 @@ impl WelcomeUi {
         let (tx, rx) = channel();
         let o = owner.clone();
         std::thread::spawn(move || {
+            let _wake = CallWake(wake);
+            let tx = tx;
             let done = work(o.as_ref());
             let _ = tx.send((done, o.first_run()));
-            wake();
         });
         self.job = Some((what.to_string(), agent, rx));
         self.said = None;

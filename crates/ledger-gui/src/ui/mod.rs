@@ -72,6 +72,8 @@ mod ledger_tests;
 #[cfg(all(test, feature = "gpui-tests", unix))]
 mod lifecycle_tests;
 #[cfg(all(test, feature = "gpui-tests"))]
+mod owner_parity_tests;
+#[cfg(all(test, feature = "gpui-tests"))]
 mod owner_tests;
 #[cfg(all(test, feature = "gpui-tests", unix))]
 mod preferences_tests;

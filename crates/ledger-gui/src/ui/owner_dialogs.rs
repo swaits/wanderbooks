@@ -37,12 +37,21 @@ use egui_phosphor::regular as icon;
 use gpui::prelude::FluentBuilder;
 use gpui::{
     AnyElement, AppContext, Context, Entity, FontWeight, InteractiveElement, IntoElement,
-    MouseButton, NavigationDirection, ParentElement, Role, SharedString,
-    StatefulInteractiveElement, Styled, Subscription, div, px,
+    MouseButton, ParentElement, Role, SharedString, StatefulInteractiveElement, Styled,
+    Subscription, div, px,
 };
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::time::{Duration, Instant};
+
+/// Wakes the window when dropped: a worker's last act, even on panic.
+struct CallWake(Wake);
+
+impl Drop for CallWake {
+    fn drop(&mut self) {
+        (self.0)();
+    }
+}
 
 /// What an owner action came to.
 pub type Outcome = Result<Vec<String>, String>;
@@ -139,6 +148,7 @@ pub struct UpgradeForm {
     pub passphrase: Entity<TextField>,
     working: Option<Receiver<Outcome>>,
     pub problem: Option<String>,
+    _sub: Subscription,
 }
 
 impl UpgradeForm {
@@ -213,8 +223,9 @@ impl OwnerUi {
             if matches!(effect, Effect::Reads) && stop.requested() {
                 return;
             }
+            let _wake = CallWake(wake);
+            let tx = tx;
             let _ = tx.send(work());
-            wake();
         });
         if !started {
             self.done = Some((what.into(), Err("the system gave no thread for it".into())));
@@ -235,8 +246,9 @@ impl OwnerUi {
     ) {
         let (tx, rx) = channel();
         let started = jobs.spawn("export", Hold::Free, move |stop| {
+            let _wake = CallWake(wake);
+            let tx = tx;
             let _ = tx.send(work(stop));
-            wake();
         });
         if !started {
             self.exported = Some((what, Err("the system gave no thread for it".into())));
@@ -255,6 +267,7 @@ impl OwnerUi {
                     self.done = Some((what.clone(), done));
                     self.job = None;
                     self.update = None;
+                    self.newer = None;
                     any = true;
                 }
                 Err(TryRecvError::Disconnected) => {
@@ -285,21 +298,41 @@ impl OwnerUi {
         }
         match &mut self.dialog {
             OwnerDialog::Backups(form) => {
-                if let Some(rx) = &form.loading
-                    && let Ok(state) = rx.try_recv()
-                {
-                    form.loading = None;
-                    form.state = Some(state);
-                    any = true;
+                if let Some(rx) = &form.loading {
+                    match rx.try_recv() {
+                        Ok(state) => {
+                            form.loading = None;
+                            form.state = Some(state);
+                            any = true;
+                        }
+                        Err(TryRecvError::Disconnected) => {
+                            form.loading = None;
+                            form.state = Some(Err(
+                                "it ended without an answer: look again, and try again".into(),
+                            ));
+                            any = true;
+                        }
+                        Err(TryRecvError::Empty) => {}
+                    }
                 }
             }
             OwnerDialog::Restore(form) => {
-                if let Some((rx, _)) = &form.planning
-                    && let Ok(planned) = rx.try_recv()
-                {
-                    let (_, asked) = form.planning.take().expect("checked above");
-                    form.apply_plan(planned, asked, None);
-                    any = true;
+                if let Some((rx, _)) = &form.planning {
+                    match rx.try_recv() {
+                        Ok(planned) => {
+                            let (_, asked) = form.planning.take().expect("checked above");
+                            form.apply_plan(planned, asked, None);
+                            any = true;
+                        }
+                        Err(TryRecvError::Disconnected) => {
+                            form.planning = None;
+                            form.problem = Some(
+                                "it ended without an answer: look again, and try again".into(),
+                            );
+                            any = true;
+                        }
+                        Err(TryRecvError::Empty) => {}
+                    }
                 }
             }
             OwnerDialog::Upgrade(form) => {
@@ -422,11 +455,21 @@ fn upgrade_form(
     p: &Palette,
     cx: &mut Context<WbApp>,
 ) -> UpgradeForm {
+    let passphrase = field("Your owner passphrase", "", true, p, cx);
+    let _sub = cx.subscribe(
+        &passphrase,
+        |this: &mut WbApp, _, e: &TextFieldEvent, cx| {
+            if matches!(e, TextFieldEvent::Submitted) {
+                press(this, Press::Upgrade, cx);
+            }
+        },
+    );
     UpgradeForm {
         upgrade,
-        passphrase: field("Your owner passphrase", "", true, p, cx),
+        passphrase,
         working: None,
         problem: None,
+        _sub,
     }
 }
 
@@ -530,7 +573,7 @@ pub fn choose(app: &mut WbApp, item: Item, cx: &mut Context<WbApp>) {
     };
     let (p, wake) = (app.palette(), app.waker());
     let Some(t) = app.tab_mut() else { return };
-    if t.owner.busy() {
+    if t.owner.busy() || matches!(&t.owner.dialog, OwnerDialog::Upgrade(f) if f.working()) {
         return;
     }
     let jobs = t.jobs().spawner();
@@ -611,12 +654,31 @@ pub fn choose(app: &mut WbApp, item: Item, cx: &mut Context<WbApp>) {
                 .into_iter()
                 .map(|f| {
                     cx.subscribe(f, |this: &mut WbApp, _, e: &TextFieldEvent, cx| {
-                        if matches!(e, TextFieldEvent::Changed)
-                            && let Some(t) = this.tab_mut()
-                            && let OwnerDialog::Restore(form) = &mut t.owner.dialog
-                        {
-                            form.plan = None;
-                            cx.notify();
+                        if matches!(e, TextFieldEvent::Changed) {
+                            let clear = {
+                                let Some(t) = this.tab() else { return };
+                                let OwnerDialog::Restore(form) = &t.owner.dialog else {
+                                    return;
+                                };
+                                // `take_secret` empties `passphrase` as `CheckRestore` starts;
+                                // only a real edit drops an in-flight check or a plan.
+                                match &form.planning {
+                                    Some((_, asked)) => {
+                                        *asked != form.asked(cx)
+                                            || !form.passphrase.read(cx).is_empty()
+                                    }
+                                    None => true,
+                                }
+                            };
+                            if clear
+                                && let Some(t) = this.tab_mut()
+                                && let OwnerDialog::Restore(form) = &mut t.owner.dialog
+                            {
+                                form.plan = None;
+                                form.planning = None;
+                                form.problem = None;
+                                cx.notify();
+                            }
                         }
                     })
                 })
@@ -678,7 +740,7 @@ pub fn save_backup_to(app: &mut WbApp, path: std::path::PathBuf, cx: &mut Contex
     };
     let wake = app.waker();
     let Some(t) = app.tab_mut() else { return };
-    if t.owner.busy() {
+    if t.owner.busy() || matches!(&t.owner.dialog, OwnerDialog::Upgrade(f) if f.working()) {
         return;
     }
     let jobs = t.jobs().spawner();
@@ -710,8 +772,9 @@ fn read_backup_state(app: &mut WbApp, cx: &mut Context<WbApp>) {
         if stop.requested() {
             return;
         }
+        let _wake = CallWake(wake);
+        let tx = tx;
         let _ = tx.send(owner.backup_state(&book));
-        wake();
     });
     if started {
         form.loading = Some(rx);
@@ -788,8 +851,9 @@ pub fn press(app: &mut WbApp, press: Press, cx: &mut Context<WbApp>) {
                     if stop.requested() {
                         return;
                     }
+                    let _wake = CallWake(w);
+                    let tx = tx;
                     let _ = tx.send(o.plan_restore(&source, id, r, pass));
-                    w();
                 });
                 if started {
                     form.planning = Some((rx, asked));
@@ -866,9 +930,10 @@ pub fn press(app: &mut WbApp, press: Press, cx: &mut Context<WbApp>) {
                     "format upgrade",
                     Hold::Keep("Upgrading these books' format: wait for it to finish".into()),
                     move |_| {
+                        let _wake = CallWake(w);
+                        let tx = tx;
+                        let pass = pass;
                         let _ = tx.send(o.upgrade_format(&b, &pass.0));
-                        drop(pass);
-                        w();
                     },
                 );
                 if started {
@@ -1419,11 +1484,12 @@ pub fn modal(
     heading: &str,
     body: Vec<AnyElement>,
     p: &Palette,
-    cx: &mut Context<WbApp>,
+    _cx: &mut Context<WbApp>,
 ) -> AnyElement {
     let heading: SharedString = heading.to_string().into();
     div()
         .id("owner-scrim")
+        .debug_selector(|| "owner-scrim".to_string())
         .absolute()
         .top_0()
         .left_0()
@@ -1434,13 +1500,6 @@ pub fn modal(
         .justify_center()
         .p(px(16.0))
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .on_mouse_down(
-            MouseButton::Navigate(NavigationDirection::Back),
-            cx.listener(|this, _, _, cx| {
-                cx.stop_propagation();
-                press(this, Press::Cancel, cx);
-            }),
-        )
         .child(
             kit::card(p)
                 .id(id)

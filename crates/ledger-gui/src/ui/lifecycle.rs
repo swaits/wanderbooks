@@ -31,6 +31,8 @@ use std::path::PathBuf;
 pub struct Kept {
     path: Option<PathBuf>,
     kv: BTreeMap<String, String>,
+    /// `kv` as the file was last read or written by this window.
+    on_disk: BTreeMap<String, String>,
 }
 
 impl Kept {
@@ -43,7 +45,11 @@ impl Kept {
         };
         match std::fs::read_to_string(&p) {
             Ok(text) => match parse_map(&text) {
-                Some(kv) => Kept { path: Some(p), kv },
+                Some(kv) => Kept {
+                    path: Some(p),
+                    on_disk: kv.clone(),
+                    kv,
+                },
                 None => {
                     eprintln!(
                         "wanderbooks: {} could not be read; it is left as it is",
@@ -54,7 +60,7 @@ impl Kept {
             },
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Kept {
                 path: Some(p),
-                kv: BTreeMap::new(),
+                ..Kept::default()
             },
             Err(_) => Kept::default(),
         }
@@ -63,8 +69,8 @@ impl Kept {
     /// Preferences held in memory only (tests).
     pub fn in_memory(kv: impl IntoIterator<Item = (String, String)>) -> Kept {
         Kept {
-            path: None,
             kv: kv.into_iter().collect(),
+            ..Kept::default()
         }
     }
 
@@ -77,15 +83,21 @@ impl Kept {
     }
 
     /// Write the file (a new file renamed over the old one), if there is
-    /// one.
-    pub fn save(&self) -> std::io::Result<()> {
+    /// one and something changed since this window last read or wrote it:
+    /// an idle window never writes over what another one kept.
+    pub fn save(&mut self) -> std::io::Result<()> {
         let Some(p) = &self.path else { return Ok(()) };
+        if self.kv == self.on_disk {
+            return Ok(());
+        }
         if let Some(dir) = p.parent() {
             std::fs::create_dir_all(dir)?;
         }
         let tmp = p.with_extension("ron.new");
         std::fs::write(&tmp, write_map(&self.kv))?;
-        std::fs::rename(&tmp, p)
+        std::fs::rename(&tmp, p)?;
+        self.on_disk.clone_from(&self.kv);
+        Ok(())
     }
 }
 
@@ -331,7 +343,8 @@ mod tests {
         assert_eq!(again.get("dock_open").as_deref(), Some("true"));
         // A file it can't read is never written over.
         std::fs::write(&path, "not ron").unwrap();
-        let broken = Kept::load(Some(path.clone()));
+        let mut broken = Kept::load(Some(path.clone()));
+        broken.set("dock_open", "true".into());
         broken.save().unwrap();
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "not ron");
     }

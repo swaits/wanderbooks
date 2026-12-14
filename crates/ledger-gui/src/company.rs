@@ -1136,92 +1136,131 @@ impl CompanyView {
         changed
     }
 
-    /// What a person expects to come back to: the page and the report's
-    /// period, columns and comparison. (A detail page comes back as its
-    /// list: the entry or the party may not be there any more.)
+    /// What a person expects to come back to ([`write_kept`]).
     pub fn keep(&self, set: &mut dyn FnMut(&str, String)) {
-        use crate::pages::reports::{Columns, Compare, Range};
-        set("page", route_key(&self.nav.current));
         let r = &self.state.reports;
-        set(
-            "range",
-            match r.range {
-                Range::ThisMonth => "this-month".to_string(),
-                Range::LastMonth => "last-month".to_string(),
-                Range::ThisQuarter => "this-quarter".to_string(),
-                Range::YearToDate => "year-to-date".to_string(),
-                Range::LastYear => "last-year".to_string(),
-                Range::Last12Months => "last-12-months".to_string(),
-                Range::AllTime => "all-time".to_string(),
-                Range::Custom(s, e) => format!("custom:{s}..{e}"),
-            },
+        write_kept(
+            &self.nav.current,
+            r.range,
+            r.columns,
+            r.compare,
+            self.identity.as_deref(),
+            set,
         );
-        set(
-            "columns",
-            match r.columns {
-                Columns::Total => "total",
-                Columns::Month => "month",
-                Columns::Quarter => "quarter",
-                Columns::Year => "year",
-            }
-            .to_string(),
-        );
-        set(
-            "compare",
-            match r.compare {
-                Compare::None => "none",
-                Compare::PriorPeriod => "prior-period",
-                Compare::PriorYear => "prior-year",
-            }
-            .to_string(),
-        );
-        if let Some(identity) = &self.identity {
-            set("identity", identity.clone());
-        }
     }
 
     /// Take back what [`Self::keep`] kept (`get` reads a key; what isn't
     /// there, or isn't understood, is left as it is).
     pub fn restore(&mut self, get: &dyn Fn(&str) -> Option<String>) {
-        use crate::pages::reports::{Columns, Compare, Range};
-        self.identity = get("identity");
-        if let Some(route) = get("page").and_then(|k| route_from_key(&k)) {
+        let kept = read_kept(get);
+        self.identity = kept.identity;
+        if let Some(route) = kept.page {
             self.nav = Nav::new(route);
         }
         let r = &mut self.state.reports;
-        if let Some(v) = get("range") {
-            let range = match v.as_str() {
-                "this-month" => Some(Range::ThisMonth),
-                "last-month" => Some(Range::LastMonth),
-                "this-quarter" => Some(Range::ThisQuarter),
-                "year-to-date" => Some(Range::YearToDate),
-                "last-year" => Some(Range::LastYear),
-                "last-12-months" => Some(Range::Last12Months),
-                "all-time" => Some(Range::AllTime),
-                other => other.strip_prefix("custom:").and_then(|d| {
-                    let (s, e) = d.split_once("..")?;
-                    let (s, e) = (s.parse().ok()?, e.parse().ok()?);
-                    // A start after the end is never kept (BS-period-3).
-                    (s <= e).then_some(Range::Custom(s, e))
-                }),
-            };
-            if let Some(range) = range {
-                r.range = range;
-            }
+        r.range = kept.range.unwrap_or(r.range);
+        r.columns = kept.columns.unwrap_or(r.columns);
+        r.compare = kept.compare.unwrap_or(r.compare);
+    }
+}
+
+/// What a person expects to come back to, as both viewers write it: the
+/// page and the report's period, columns and comparison, and the books'
+/// identity. (A detail page comes back as its list: the entry or the party
+/// may not be there any more.)
+pub(crate) fn write_kept(
+    page: &Route,
+    range: crate::pages::reports::Range,
+    columns: crate::pages::reports::Columns,
+    compare: crate::pages::reports::Compare,
+    identity: Option<&str>,
+    set: &mut dyn FnMut(&str, String),
+) {
+    use crate::pages::reports::{Columns, Compare, Range};
+    set("page", route_key(page));
+    set(
+        "range",
+        match range {
+            Range::ThisMonth => "this-month".to_string(),
+            Range::LastMonth => "last-month".to_string(),
+            Range::ThisQuarter => "this-quarter".to_string(),
+            Range::YearToDate => "year-to-date".to_string(),
+            Range::LastYear => "last-year".to_string(),
+            Range::Last12Months => "last-12-months".to_string(),
+            Range::AllTime => "all-time".to_string(),
+            Range::Custom(s, e) => format!("custom:{s}..{e}"),
+        },
+    );
+    set(
+        "columns",
+        match columns {
+            Columns::Total => "total",
+            Columns::Month => "month",
+            Columns::Quarter => "quarter",
+            Columns::Year => "year",
         }
-        match get("columns").as_deref() {
-            Some("total") => r.columns = Columns::Total,
-            Some("month") => r.columns = Columns::Month,
-            Some("quarter") => r.columns = Columns::Quarter,
-            Some("year") => r.columns = Columns::Year,
-            _ => {}
+        .to_string(),
+    );
+    set(
+        "compare",
+        match compare {
+            Compare::None => "none",
+            Compare::PriorPeriod => "prior-period",
+            Compare::PriorYear => "prior-year",
         }
-        match get("compare").as_deref() {
-            Some("none") => r.compare = Compare::None,
-            Some("prior-period") => r.compare = Compare::PriorPeriod,
-            Some("prior-year") => r.compare = Compare::PriorYear,
-            _ => {}
-        }
+        .to_string(),
+    );
+    if let Some(identity) = identity {
+        set("identity", identity.to_string());
+    }
+}
+
+/// What [`write_kept`] wrote: each thing that is there and understood.
+#[derive(Default)]
+pub(crate) struct KeptView {
+    pub(crate) page: Option<Route>,
+    pub(crate) range: Option<crate::pages::reports::Range>,
+    pub(crate) columns: Option<crate::pages::reports::Columns>,
+    pub(crate) compare: Option<crate::pages::reports::Compare>,
+    pub(crate) identity: Option<String>,
+}
+
+pub(crate) fn read_kept(get: &dyn Fn(&str) -> Option<String>) -> KeptView {
+    use crate::pages::reports::{Columns, Compare, Range};
+    let range = get("range").and_then(|v| match v.as_str() {
+        "this-month" => Some(Range::ThisMonth),
+        "last-month" => Some(Range::LastMonth),
+        "this-quarter" => Some(Range::ThisQuarter),
+        "year-to-date" => Some(Range::YearToDate),
+        "last-year" => Some(Range::LastYear),
+        "last-12-months" => Some(Range::Last12Months),
+        "all-time" => Some(Range::AllTime),
+        other => other.strip_prefix("custom:").and_then(|d| {
+            let (s, e) = d.split_once("..")?;
+            let (s, e) = (s.parse().ok()?, e.parse().ok()?);
+            // A start after the end is never kept (BS-period-3).
+            (s <= e).then_some(Range::Custom(s, e))
+        }),
+    });
+    let columns = match get("columns").as_deref() {
+        Some("total") => Some(Columns::Total),
+        Some("month") => Some(Columns::Month),
+        Some("quarter") => Some(Columns::Quarter),
+        Some("year") => Some(Columns::Year),
+        _ => None,
+    };
+    let compare = match get("compare").as_deref() {
+        Some("none") => Some(Compare::None),
+        Some("prior-period") => Some(Compare::PriorPeriod),
+        Some("prior-year") => Some(Compare::PriorYear),
+        _ => None,
+    };
+    KeptView {
+        page: get("page").and_then(|k| route_from_key(&k)),
+        range,
+        columns,
+        compare,
+        identity: get("identity"),
     }
 }
 

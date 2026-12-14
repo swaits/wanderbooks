@@ -212,7 +212,28 @@ enum Warn {
 const WARN_AGE: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// The kept preference that says the Connect page has opened by itself.
-const FIRST_CONNECT_KEY: &str = "first_connect_done";
+pub(crate) const FIRST_CONNECT_KEY: &str = "first_connect_done";
+
+/// Whether the Connect page is to open by itself (WB-app-6), by the
+/// server's answer `roster` and the front company's `front` state: None
+/// while that is not known (nothing is decided on a guess); Some(false)
+/// when an assistant exists already; Some(true) to open it now.
+pub(crate) fn first_connect_due(
+    roster: Option<&crate::owner::Roster>,
+    front: Option<&Status>,
+) -> Option<bool> {
+    let roster = roster?;
+    if !roster.tokens.is_empty()
+        || !roster.assistants.is_empty()
+        || !roster.web_approvals.is_empty()
+        || !roster.web_pending.is_empty()
+    {
+        return Some(false);
+    }
+    front
+        .is_some_and(|s| s.serves && !s.down && s.link != Link::Unknown)
+        .then_some(true)
+}
 
 /// What a window is called when no company is in front.
 const TITLE: &str = "Wanderbooks";
@@ -358,26 +379,16 @@ impl App {
         if self.first_connect_done {
             return;
         }
-        let Some(roster) = self.connections.roster() else {
-            return; // not known yet: not a guess
-        };
-        let any = !roster.tokens.is_empty()
-            || !roster.assistants.is_empty()
-            || !roster.web_approvals.is_empty()
-            || !roster.web_pending.is_empty();
-        if any {
-            self.first_connect_done = true;
-            return;
-        }
-        let ready = statuses
-            .get(self.active)
-            .is_some_and(|s| s.serves && !s.down && s.link != Link::Unknown);
-        if !ready {
-            return;
-        }
-        if let Some(v) = self.views.get_mut(self.active) {
-            v.open_connect();
-            self.first_connect_done = true;
+        let roster = self.connections.roster();
+        match first_connect_due(roster.as_ref(), statuses.get(self.active)) {
+            None => {}
+            Some(false) => self.first_connect_done = true,
+            Some(true) => {
+                if let Some(v) = self.views.get_mut(self.active) {
+                    v.open_connect();
+                    self.first_connect_done = true;
+                }
+            }
         }
     }
 

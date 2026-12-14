@@ -81,13 +81,23 @@ fn scheme_row(ui: &mut Ui, scheme: &Scheme, current: bool) -> egui::Response {
 /// viewer's preferences): the scheme kept; before schemes, the light or
 /// dark choice kept as "dark"; else the viewer's own for the system's
 /// mode (schemes INVARIANT 4).
-fn restored(get: impl Fn(&str) -> Option<String>, system_dark: bool) -> (&'static Scheme, Filter) {
+pub(crate) fn restored(
+    get: impl Fn(&str) -> Option<String>,
+    system_dark: bool,
+) -> (&'static Scheme, Filter) {
     let dark = get("dark").map_or(system_dark, |v| v == "true");
     let scheme = get(SCHEME_KEY).map_or_else(|| schemes::own(dark), |k| Scheme::from_key(&k, dark));
     let filter = get(FILTER_KEY)
         .and_then(|f| Filter::from_name(&f))
         .unwrap_or_default();
     (scheme, filter)
+}
+
+/// Keep the scheme and filter (the keys they have always had).
+pub(crate) fn keep(scheme: &Scheme, filter: Filter, set: &mut dyn FnMut(&str, String)) {
+    set(SCHEME_KEY, scheme.key());
+    set(FILTER_KEY, filter.name().to_string());
+    set("dark", scheme.dark.to_string());
 }
 
 /// The color scheme in force, the one worn (a hovered one previewed), and
@@ -124,11 +134,9 @@ impl SchemeMenu {
         me
     }
 
-    /// Keep the preferences (the keys they have always had).
+    /// Keep the preferences ([`keep`]).
     pub fn keep(&self, set: &mut dyn FnMut(&str, String)) {
-        set(SCHEME_KEY, self.scheme.key());
-        set(FILTER_KEY, self.filter.name().to_string());
-        set("dark", self.scheme.dark.to_string());
+        keep(self.scheme, self.filter, set);
     }
 
     /// The scheme in force.

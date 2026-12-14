@@ -112,6 +112,22 @@ impl SchemeUi {
         self.scheme = schemes::own(mode == Mode::Dark);
     }
 
+    /// Wear what was kept from last time (crate::scheme_menu `restored`):
+    /// the window's mode is the scheme's.
+    pub fn restore(&mut self, get: impl Fn(&str) -> Option<String>, system_dark: bool) -> Mode {
+        (self.scheme, self.filter) = crate::scheme_menu::restored(get, system_dark);
+        if self.scheme.dark {
+            Mode::Dark
+        } else {
+            Mode::Light
+        }
+    }
+
+    /// Keep the scheme and filter, under the egui viewer's keys.
+    pub fn keep(&self, set: &mut dyn FnMut(&str, String)) {
+        crate::scheme_menu::keep(self.scheme, self.filter, set);
+    }
+
     pub fn close(&mut self) {
         self.open = false;
         self.family = None;

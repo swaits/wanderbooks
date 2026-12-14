@@ -11,6 +11,7 @@
 //! - `overview`: the Overview page
 //! - `connect`: assistants (state, close warnings, Connect page, web requests)
 //! - `dock`: a tab's agent dock; `lifecycle`: what is kept, and closes
+//! - `preferences`: what is kept of each company, and when it is written
 //! - `reports`: the Reports pages
 //! - `cash`, `profit`, `accounts` (chart and register), `reconciliation`:
 //!   the financial pages; `capital`: the party page's capital card
@@ -45,6 +46,7 @@ pub mod owner_dialogs;
 pub mod page;
 pub mod palette;
 pub mod parties;
+pub mod preferences;
 pub mod profit;
 pub mod projects;
 pub mod receipts;
@@ -71,6 +73,8 @@ mod ledger_tests;
 mod lifecycle_tests;
 #[cfg(all(test, feature = "gpui-tests"))]
 mod owner_tests;
+#[cfg(all(test, feature = "gpui-tests", unix))]
+mod preferences_tests;
 #[cfg(all(test, feature = "gpui-tests"))]
 mod tests;
 

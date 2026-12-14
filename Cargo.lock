@@ -5243,6 +5243,7 @@ name = "ledger-gui"
 version = "0.1.0"
 dependencies = [
  "alacritty_terminal",
+ "async-channel",
  "chrono",
  "eframe",
  "egui",

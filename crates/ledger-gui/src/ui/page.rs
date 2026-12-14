@@ -1,0 +1,76 @@
+//! The page contract of the GPUI viewer: what every page gets
+//! ([`PageCx`]), where its state lives ([`PageState`]), and the one match
+//! from a route to its page ([`render`]).
+//!
+//! To port a page: add `ui/<page>.rs` with
+//! `pub fn render(pc: &PageCx<'_>, cx: &mut Context<WbApp>) -> AnyElement`,
+//! give it a field in [`PageState`] if it keeps state (read it from
+//! `pc.state`, change it in a `cx.listener` closure
+//! through `this.tab_mut()`), and replace its routes' arm in [`render`].
+//! Links go through `this.go(route, cx)` (history, Back and Forward come
+//! with it). Draw with ui/kit.rs.
+
+use super::app::WbApp;
+use super::theme::Palette;
+use super::{kit, overview};
+use crate::books::Books;
+use crate::nav::Route;
+use gpui::{AnyElement, Context, IntoElement};
+use std::sync::Arc;
+
+/// What a page is drawn from.
+pub struct PageCx<'a> {
+    /// The front tab's books.
+    pub books: &'a Arc<Books>,
+    pub p: Palette,
+    /// The page's content width (the window less the sidebar and margins).
+    pub width: f32,
+    /// A phone-width page (content under 560 px).
+    pub narrow: bool,
+    /// The route being drawn.
+    pub route: &'a Route,
+    /// The front tab's pages' state, to draw from (change it in a
+    /// listener, through `this.tab_mut()`: never read the root view's
+    /// entity while it draws).
+    pub state: &'a PageState,
+}
+
+/// Every page's state, one per tab.
+#[derive(Default)]
+pub struct PageState {
+    pub overview: overview::State,
+    /// The report range the reports page opens with: the Overview's month
+    /// bars set it to that month (egui: PageState.reports.range).
+    pub report_range: crate::pages::reports::Range,
+}
+
+/// The page for `pc.route`. Routes not ported yet say so (ui/app.rs
+/// INVARIANT 3).
+pub fn render(pc: &PageCx<'_>, cx: &mut Context<WbApp>) -> AnyElement {
+    match pc.route {
+        Route::Overview => overview::render(pc, cx),
+        r => kit::unported(&title(r, Some(pc.books)), &pc.p).into_any_element(),
+    }
+}
+
+/// A route's title, for the top bar and the not-ported notice.
+pub fn title(r: &Route, b: Option<&Books>) -> String {
+    use Route as R;
+    match r {
+        R::Reports(k) => k.title().to_string(),
+        R::Entry(id) => format!("Entry #{id}"),
+        R::Account(a) => b.map_or_else(|| "Account".into(), |b| b.account_label(*a)),
+        R::Asset(a) => b.map_or_else(|| "Asset".into(), |b| b.asset_label(*a)),
+        R::Party(id) => b.map_or_else(|| "Party".into(), |b| b.party_label(*id)),
+        R::Project(id) => b.map_or_else(|| "Project".into(), |b| b.project_label(*id)),
+        R::Reconciliation(id) => format!("Reconciliation #{id}"),
+        R::Invoice(id) => format!("Invoice #{id}"),
+        R::Bill(id) => format!("Bill #{id}"),
+        R::Document(id) => format!("Document #{id}"),
+        R::JournalEvent(seq) => format!("Journal line {seq}"),
+        R::Receivables => "Invoices".into(),
+        R::Payables => "Bills".into(),
+        R::Connect => "Connect an assistant".into(),
+        other => other.section().title().to_string(),
+    }
+}

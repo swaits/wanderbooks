@@ -54,7 +54,7 @@ pub fn show(ui: &mut Ui, b: &Books, shell: &mut Shell<'_>) {
 }
 
 /// The answer, in words.
-fn headline(b: &Books) -> String {
+pub fn headline(b: &Books) -> String {
     let k = &b.kpis;
     let Some(first) = k.first_entry else {
         return "No transactions yet. Once your assistant records some, this page fills in on its own."

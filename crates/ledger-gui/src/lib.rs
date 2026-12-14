@@ -30,6 +30,8 @@ pub mod tabs;
 #[cfg(test)]
 mod test_support;
 mod theme;
+#[cfg(feature = "gpui-ui")]
+pub mod ui;
 pub mod welcome;
 mod widgets;
 
@@ -138,6 +140,28 @@ pub fn run(
             },
         },
     };
+    #[cfg(feature = "gpui-ui")]
+    {
+        // The GPUI viewer (ui/): the same start, drawn natively. Its
+        // first-run page is not ported yet and says so.
+        let _ = (root, first_run);
+        ui::run(match start {
+            Some(s) => ui::Launch::Start(s),
+            None => ui::Launch::FirstRun,
+        })
+    }
+    #[cfg(not(feature = "gpui-ui"))]
+    run_egui(start, first_run, root, today)
+}
+
+/// The egui viewer's window over `start` (or the first-run page).
+#[cfg_attr(feature = "gpui-ui", allow(dead_code))]
+fn run_egui(
+    start: Option<Start>,
+    first_run: Option<owner::FirstRun>,
+    root: Option<PathBuf>,
+    today: Option<chrono::NaiveDate>,
+) -> Result<(), Box<dyn std::error::Error>> {
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("Wanderbooks")
         .with_app_id("wanderbooks")
@@ -211,6 +235,7 @@ mod exit_tests {
 
 /// The icon every package carries (`deploy/packaging/icons`), as the window's
 /// own (WB-pkg-6).
+#[cfg_attr(feature = "gpui-ui", allow(dead_code))]
 fn window_icon() -> Option<egui::IconData> {
     eframe::icon_data::from_png_bytes(include_bytes!(
         "../../../deploy/packaging/icons/512x512.png"

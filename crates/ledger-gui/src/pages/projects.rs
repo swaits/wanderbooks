@@ -34,7 +34,146 @@ pub struct State {
     /// A project's snapshot shows this fiscal year to date (BS-period-3's
     /// omitted dates), not to date.
     pub fiscal: bool,
+    /// The project page's figures, kept against the load of the books they
+    /// came from ([`State::figures`]): the GPUI viewer's (egui keeps its
+    /// own in its memory).
+    pub cache: std::cell::RefCell<Option<(Stamp, std::sync::Arc<PageFigures>)>>,
+    /// The month of the by-month chart last pointed at.
+    pub month: Option<(ClassId, usize)>,
 }
+
+/// What [`PageFigures`] were worked out from: these books, this load, this
+/// day, this project and span.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Stamp {
+    data_dir: std::path::PathBuf,
+    loaded_at: chrono::DateTime<chrono::Utc>,
+    head: String,
+    today: NaiveDate,
+    id: ClassId,
+    fiscal: bool,
+}
+
+impl State {
+    /// [`page_figures`], worked out once per load of the books.
+    pub fn figures(
+        &self,
+        b: &Books,
+        id: ClassId,
+        started_on: Option<NaiveDate>,
+    ) -> std::sync::Arc<PageFigures> {
+        let stamp = Stamp {
+            data_dir: b.data_dir.clone(),
+            loaded_at: b.loaded_at,
+            head: b.head.clone(),
+            today: b.today,
+            id,
+            fiscal: self.fiscal,
+        };
+        if let Some((was, figs)) = &*self.cache.borrow()
+            && *was == stamp
+        {
+            return figs.clone();
+        }
+        let figs = std::sync::Arc::new(page_figures(b, id, started_on, self.fiscal));
+        *self.cache.borrow_mut() = Some((stamp, figs.clone()));
+        figs
+    }
+}
+
+/// Direct costs by expense account, largest first, then by code.
+pub fn costs_by_category(
+    to_date: Option<&ledger_core::ProjectToDate>,
+) -> Vec<&ledger_core::StatementLine> {
+    let mut lines: Vec<&ledger_core::StatementLine> = to_date
+        .map(|t| t.expenses_by_account.iter().collect())
+        .unwrap_or_default();
+    lines.sort_by(|x, y| y.amount.cmp(&x.amount).then_with(|| x.code.cmp(&y.code)));
+    lines
+}
+
+/// Revenue then expense accounts as "By account" shows them: (code, name,
+/// amount), spending negative.
+pub fn account_lines(t: &ledger_core::ProjectToDate) -> Vec<(String, String, Decimal)> {
+    let line = |l: &ledger_core::StatementLine, expense: bool| {
+        let shown = if expense { neg(l.amount) } else { l.amount };
+        (l.code.clone(), l.name.clone(), shown)
+    };
+    t.revenue_by_account
+        .iter()
+        .map(|l| line(l, false))
+        .chain(t.expenses_by_account.iter().map(|l| line(l, true)))
+        .collect()
+}
+
+/// Who decided, when, and what replaced it.
+pub fn decided_by(d: &ledger_core::conventions::Decision) -> String {
+    let mut by = format!(
+        "{} · {}",
+        d.new.decided_by.join(" and "),
+        fmt::date(d.new.decided_on)
+    );
+    if let Some(n) = d.superseded_by {
+        by.push_str(&format!(" · replaced by #{n}"));
+    }
+    by
+}
+
+/// One entry tagged to a project, as its page lists it.
+pub struct EntryRow {
+    pub id: u64,
+    pub date: NaiveDate,
+    pub description: String,
+    pub draft: bool,
+    pub kind: String,
+    pub sub: String,
+    /// The entry's tagged income less its tagged spending.
+    pub amount: Decimal,
+}
+
+/// The entries of [`PageFigures::entries`], newest first.
+pub fn entry_rows(b: &Books, entries: &[(u64, Decimal)]) -> Vec<EntryRow> {
+    entries
+        .iter()
+        .filter_map(|(id, amount)| b.entry(*id).map(|e| (e, *amount)))
+        .map(|(e, amount)| {
+            let draft = e.status != ledger_core::EntryStatus::Posted;
+            let kind = if draft {
+                format!("{} · draft", e.origin)
+            } else {
+                e.origin.to_string()
+            };
+            let mut sub: Vec<String> = Vec::new();
+            if e.amount != Some(amount.abs()) {
+                sub.push(format!("of {}", fmt::dollars_or(e.amount)));
+            }
+            if !e.receipts.is_empty() {
+                sub.push(fmt::count(e.receipts.len(), "receipt", "receipts"));
+            }
+            let accounts: Vec<String> = e.accounts.iter().map(|a| b.account_name(*a)).collect();
+            sub.push(accounts.join(" → "));
+            EntryRow {
+                id: e.id,
+                date: e.date,
+                description: e.description.clone(),
+                draft,
+                kind,
+                sub: sub.join(" · "),
+                amount,
+            }
+        })
+        .collect()
+}
+
+/// Under a project's entries.
+pub const ENTRIES_NOTE: &str = "Project amount: the entry's tagged income less its tagged spending; a tagged balance-sheet line counts nothing.";
+/// Under the by-month chart.
+pub const MONTHS_NOTE: &str = "Net to date: every tagged line through each month's end, before overhead; above $0 it is in the black.";
+/// Under costs by category, when one is below zero.
+pub const NEGATIVE_COST_NOTE: &str =
+    "Below zero: an account credited more than it cost (a reimbursement).";
+/// The Documents card's words when nothing is linked.
+pub const NO_DOCUMENTS: &str = "No documents linked to it (its contract, spec or pitch).";
 
 /// One project on the list: its id, name, facts and net to date.
 pub struct Listed {
@@ -670,7 +809,7 @@ pub fn show_project(ui: &mut Ui, b: &Books, id: ClassId, shell: &mut Shell<'_>) 
             "Documents",
             &here,
             &here,
-            "No documents linked to it (its contract, spec or pitch).",
+            NO_DOCUMENTS,
             &mut go,
         );
         ui.add_space(14.0);
@@ -846,11 +985,9 @@ fn months_card(ui: &mut Ui, figs: &PageFigures) {
             ui.add_space(4.0);
             ui.add(
                 egui::Label::new(
-                    RichText::new(
-                        "Net to date: every tagged line through each month's end, before overhead; above $0 it is in the black.",
-                    )
-                    .font(theme::regular(11.5))
-                    .color(p.faint),
+                    RichText::new(MONTHS_NOTE)
+                        .font(theme::regular(11.5))
+                        .color(p.faint),
                 )
                 .wrap(),
             );
@@ -867,11 +1004,8 @@ fn costs_card(
     go: &mut Option<Route>,
 ) {
     let p = pal(ui.ctx());
-    let mut lines: Vec<&ledger_core::StatementLine> = to_date
-        .map(|t| t.expenses_by_account.iter().collect())
-        .unwrap_or_default();
     // Largest first, then by code: the bars rank.
-    lines.sort_by(|x, y| y.amount.cmp(&x.amount).then_with(|| x.code.cmp(&y.code)));
+    let lines = costs_by_category(to_date);
     widgets::titled_card(
         ui,
         "Costs by category, to date",
@@ -913,11 +1047,9 @@ fn costs_card(
                 ui.add_space(4.0);
                 ui.add(
                     egui::Label::new(
-                        RichText::new(
-                            "Below zero: an account credited more than it cost (a reimbursement).",
-                        )
-                        .font(theme::regular(11.5))
-                        .color(p.faint),
+                        RichText::new(NEGATIVE_COST_NOTE)
+                            .font(theme::regular(11.5))
+                            .color(p.faint),
                     )
                     .wrap(),
                 );
@@ -956,13 +1088,12 @@ fn accounts_card(
             };
             let amt = widgets::amount_col_w(ui.available_width(), 1, 160.0, 140.0);
             let w = ui.available_width();
-            let mut line = |ui: &mut Ui, l: &ledger_core::StatementLine, expense: bool| {
-                let shown = if expense { neg(l.amount) } else { l.amount };
+            for (code, name, shown) in account_lines(t) {
                 let resp = row(
                     ui,
                     w,
                     &[
-                        (format!("{} {}", l.code, l.name), 0.0, false, p.text),
+                        (format!("{code} {name}"), 0.0, false, p.text),
                         (
                             fmt::accounting(shown),
                             amt,
@@ -979,16 +1110,10 @@ fn accounts_card(
                     true,
                 );
                 if resp.on_hover_text("Open this account's register").clicked()
-                    && let Some(a) = b.ledger.chart().find_by_code(&l.code)
+                    && let Some(a) = b.ledger.chart().find_by_code(&code)
                 {
                     *go = Some(Route::Account(a.id));
                 }
-            };
-            for l in &t.revenue_by_account {
-                line(ui, l, false);
-            }
-            for l in &t.expenses_by_account {
-                line(ui, l, true);
             }
             widgets::rule(ui);
             let net = t.net();
@@ -1167,14 +1292,7 @@ fn decisions_card(ui: &mut Ui, b: &Books, id: ClassId, go: &mut Option<Route>) {
                     )
                     .wrap(),
                 );
-                let mut by = format!(
-                    "{} · {}",
-                    d.new.decided_by.join(" and "),
-                    fmt::date(d.new.decided_on)
-                );
-                if let Some(n) = d.superseded_by {
-                    by.push_str(&format!(" · replaced by #{n}"));
-                }
+                let by = decided_by(d);
                 ui.label(RichText::new(by).font(theme::regular(11.0)).color(p.faint));
             }
         },
@@ -1221,28 +1339,8 @@ fn entries_card(ui: &mut Ui, b: &Books, entries: &[(u64, Decimal)], go: &mut Opt
                     false,
                 );
                 widgets::rule(ui);
-                for (eid, amount) in entries {
-                    let Some(e) = b.entry(*eid) else {
-                        continue;
-                    };
-                    let draft = e.status != ledger_core::EntryStatus::Posted;
-                    let text = if draft { p.muted } else { p.text };
-                    let kind = if draft {
-                        format!("{} · draft", e.origin)
-                    } else {
-                        e.origin.to_string()
-                    };
-                    let mut sub: Vec<String> = Vec::new();
-                    if e.amount != Some(amount.abs()) {
-                        sub.push(format!("of {}", fmt::dollars_or(e.amount)));
-                    }
-                    if !e.receipts.is_empty() {
-                        sub.push(fmt::count(e.receipts.len(), "receipt", "receipts"));
-                    }
-                    let accounts: Vec<String> =
-                        e.accounts.iter().map(|a| b.account_name(*a)).collect();
-                    sub.push(accounts.join(" → "));
-                    let sub = sub.join(" · ");
+                for e in entry_rows(b, entries) {
+                    let (text, amount) = (if e.draft { p.muted } else { p.text }, e.amount);
                     let resp = row(
                         ui,
                         w,
@@ -1250,19 +1348,24 @@ fn entries_card(ui: &mut Ui, b: &Books, entries: &[(u64, Decimal)], go: &mut Opt
                             (fmt::date(e.date), 104.0, false, text),
                             (format!("#{}", e.id), 64.0, false, p.muted),
                             (e.description.clone(), 0.0, false, text),
-                            (kind, 150.0, false, if draft { p.warning } else { p.muted }),
                             (
-                                fmt::accounting(*amount),
+                                e.kind.clone(),
+                                150.0,
+                                false,
+                                if e.draft { p.warning } else { p.muted },
+                            ),
+                            (
+                                fmt::accounting(amount),
                                 amt,
                                 true,
-                                if *amount < Decimal::ZERO {
+                                if amount < Decimal::ZERO {
                                     p.negative
                                 } else {
                                     text
                                 },
                             ),
                         ],
-                        Some((sub.as_str(), p.faint)),
+                        Some((e.sub.as_str(), p.faint)),
                         false,
                         true,
                     );
@@ -1277,11 +1380,9 @@ fn entries_card(ui: &mut Ui, b: &Books, entries: &[(u64, Decimal)], go: &mut Opt
             });
             ui.add_space(4.0);
             ui.label(
-                RichText::new(
-                    "Project amount: the entry's tagged income less its tagged spending; a tagged balance-sheet line counts nothing.",
-                )
-                .font(theme::regular(11.5))
-                .color(p.faint),
+                RichText::new(ENTRIES_NOTE)
+                    .font(theme::regular(11.5))
+                    .color(p.faint),
             );
         },
     );

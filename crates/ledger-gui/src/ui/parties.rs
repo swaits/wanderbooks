@@ -8,25 +8,26 @@
 //! is read from the vault only when its copy button is clicked, straight
 //! to the clipboard.
 
+use super::accounts::copy_chip;
 use super::app::WbApp;
 use super::input::{TextField, TextFieldColors, TextFieldEvent};
 use super::kit::{self, OnPick, Tone};
 use super::page::PageCx;
 use super::theme::Palette;
-use crate::books::{Books, PartyFlow};
+use crate::books::{Books, PartyFlow, PartyInfo};
 use crate::fmt;
 use crate::nav::{ReportKind, Route};
 use crate::pages::parties::{
-    self as model, Sort, W9Status, in_kind_text, masked_tin, role_counts, role_label, roles_text,
-    sorted, tin_on_file, w9_status,
+    self as model, Sort, W9Status, in_kind_text, listed_sub, masked_tin, role_counts, role_label,
+    roles_text, sorted, tin_on_file, w9_status,
 };
 use chrono::Datelike;
 use egui_phosphor::regular as icon;
 use gpui::prelude::FluentBuilder;
 use gpui::{
     AnyElement, AppContext, ClipboardItem, Context, Div, Entity, FontWeight, Hsla,
-    InteractiveElement, IntoElement, ParentElement, Role as Aria, SharedString, Stateful,
-    StatefulInteractiveElement, Styled, div, px,
+    InteractiveElement, IntoElement, MouseButton, ParentElement, Role as Aria, SharedString,
+    Stateful, StatefulInteractiveElement, Styled, div, px,
 };
 use ledger_core::money::neg;
 use ledger_core::{Party, PartyId, Role};
@@ -44,6 +45,12 @@ pub struct State {
     pub copied: Option<SharedString>,
     /// Why the vault could not give a TIN, when it could not.
     tin_error: Option<(SharedString, String)>,
+    /// The row or tile whose copy menu is open: (table, index).
+    pub menu: Option<(&'static str, usize)>,
+    /// What "Save the W-9" came to, for which party.
+    pub w9_saved: Option<(PartyId, Result<String, String>)>,
+    /// The month of the by-month chart last clicked.
+    month: Option<(PartyId, usize)>,
 }
 
 // ---- pieces the parties and projects pages share ----
@@ -231,6 +238,32 @@ pub fn copy(
     .into_any_element()
 }
 
+/// A value with its copy button.
+pub fn copy_value(
+    id: &str,
+    text: &str,
+    state: &State,
+    p: &Palette,
+    cx: &mut Context<WbApp>,
+) -> AnyElement {
+    let label = format!("Copy {text}");
+    let button = copy(id, "Copy", text.to_string(), state, p, cx);
+    div()
+        .flex()
+        .flex_row()
+        .flex_wrap()
+        .items_center()
+        .gap(px(8.0))
+        .child(div().min_w(px(0.0)).child(text.to_string()))
+        .child(
+            div()
+                .id(SharedString::from(format!("{id}-value")))
+                .aria_label(label)
+                .child(button),
+        )
+        .into_any_element()
+}
+
 /// A route-opening listener.
 fn go_to(
     r: Route,
@@ -239,57 +272,299 @@ fn go_to(
     cx.listener(move |this, _, _, cx| this.go(r.clone(), cx))
 }
 
-/// A row-picking listener over `routes`.
-pub fn pick_routes(routes: Vec<Route>, cx: &mut Context<WbApp>) -> OnPick {
-    let e = cx.entity();
-    Rc::new(move |i, _, cx| {
-        if let Some(r) = routes.get(i).cloned() {
-            e.update(cx, |this, cx| this.go(r, cx));
+/// `row` with a right-click copy menu of `items` (label, text), as the
+/// egui viewer's context menus.
+pub fn copy_menu(
+    table: &'static str,
+    i: usize,
+    row: AnyElement,
+    items: Vec<(&'static str, String)>,
+    pc: &PageCx<'_>,
+    cx: &mut Context<WbApp>,
+) -> AnyElement {
+    let open = pc.state.parties.menu == Some((table, i));
+    let p = pc.p;
+    let chips: Vec<AnyElement> = if open {
+        items
+            .into_iter()
+            .enumerate()
+            .map(|(k, (label, text))| {
+                let key = format!("{table}-{i}-{k}");
+                copy_chip(&key, label, text, &pc.state.accounts, &p, cx).into_any_element()
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    div()
+        .id(SharedString::from(format!("{table}-menu-at-{i}")))
+        .w_full()
+        .min_w(px(0.0))
+        .flex()
+        .flex_col()
+        .on_mouse_down(
+            MouseButton::Right,
+            cx.listener(move |this, _, _, cx| {
+                if let Some(t) = this.tab_mut() {
+                    let m = &mut t.pages.parties.menu;
+                    *m = (*m != Some((table, i))).then_some((table, i));
+                }
+                cx.notify();
+            }),
+        )
+        .child(row)
+        .when(open, |d| {
+            d.child(
+                div()
+                    .id(SharedString::from(format!("{table}-menu-{i}")))
+                    .debug_selector(move || format!("{table}-menu-{i}"))
+                    .role(Aria::Menu)
+                    .aria_label("Copy")
+                    .flex()
+                    .flex_row()
+                    .flex_wrap()
+                    .gap(px(6.0))
+                    .p(px(4.0))
+                    .children(chips),
+            )
+        })
+        .into_any_element()
+}
+
+/// A column of [`rows_table`]. The first grows; the others are `width`
+/// wide and right-aligned when `right`. A table narrower than `from`
+/// folds the column into the line under the row.
+pub struct Col {
+    pub head: &'static str,
+    pub width: f32,
+    pub right: bool,
+    pub from: f32,
+    /// The head is lit: the table is sorted by it.
+    pub lit: bool,
+}
+
+pub fn col(head: &'static str, width: f32, right: bool, from: f32) -> Col {
+    Col {
+        head,
+        width,
+        right,
+        from,
+        lit: false,
+    }
+}
+
+/// A row of [`rows_table`].
+#[derive(Default)]
+pub struct Row {
+    pub cells: Vec<(String, Option<Hsla>)>,
+    pub sub: String,
+    pub route: Option<Route>,
+    pub copy: Vec<(&'static str, String)>,
+}
+
+/// A table whose rows carry a line under them, a color per cell, a place
+/// to open and a copy menu; `width` is the room it has.
+pub fn rows_table(
+    id: &'static str,
+    cols: Vec<Col>,
+    rows: Vec<Row>,
+    width: f32,
+    pc: &PageCx<'_>,
+    cx: &mut Context<WbApp>,
+) -> AnyElement {
+    let p = pc.p;
+    let shown = |c: &Col, i: usize| i == 0 || width >= c.from;
+    let line = |cells: Vec<(String, Hsla)>, weight: FontWeight| {
+        let mut d = div().w_full().flex().flex_row().gap(px(10.0));
+        for ((i, c), (text, color)) in cols
+            .iter()
+            .enumerate()
+            .filter(|(i, c)| shown(c, *i))
+            .zip(cells)
+        {
+            d = d.child(
+                div()
+                    .when(i == 0, |d| d.flex_1().min_w(px(0.0)))
+                    .when(i > 0, |d| d.w(px(c.width)).flex_shrink_0())
+                    .when(c.right, |d| d.text_right())
+                    .overflow_x_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .text_size(px(13.0))
+                    .font_weight(weight)
+                    .text_color(color)
+                    .child(text),
+            );
         }
-    })
+        d
+    };
+    let head = cols
+        .iter()
+        .enumerate()
+        .filter(|(i, c)| shown(c, *i))
+        .map(|(_, c)| (c.head.to_string(), if c.lit { p.accent } else { p.muted }))
+        .collect();
+    let mut table = div()
+        .id(id)
+        .debug_selector(move || id.to_string())
+        .role(Aria::Table)
+        .w_full()
+        .flex()
+        .flex_col()
+        .child(
+            div()
+                .id((id, usize::MAX))
+                .role(Aria::Row)
+                .px(px(4.0))
+                .py(px(6.0))
+                .border_b_1()
+                .border_color(p.border)
+                .child(line(head, FontWeight::SEMIBOLD)),
+        );
+    for (i, r) in rows.into_iter().enumerate() {
+        let mut label: Vec<String> = Vec::new();
+        let mut cells = Vec::new();
+        let mut folded = Vec::new();
+        for (k, ((text, color), c)) in r.cells.into_iter().zip(&cols).enumerate() {
+            if !text.is_empty() {
+                label.push(if k == 0 || c.head.is_empty() {
+                    text.clone()
+                } else {
+                    format!("{} {text}", c.head)
+                });
+            }
+            if shown(c, k) {
+                cells.push((text, color.unwrap_or(p.text)));
+            } else if !text.is_empty() {
+                folded.push(if c.head.is_empty() {
+                    text
+                } else {
+                    format!("{} {text}", c.head)
+                });
+            }
+        }
+        if !r.sub.is_empty() {
+            label.push(r.sub.clone());
+            folded.push(r.sub);
+        }
+        let sub = folded.join(" · ");
+        let hover = p.hover;
+        let route = r.route;
+        let row = div()
+            .id((id, i))
+            .debug_selector(move || format!("{id}-row-{i}"))
+            .role(Aria::Row)
+            .aria_label(label.join(", "))
+            .w_full()
+            .px(px(4.0))
+            .py(px(6.0))
+            .rounded(px(6.0))
+            .flex()
+            .flex_col()
+            .child(line(cells, FontWeight::NORMAL))
+            .when(!sub.is_empty(), |d| {
+                d.child(
+                    div()
+                        .id((id, usize::MAX - 1 - i))
+                        .debug_selector(move || format!("{id}-sub-{i}"))
+                        .w_full()
+                        .text_size(px(11.5))
+                        .text_color(p.faint)
+                        .child(sub),
+                )
+            })
+            .when_some(route, |d, route| {
+                d.cursor_pointer()
+                    .hover(move |s| s.bg(hover))
+                    .on_click(cx.listener(move |this, _, _, cx| this.go(route.clone(), cx)))
+            })
+            .into_any_element();
+        table = table.child(if r.copy.is_empty() {
+            row
+        } else {
+            copy_menu(id, i, row, r.copy, pc, cx)
+        });
+    }
+    table.into_any_element()
+}
+
+/// A page's title, with "Ask your assistant" when one is served: the
+/// window only reads the books.
+pub fn ask_header(
+    title: &'static str,
+    what: &str,
+    pc: &PageCx<'_>,
+    cx: &mut Context<WbApp>,
+) -> Div {
+    let p = pc.p;
+    let ask = pc.owner.is_some().then(|| {
+        copy_chip(
+            "ask",
+            "Ask your assistant",
+            crate::connect::sentence(&pc.books.settings.company.name, what),
+            &pc.state.accounts,
+            &p,
+            cx,
+        )
+        .into_any_element()
+    });
+    div()
+        .w_full()
+        .flex()
+        .flex_row()
+        .flex_wrap()
+        .items_center()
+        .justify_between()
+        .gap(px(8.0))
+        .child(kit::heading(title, 1, &p))
+        .children(ask)
+}
+
+/// Muted words where a list is empty.
+pub fn muted(text: impl Into<SharedString>, p: &Palette) -> Div {
+    div()
+        .text_size(px(13.0))
+        .text_color(p.muted)
+        .child(text.into())
 }
 
 /// The journal events at `events` (indexes into [`Books::journal`]),
 /// each opening its journal line.
 pub fn history(
     id: &'static str,
-    b: &Books,
+    card_id: &'static str,
     events: &[usize],
-    p: &Palette,
+    pc: &PageCx<'_>,
     cx: &mut Context<WbApp>,
 ) -> AnyElement {
-    let mut rows = Vec::new();
-    let mut routes = Vec::new();
-    for &i in events {
-        let Some(line) = b.journal.get(i) else {
-            continue;
-        };
-        let ev = crate::pages::journal::describe_any(b, line);
-        rows.push(vec![
-            SharedString::from(ev.text),
-            SharedString::from(format!("#{}", line.seq)),
-        ]);
-        routes.push(Route::JournalEvent(line.seq));
-    }
+    let b = pc.books;
+    let p = pc.p;
+    let rows: Vec<Row> = events
+        .iter()
+        .filter_map(|&i| b.journal.get(i))
+        .map(|line| {
+            let ev = crate::pages::journal::describe_any(b, line);
+            Row {
+                cells: vec![(ev.text, None)],
+                sub: format!("event {} · {}", line.seq, fmt::timestamp(&line.ts)),
+                route: Some(Route::JournalEvent(line.seq)),
+                copy: Vec::new(),
+            }
+        })
+        .collect();
     let body: AnyElement = if rows.is_empty() {
-        div()
-            .text_size(px(13.0))
-            .text_color(p.muted)
-            .child("No journal events name it.")
-            .into_any_element()
+        muted("No journal events name it.", &p).into_any_element()
     } else {
-        kit::table(
-            kit::Table {
-                id,
-                header: vec!["Event".into(), "Line".into()],
-                rows,
-            },
-            p,
-            Some(pick_routes(routes, cx)),
+        rows_table(
+            id,
+            vec![col("Event", 0.0, false, 0.0)],
+            rows,
+            pc.width - 34.0,
+            pc,
+            cx,
         )
-        .into_any_element()
     };
-    kit::titled_card(format!("{id}-card"), p, "History", None, body).into_any_element()
+    kit::titled_card(card_id, &p, "History", None, body).into_any_element()
 }
 
 /// The text field's colors from the palette.
@@ -396,7 +671,7 @@ pub fn render_list(pc: &PageCx<'_>, cx: &mut Context<WbApp>) -> AnyElement {
         cx.defer(move |cx| e.update(cx, ensure_search));
     }
     let page = page_column("parties", "Parties")
-        .child(kit::heading("Parties", 1, &p))
+        .child(ask_header("Parties", "add a customer or vendor", pc, cx))
         .child(
             div()
                 .max_w(px(860.0))
@@ -552,60 +827,75 @@ pub fn render_list(pc: &PageCx<'_>, cx: &mut Context<WbApp>) -> AnyElement {
             )
             .into_any_element();
     }
-    let wide = pc.width >= 900.0;
-    let mut header: Vec<SharedString> = vec!["Name".into()];
-    if wide {
-        header.push("Roles".into());
-    }
-    header.extend([
-        "W-9".into(),
-        "Paid out".into(),
-        "Received in".into(),
-        "Net".into(),
-    ]);
-    let routes: Vec<Route> = rows.iter().map(|(x, _)| Route::Party(x.id)).collect();
+    let width = pc.width - 34.0;
+    let lit = |head, sort, width, from| Col {
+        lit: f.sort == sort,
+        ..col(head, width, true, from)
+    };
+    let cols = vec![
+        Col {
+            lit: f.sort == Sort::Name,
+            ..col("Name", 0.0, false, 0.0)
+        },
+        col("Roles", 130.0, false, 940.0),
+        col("W-9", 150.0, false, 720.0),
+        col("Entries", 56.0, true, 840.0),
+        lit("Paid out", Sort::PaidOut, 96.0, 480.0),
+        lit("Received in", Sort::ReceivedIn, 96.0, 480.0),
+        lit("Net", Sort::Net, 96.0, 320.0),
+    ];
     let table_rows = rows
         .iter()
         .map(|(x, flow)| {
-            let name = if x.archived {
-                format!("{} (archived)", x.label())
-            } else {
-                x.label().to_string()
+            let status = w9_status(b, x);
+            let w9_color = match status {
+                W9Status::Missing => Some(p.warning),
+                W9Status::MarkedOnFile => Some(p.muted),
+                _ => None,
             };
-            let mut r: Vec<SharedString> = vec![name.into()];
-            if wide {
-                r.push(roles_text(x).into());
+            let net = flow.net();
+            Row {
+                cells: vec![
+                    (x.label().to_string(), x.archived.then_some(p.muted)),
+                    (roles_text(x), Some(p.muted)),
+                    (status.text(), w9_color),
+                    (flow.entries.to_string(), Some(p.muted)),
+                    (money_or_dash(flow.paid), None),
+                    (
+                        money_or_dash(flow.received),
+                        (!flow.received.is_zero()).then_some(p.positive),
+                    ),
+                    (net_text(net), (net < Decimal::ZERO).then_some(p.positive)),
+                ],
+                sub: listed_sub(x),
+                route: Some(Route::Party(x.id)),
+                copy: vec![
+                    ("Copy name", x.name.clone()),
+                    ("Copy party id", x.id.to_string()),
+                    ("Copy paid out", flow.paid.to_string()),
+                    ("Copy received in", flow.received.to_string()),
+                ],
             }
-            r.extend([
-                w9_status(b, x).text().into(),
-                money_or_dash(flow.paid).into(),
-                money_or_dash(flow.received).into(),
-                net_text(flow.net()).into(),
-            ]);
-            r
         })
         .collect();
     let period_label = b.party_period_label(f.period);
-    page.child(
-        kit::card(&p).child(kit::table(
-            kit::Table {
-                id: "party-list",
-                header,
-                rows: table_rows,
-            },
-            &p,
-            Some(pick_routes(routes, cx)),
-        )),
-    )
+    let list = rows_table("party-list", cols, table_rows, width, pc, cx);
+    page.child(kit::card(&p).child(list))
     .child(note(
-        format!("{period_label}, cash basis: Paid out is the money each party's posted entries paid it, from cash, a card, or a member or lender paying for the company; Received in is the money that came in from it; Net is paid out less received (a plus means more came in). Property contributed or distributed in kind is on each party's page."),
+        format!("{period_label}, cash basis: Paid out is the money each party's posted entries paid it, from cash, a card, or a member or lender paying for the company; Received in is the money that came in from it; Net is paid out less received (a plus means more came in). Property contributed or distributed in kind is on each party's page. Entries counts the posted ones in the period. The 1099 amount, on each party's page, is the 1099 worksheet's."),
         &p,
     ))
     .into_any_element()
 }
 
 /// The money tiles over the chosen period.
-fn tiles(b: &Books, party: &Party, flow: &PartyFlow, st: &State, p: &Palette) -> Vec<AnyElement> {
+fn tiles(
+    pc: &PageCx<'_>,
+    party: &Party,
+    flow: &PartyFlow,
+    cx: &mut Context<WbApp>,
+) -> Vec<AnyElement> {
+    let (b, p, st) = (pc.books, &pc.p, &pc.state.parties);
     let info = b.party(party.id).cloned().unwrap_or_default();
     let year = b.today.year();
     let period = st.filter.period;
@@ -614,6 +904,8 @@ fn tiles(b: &Books, party: &Party, flow: &PartyFlow, st: &State, p: &Palette) ->
     let span_words = format!("{} – {}", fmt::date(span.0), fmt::date(span.1));
     let basis = Some((format!("{label} · cash basis"), p.muted));
     let net = flow.net();
+    // What each tile's copy menu copies, in the tiles' order.
+    let mut amounts = vec![Some(flow.paid), Some(flow.received), Some(net.abs())];
     let mut out = vec![
         tile(
             "party-paid".into(),
@@ -651,6 +943,7 @@ fn tiles(b: &Books, party: &Party, flow: &PartyFlow, st: &State, p: &Palette) ->
         ),
     ];
     if party.customer.is_some() {
+        amounts.extend([info.invoiced_ytd, info.open_invoices]);
         out.push(tile(
             "party-invoiced".into(),
             format!("Invoiced in {year}"),
@@ -669,6 +962,7 @@ fn tiles(b: &Books, party: &Party, flow: &PartyFlow, st: &State, p: &Palette) ->
         ));
     }
     if party.vendor.is_some() {
+        amounts.push(info.open_bills);
         out.push(tile(
             "party-open-bills".into(),
             "Open bills".into(),
@@ -704,6 +998,7 @@ fn tiles(b: &Books, party: &Party, flow: &PartyFlow, st: &State, p: &Palette) ->
             S::Undetermined if l.decision_needed => ("Needs a 1099 decision".into(), p.warning),
             S::Undetermined => ("Undetermined: how was it paid?".into(), p.warning),
         };
+        amounts.push(Some(l.paid));
         out.push(tile(
             "party-1099".into(),
             format!("1099 amount, {tax_year}"),
@@ -713,7 +1008,14 @@ fn tiles(b: &Books, party: &Party, flow: &PartyFlow, st: &State, p: &Palette) ->
             p,
         ));
     }
-    out
+    out.into_iter()
+        .zip(amounts)
+        .enumerate()
+        .map(|(i, (t, a))| {
+            let items = a.map(|a| ("Copy amount", a.to_string()));
+            copy_menu("party-tile", i, t, items.into_iter().collect(), pc, cx)
+        })
+        .collect()
 }
 
 /// Who they are: names, website, address, ids, the TIN's last four.
@@ -724,12 +1026,16 @@ fn facts_card(
     p: &Palette,
     cx: &mut Context<WbApp>,
 ) -> AnyElement {
-    let text = |v: &Option<String>| -> AnyElement {
+    let mut text = |key: &str, v: Option<&String>| -> AnyElement {
         match v {
-            Some(t) => div().child(t.clone()).into_any_element(),
+            Some(t) => copy_value(key, t, st, p, cx),
             None => not_recorded(p).into_any_element(),
         }
     };
+    let name = text("party-copy-name", Some(&party.name));
+    let display = text("party-copy-display", party.display_name.as_ref());
+    let website = text("party-copy-website", party.website.as_ref());
+    let address = text("party-copy-address", party.address.as_ref());
     let id = party.id;
     let tin: AnyElement = match &party.tin {
         Some(t) => tin_field(
@@ -747,10 +1053,10 @@ fn facts_card(
         .flex()
         .flex_col()
         .gap(px(6.0))
-        .child(fact("Name", div().child(party.name.clone()), p))
-        .child(fact("Display name", text(&party.display_name), p))
-        .child(fact("Website", text(&party.website), p))
-        .child(fact("Address", text(&party.address), p))
+        .child(fact("Name", name, p))
+        .child(fact("Display name", display, p))
+        .child(fact("Website", website, p))
+        .child(fact("Address", address, p))
         .child(fact(
             "Party id",
             div()
@@ -834,7 +1140,9 @@ fn tin_field(
     let error = st.tin_error.as_ref().filter(|(k, _)| k == &key);
     let action = field
         .role(Aria::Button)
-        .aria_description("Copy the full taxpayer ID from the encrypted vault")
+        .aria_description(
+            "Copy the full taxpayer ID from the encrypted vault (right-click: digits only)",
+        )
         .flex()
         .flex_wrap()
         .gap(px(8.))
@@ -851,23 +1159,14 @@ fn tin_field(
                     "Copy full TIN"
                 }),
         )
-        .on_click(cx.listener(move |app, _, _, cx| {
-            let Some(t) = app.tab_mut() else { return };
-            let Some(books) = &t.books else { return };
-            let state = &mut t.pages.parties;
-            match books.tin_from_vault(party) {
-                Ok(number) => {
-                    cx.write_to_clipboard(ClipboardItem::new_string(number));
-                    state.copied = Some(key.clone());
-                    state.tin_error = None;
-                }
-                Err(why) => {
-                    state.copied = None;
-                    state.tin_error = Some((key.clone(), why));
-                }
-            }
-            cx.notify();
-        }));
+        .on_click({
+            let key = key.clone();
+            cx.listener(move |app, _, _, cx| copy_tin(app, party, key.clone(), false, cx))
+        })
+        .on_mouse_down(
+            MouseButton::Right,
+            cx.listener(move |app, _, _, cx| copy_tin(app, party, key.clone(), true, cx)),
+        );
     div()
         .flex()
         .flex_col()
@@ -883,6 +1182,35 @@ fn tin_field(
                 .child(why.clone())
         }))
         .into_any_element()
+}
+
+/// Read a full TIN from the vault, on a click only, straight to the
+/// clipboard: never drawn, never kept.
+fn copy_tin(
+    app: &mut WbApp,
+    party: PartyId,
+    key: SharedString,
+    digits_only: bool,
+    cx: &mut Context<WbApp>,
+) {
+    let Some(t) = app.tab_mut() else { return };
+    let Some(books) = &t.books else { return };
+    let state = &mut t.pages.parties;
+    match books.tin_from_vault(party) {
+        Ok(mut number) => {
+            if digits_only {
+                number.retain(|c| c.is_ascii_digit());
+            }
+            cx.write_to_clipboard(ClipboardItem::new_string(number));
+            state.copied = Some(key);
+            state.tin_error = None;
+        }
+        Err(why) => {
+            state.copied = None;
+            state.tin_error = Some((key, why));
+        }
+    }
+    cx.notify();
 }
 
 /// The W-9: what it said (never more of the TIN than its last four), or
@@ -972,13 +1300,21 @@ fn w9_card(
                 ))
                 .child(fact("TIN", tin, p))
                 .child(fact("Kept at", div().child(w.kept_at.clone()), p))
-                .children(w.vault_record.as_ref().map(|h| {
-                    fact(
+                .when_some(w.vault_record.clone(), |d, h| {
+                    let short = format!("sha256 {}…", &h[..h.len().min(12)]);
+                    let copy = copy("party-copy-vault", "Copy", h, st, p, cx);
+                    d.child(fact(
                         "Vault record",
-                        div().child(format!("sha256 {}…", &h[..h.len().min(12)])),
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .gap(px(8.0))
+                            .child(short)
+                            .child(copy),
                         p,
-                    )
-                }))
+                    ))
+                    .child(fact("The form", w9_save(party.id, st, p, cx), p))
+                })
                 .into_any_element()
         }
     };
@@ -990,6 +1326,52 @@ fn w9_card(
         body,
     )
     .into_any_element()
+}
+
+/// "Save the W-9": read from the vault only on this click, saved as a new
+/// file in the downloads folder; what came of it shows under the button.
+fn w9_save(party: PartyId, st: &State, p: &Palette, cx: &mut Context<WbApp>) -> AnyElement {
+    let said = st.w9_saved.as_ref().filter(|(id, _)| *id == party);
+    let button = kit::button(
+        "party-w9-save",
+        "Save the W-9",
+        Tone::Plain,
+        p,
+        cx.listener(move |app, _, _, cx| {
+            let Some(t) = app.tab_mut() else { return };
+            let Some(b) = t.books.clone() else { return };
+            let dir = t
+                .pages
+                .documents
+                .downloads
+                .clone()
+                .unwrap_or_else(crate::export::downloads_dir);
+            t.pages.parties.w9_saved = Some((party, model::save_w9_in(&b, party, &dir)));
+            cx.notify();
+        }),
+    )
+    .aria_description("Save a copy of the signed form in your Downloads folder");
+    div()
+        .flex()
+        .flex_col()
+        .items_start()
+        .gap(px(4.0))
+        .child(button)
+        .children(said.map(|(_, r)| {
+            let (id, text, color) = match r {
+                Ok(path) => ("party-w9-saved", format!("Saved {path}"), p.muted),
+                Err(why) => ("party-w9-save-error", why.clone(), p.warning),
+            };
+            div()
+                .id(id)
+                .debug_selector(move || id.to_string())
+                .role(Aria::Status)
+                .aria_label(text.clone())
+                .text_size(px(12.0))
+                .text_color(color)
+                .child(text)
+        }))
+        .into_any_element()
 }
 
 /// The W-4: what it said (never the SSN), or that it's missing.
@@ -1022,19 +1404,46 @@ fn w4_card(party: &Party, p: &Palette) -> AnyElement {
 fn records_card(b: &Books, party: &Party, p: &Palette, cx: &mut Context<WbApp>) -> AnyElement {
     let info = b.party(party.id).cloned().unwrap_or_default();
     let mut body = div().flex().flex_col().gap(px(6.0));
-    if party.vendor.is_some() {
-        body = body.child(fact(
-            "Bills",
-            div().child(fmt::count(info.bills.len(), "bill", "bills")),
-            p,
-        ));
+    if let Some(v) = party.vendor.and_then(|v| b.ledger.get_vendor(v)) {
+        let decision = match v.decision_on(b.today) {
+            Some(ledger_core::Decision1099::Files(f)) => {
+                Some(kit::pill(f.label(), p.accent, p.accent_soft))
+            }
+            Some(ledger_core::Decision1099::NotReportable { .. }) => {
+                Some(kit::pill("No 1099", p.muted, p.hover))
+            }
+            // Undecided: nothing (Needs attention asks).
+            _ => None,
+        };
+        body = body
+            .child(fact(
+                "Vendor",
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap(px(8.0))
+                    .child(format!("{} · vendor {}", v.name, v.id))
+                    .children(decision),
+                p,
+            ))
+            .child(fact(
+                "Bills",
+                div().child(fmt::count(info.bills.len(), "bill", "bills")),
+                p,
+            ));
     }
-    if party.customer.is_some() {
-        body = body.child(fact(
-            "Invoices",
-            div().child(fmt::count(info.invoices.len(), "invoice", "invoices")),
-            p,
-        ));
+    if let Some(c) = party.customer.and_then(|c| b.ledger.get_customer(c)) {
+        body = body
+            .child(fact(
+                "Customer",
+                div().child(format!("{} · customer {}", c.name, c.id)),
+                p,
+            ))
+            .child(fact(
+                "Invoices",
+                div().child(fmt::count(info.invoices.len(), "invoice", "invoices")),
+                p,
+            ));
     }
     if info.form_1099.is_some() {
         body = body.child(kit::link(
@@ -1045,63 +1454,72 @@ fn records_card(b: &Books, party: &Party, p: &Palette, cx: &mut Context<WbApp>) 
         ));
     }
     if party.vendor.is_none() && party.customer.is_none() {
-        body = body.child(
-            div()
-                .text_size(px(12.5))
-                .text_color(p.muted)
-                .child("No vendor or customer record."),
-        );
+        body = body.child(div().text_size(px(12.5)).text_color(p.muted).child(
+            "No vendor or customer record: it isn't billed or invoiced, only tagged on entries.",
+        ));
     }
     kit::titled_card("party-records", p, "Linked records", None, body).into_any_element()
 }
 
 /// What the money paid out went to, by account; each opens its register.
 fn what_for_card(
-    b: &Books,
+    pc: &PageCx<'_>,
     flow: &PartyFlow,
     label: &str,
-    p: &Palette,
+    width: f32,
     cx: &mut Context<WbApp>,
 ) -> AnyElement {
+    let (b, p) = (pc.books, pc.p);
     let body: AnyElement = if flow.what_for.is_empty() {
-        div()
-            .text_size(px(13.0))
-            .text_color(p.muted)
-            .child(format!("Nothing paid out in {}.", label.to_lowercase()))
-            .into_any_element()
+        muted("No posted entries with them in this period.", &p).into_any_element()
     } else {
-        let routes = flow
+        let signed = |d: Decimal| {
+            if d < Decimal::ZERO {
+                (format!("+{}", fmt::money(neg(d))), Some(p.positive))
+            } else {
+                (fmt::money(d), None)
+            }
+        };
+        let mut rows: Vec<Row> = flow
             .what_for
             .iter()
-            .map(|(a, _)| Route::Account(*a))
+            .map(|(a, d)| Row {
+                cells: vec![(b.account_label(*a), None), signed(*d)],
+                sub: model::what_for_note(b, *a).unwrap_or_default().into(),
+                route: Some(Route::Account(*a)),
+                copy: Vec::new(),
+            })
             .collect();
-        let rows = flow
-            .what_for
-            .iter()
-            .map(|(a, d)| vec![b.account_label(*a).into(), fmt::money(*d).into()])
-            .collect();
-        kit::table(
-            kit::Table {
-                id: "party-what-for",
-                header: vec!["Account".into(), "Amount".into()],
-                rows,
-            },
-            p,
-            Some(pick_routes(routes, cx)),
-        )
-        .into_any_element()
+        rows.push(Row {
+            cells: vec![("Net".into(), None), signed(flow.net())],
+            ..Row::default()
+        });
+        let cols = vec![
+            col("Account", 0.0, false, 0.0),
+            col("Amount", 100.0, true, 0.0),
+        ];
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(8.0))
+            .child(rows_table("party-what-for", cols, rows, width, pc, cx))
+            .child(note(model::WHAT_FOR_NOTE, &p))
+            .into_any_element()
     };
-    kit::titled_card("party-what-for-card", p, "What for", None, body).into_any_element()
+    let right = muted(label.to_string(), &p).into_any_element();
+    kit::titled_card("party-what-for-card", &p, "What for", Some(right), body).into_any_element()
 }
 
 /// The money by month over the period (its last 24 months at most).
 fn months_card(
-    b: &Books,
+    pc: &PageCx<'_>,
     id: PartyId,
     span: (chrono::NaiveDate, chrono::NaiveDate),
-    p: &Palette,
+    label: &str,
     width: f32,
+    cx: &mut Context<WbApp>,
 ) -> AnyElement {
+    let (b, p) = (pc.books, &pc.p);
     let clipped = Books::last_months(span, 24);
     let months = b.party_months(id, clipped);
     let body: AnyElement = if months
@@ -1118,17 +1536,214 @@ fn months_card(
                 values: vec![m.paid, m.received],
             })
             .collect();
-        super::cash::bars(
-            "party-month",
-            &groups,
-            &[("Paid out", p.series[2]), ("Received in", p.series[1])],
-            *p,
-            width,
-            None,
-        )
-        .into_any_element()
+        let chosen = pc
+            .state
+            .parties
+            .month
+            .filter(|(of, i)| *of == id && *i < months.len())
+            .map_or(months.len() - 1, |(_, i)| i);
+        let said = months.get(chosen).map(|m| {
+            format!(
+                "{}: paid out {}, received in {}",
+                m.month.format("%B %Y"),
+                fmt::dollars(m.paid),
+                fmt::dollars(m.received)
+            )
+        });
+        let entity = cx.entity();
+        let pick: OnPick = Rc::new(move |i, _, cx| {
+            entity.update(cx, |this, cx| {
+                if let Some(t) = this.tab_mut() {
+                    t.pages.parties.month = Some((id, i));
+                }
+                cx.notify();
+            })
+        });
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(8.0))
+            .child(super::cash::bars(
+                "party-month",
+                &groups,
+                &[("Paid out", p.series[2]), ("Received in", p.series[1])],
+                *p,
+                width,
+                Some(pick),
+            ))
+            .children(said.map(|t| {
+                div()
+                    .id("party-month-figures")
+                    .debug_selector(|| "party-month-figures".to_string())
+                    .role(Aria::Status)
+                    .aria_label(t.clone())
+                    .text_size(px(12.5))
+                    .text_color(p.text)
+                    .child(t)
+            }))
+            .into_any_element()
     };
-    kit::titled_card("party-months-card", p, "By month", None, body).into_any_element()
+    let span_words = if clipped.0 > span.0 {
+        format!("{label}, last {} months", months.len())
+    } else {
+        label.to_string()
+    };
+    let right = muted(span_words, p).into_any_element();
+    kit::titled_card("party-months-card", p, "By month", Some(right), body).into_any_element()
+}
+
+/// Its invoices and bills; a row opens its entry.
+fn documents_card(pc: &PageCx<'_>, info: &PartyInfo, cx: &mut Context<WbApp>) -> AnyElement {
+    let (b, p) = (pc.books, pc.p);
+    let cols = vec![
+        col("Document", 0.0, false, 0.0),
+        col("Date", 90.0, false, 760.0),
+        col("Due", 90.0, false, 520.0),
+        col("Status", 90.0, false, 620.0),
+        col("Total", 96.0, true, 460.0),
+        col("Still owed", 96.0, true, 0.0),
+    ];
+    let rows = model::party_documents(b, info)
+        .into_iter()
+        .map(|d| Row {
+            cells: vec![
+                (d.name, None),
+                (fmt::date(d.date), None),
+                (fmt::date(d.due), d.late.then_some(p.warning)),
+                (d.status.to_string(), Some(p.muted)),
+                (fmt::money_or(d.total), None),
+                (fmt::money_or(d.owed), None),
+            ],
+            route: Some(Route::Entry(d.entry)),
+            ..Row::default()
+        })
+        .collect();
+    let table = rows_table("party-doc-list", cols, rows, pc.width - 34.0, pc, cx);
+    kit::titled_card("party-docs", &p, "Invoices and bills", None, table).into_any_element()
+}
+
+/// The payroll runs that name them, with their line of each.
+fn payroll_card(
+    pc: &PageCx<'_>,
+    party: &Party,
+    info: &PartyInfo,
+    cx: &mut Context<WbApp>,
+) -> AnyElement {
+    let cols = vec![
+        col("Pay date", 0.0, false, 0.0),
+        col("Run", 70.0, false, 460.0),
+        col("Employee", 140.0, false, 620.0),
+        col("Gross", 96.0, true, 420.0),
+        col("Net", 96.0, true, 0.0),
+    ];
+    let rows = model::payroll_rows(pc.books, party, info)
+        .into_iter()
+        .map(|l| Row {
+            cells: vec![
+                (fmt::date(l.date), None),
+                (format!("Run {}", l.run), Some(pc.p.muted)),
+                (l.employee, None),
+                (fmt::money(l.gross), None),
+                (fmt::money_or(l.net), None),
+            ],
+            route: Some(Route::Entry(l.entry)),
+            ..Row::default()
+        })
+        .collect();
+    let table = rows_table("party-payroll-list", cols, rows, pc.width - 34.0, pc, cx);
+    kit::titled_card("party-payroll", &pc.p, "Payroll runs", None, table).into_any_element()
+}
+
+/// Every entry tagged with the party, newest first.
+fn entries_card(pc: &PageCx<'_>, info: &PartyInfo, cx: &mut Context<WbApp>) -> AnyElement {
+    let (b, p) = (pc.books, pc.p);
+    let rows: Vec<Row> = model::entry_rows(b, info)
+        .into_iter()
+        .map(|e| {
+            let text = e.draft.then_some(p.muted);
+            let mut copy = vec![("Copy entry number", format!("#{}", e.id))];
+            if let Some(a) = e.amount {
+                copy.push(("Copy amount", a.to_string()));
+            }
+            Row {
+                cells: vec![
+                    (e.description, text),
+                    (fmt::date(e.date), text),
+                    (format!("#{}", e.id), Some(p.muted)),
+                    (e.kind, Some(if e.draft { p.warning } else { p.muted })),
+                    (fmt::money_or(e.amount), text),
+                ],
+                sub: e.sub,
+                route: Some(Route::Entry(e.id)),
+                copy,
+            }
+        })
+        .collect();
+    let body = if rows.is_empty() {
+        muted("No entry in the books is tagged with them yet.", &p).into_any_element()
+    } else {
+        let cols = vec![
+            col("Description", 0.0, false, 0.0),
+            col("Date", 90.0, false, 520.0),
+            col("Entry", 50.0, false, 620.0),
+            col("Kind", 130.0, false, 760.0),
+            col("Amount", 96.0, true, 0.0),
+        ];
+        rows_table("party-entries", cols, rows, pc.width - 34.0, pc, cx)
+    };
+    let count = muted(fmt::count(info.entries.len(), "entry", "entries"), &p).into_any_element();
+    kit::titled_card("party-entries-card", &p, "Entries", Some(count), body).into_any_element()
+}
+
+/// The projects for or with the party (BS-statement-5): status and net to
+/// date; a row opens its project.
+fn projects_card(
+    pc: &PageCx<'_>,
+    projects: &[ledger_core::ClassId],
+    cx: &mut Context<WbApp>,
+) -> AnyElement {
+    let (b, p) = (pc.books, pc.p);
+    let rows = projects
+        .iter()
+        .map(|&c| {
+            let f = b.ledger.project_facts(c).unwrap_or_default();
+            let net = ledger_core::project_to_date(&b.ledger, c, b.today)
+                .ok()
+                .map(|t| t.net());
+            let net = match net {
+                Some(n) if n.is_zero() => ("—".to_string(), Some(p.faint)),
+                Some(n) => (
+                    fmt::accounting(n),
+                    (n < Decimal::ZERO).then_some(p.negative),
+                ),
+                None => (fmt::CANT_COMPUTE.to_string(), Some(p.faint)),
+            };
+            Row {
+                cells: vec![
+                    (b.project_label(c), None),
+                    (
+                        f.status.words().to_string(),
+                        Some(super::projects::status_colors(f.status, &p).0),
+                    ),
+                    net,
+                ],
+                sub: format!(
+                    "{} · net to date",
+                    crate::pages::projects::kind_words(f.kind)
+                ),
+                route: Some(Route::Project(c)),
+                copy: Vec::new(),
+            }
+        })
+        .collect();
+    let cols = vec![
+        col("Project", 0.0, false, 0.0),
+        col("Status", 90.0, false, 420.0),
+        col("Net to date", 100.0, true, 0.0),
+    ];
+    let table = rows_table("party-project-list", cols, rows, pc.width - 34.0, pc, cx);
+    let count = kit::pill(projects.len().to_string(), p.muted, p.hover).into_any_element();
+    kit::titled_card("party-projects", &p, "Projects", Some(count), table).into_any_element()
 }
 
 /// One party, completely.
@@ -1169,7 +1784,15 @@ pub fn render_party(pc: &PageCx<'_>, id: PartyId, cx: &mut Context<WbApp>) -> An
                 .text_size(px(12.5))
                 .text_color(p.muted)
                 .child(format!("· Party {id}")),
-        );
+        )
+        .child(copy(
+            "party-copy-head-id",
+            "Copy id",
+            id.to_string(),
+            st,
+            &p,
+            cx,
+        ));
     let mut pills: Vec<AnyElement> = Vec::new();
     if roles.is_empty() {
         pills.push(kit::pill("No role yet", p.muted, p.hover).into_any_element());
@@ -1194,9 +1817,22 @@ pub fn render_party(pc: &PageCx<'_>, id: PartyId, cx: &mut Context<WbApp>) -> An
         .when(party.display_name.is_some(), |d| {
             d.child(
                 div()
+                    .flex()
+                    .flex_row()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(px(8.0))
                     .text_size(px(12.5))
                     .text_color(p.muted)
-                    .child(format!("Legal name {}", party.name)),
+                    .child(format!("Legal name {}", party.name))
+                    .child(copy(
+                        "party-copy-legal",
+                        "Copy",
+                        party.name.clone(),
+                        st,
+                        &p,
+                        cx,
+                    )),
             )
         })
         .child(
@@ -1213,7 +1849,7 @@ pub fn render_party(pc: &PageCx<'_>, id: PartyId, cx: &mut Context<WbApp>) -> An
             pc.width,
             170.0,
             6,
-            tiles(b, party, &flow, st, &p),
+            tiles(pc, party, &flow, cx),
         ))
         .children(in_kind_text(&flow).map(|t| {
             div()
@@ -1236,8 +1872,8 @@ pub fn render_party(pc: &PageCx<'_>, id: PartyId, cx: &mut Context<WbApp>) -> An
     }
     page = page.child(pair(
         wide,
-        what_for_card(b, &flow, &label, &p, cx),
-        months_card(b, id, span, &p, col_w),
+        what_for_card(pc, &flow, &label, col_w, cx),
+        months_card(pc, id, span, &label, col_w, cx),
     ));
     let mut right = div().flex().flex_col().gap(px(16.0));
     let mut any = false;
@@ -1259,79 +1895,31 @@ pub fn render_party(pc: &PageCx<'_>, id: PartyId, cx: &mut Context<WbApp>) -> An
     ));
     let projects = b.ledger.projects_of_party(id);
     if !projects.is_empty() {
-        let routes = projects.iter().map(|c| Route::Project(*c)).collect();
-        let rows = projects
-            .iter()
-            .map(|c| {
-                let f = b.ledger.project_facts(*c).unwrap_or_default();
-                let net = ledger_core::project_to_date(&b.ledger, *c, b.today)
-                    .ok()
-                    .map(|t| t.net());
-                vec![
-                    b.project_label(*c).into(),
-                    f.status.words().into(),
-                    fmt::dollars_or(net).into(),
-                ]
-            })
-            .collect();
-        page = page.child(kit::titled_card(
-            "party-projects",
-            &p,
-            "Projects",
-            None,
-            kit::table(
-                kit::Table {
-                    id: "party-project-list",
-                    header: vec!["Project".into(), "Status".into(), "Net to date".into()],
-                    rows,
-                },
-                &p,
-                Some(pick_routes(routes, cx)),
-            ),
-        ));
+        page = page.child(projects_card(pc, &projects, cx));
     }
-    let mut routes = Vec::new();
-    let mut rows = Vec::new();
-    for e in info.entries.iter().filter_map(|e| b.entry(*e)) {
-        routes.push(Route::Entry(e.id));
-        let mut r: Vec<SharedString> = vec![
-            format!("#{} {}", e.id, e.description).into(),
-            fmt::date(e.date).into(),
-        ];
-        r.push(fmt::dollars_or(e.amount).into());
-        rows.push(r);
+    page = page.child(entries_card(pc, &info, cx));
+    if !info.invoices.is_empty() || !info.bills.is_empty() {
+        page = page.child(documents_card(pc, &info, cx));
     }
-    let entries: AnyElement = if rows.is_empty() {
-        div()
-            .text_size(px(13.0))
-            .text_color(p.muted)
-            .child("No entries name it yet.")
-            .into_any_element()
-    } else {
-        kit::table(
-            kit::Table {
-                id: "party-entries",
-                header: vec!["Entry".into(), "Date".into(), "Amount".into()],
-                rows,
-            },
-            &p,
-            Some(pick_routes(routes, cx)),
-        )
-        .into_any_element()
-    };
-    page.child(kit::titled_card(
-        "party-entries-card",
-        &p,
-        "Entries",
-        Some(
-            div()
-                .text_size(px(12.5))
-                .text_color(p.muted)
-                .child(fmt::count(info.entries.len(), "entry", "entries"))
-                .into_any_element(),
-        ),
-        entries,
+    if !info.payroll_runs.is_empty() {
+        page = page.child(payroll_card(pc, party, &info, cx));
+    }
+    let subjects = model::document_subjects(&info);
+    page.child(super::documents::card(
+        pc,
+        "party-documents",
+        "Documents",
+        &subjects,
+        &[ledger_store::Subject::Party(id)],
+        model::NO_DOCUMENTS,
+        cx,
     ))
-    .child(history("party-history", b, &info.events, &p, cx))
+    .child(history(
+        "party-history",
+        "party-history-card",
+        &info.events,
+        pc,
+        cx,
+    ))
     .into_any_element()
 }

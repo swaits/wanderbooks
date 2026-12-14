@@ -196,6 +196,13 @@ fn ask_your_assistant_copies_one_ready_sentence_from_every_page_that_has_it(
     }
     assert!(owner.calls().is_empty(), "copying asks nothing of anyone");
 
+    // The layout sweep can outlive STALE. Get a fresh answer before
+    // checking the action that requires a known, empty roster.
+    view.update(cx, |v, cx| {
+        let _ = v.drive_connections(true, cx);
+    });
+    settle(&view, cx, |v| v.status_of(0).link == Link::None);
+
     // None connected: the popover offers the way; Back returns.
     cx.simulate_resize(size(px(1440.0), px(920.0)));
     view.update(cx, |v, cx| v.go(Route::Transactions, cx));

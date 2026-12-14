@@ -271,6 +271,13 @@ fn a_dock_per_tab_starts_only_when_opened_and_its_agent_ends_with_the_tab() {
     assert!(cx.debug_bounds("agent-dock").is_some());
     assert!(fake.asked.lock().unwrap().is_empty());
 
+    // Measure shutdown of running sessions separately from initial loading.
+    until(cx, "both companies loaded", |cx| {
+        view.update(cx, |v, cx| {
+            v.pump(cx);
+            v.tabs().iter().all(|t| t.books.is_some())
+        })
+    });
     // Opened deliberately: the stand-in starts, for the front company.
     docks[0].update(cx, |d, cx| d.set_open(true, cx));
     until(cx, "the agent runs", |cx| {
@@ -304,7 +311,11 @@ fn a_dock_per_tab_starts_only_when_opened_and_its_agent_ends_with_the_tab() {
     drop(docks);
     view.update(cx, |v, cx| v.ask_close(0, cx));
     cx.run_until_parked();
-    assert!(watch.wait_ended(crate::dock::AGENT_GRACE + Duration::from_secs(3)));
+    assert!(
+        watch.wait_ended(crate::dock::AGENT_GRACE + Duration::from_secs(3)),
+        "tab jobs still running: {:?}",
+        watch.running()
+    );
     assert!(!alive(pid), "the agent outlived its tab");
     let kept = view.read_with(cx, |v, _| v.kept().clone());
     assert_eq!(

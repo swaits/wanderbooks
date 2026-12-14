@@ -17,14 +17,90 @@ fn today() -> chrono::NaiveDate {
     chrono::NaiveDate::from_ymd_opt(2026, 3, 18).unwrap()
 }
 
-/// Answers `agent_start` only, with the stand-in agent; counts the asks.
+/// Answers `agent_start` with the stand-in agent and counts the asks; with
+/// a roster, it is a books server too (offline: every answer is this
+/// struct's), and records what the window asked of it.
 #[derive(Default)]
-struct Fake {
+pub(super) struct Fake {
     answer: Mutex<Option<AgentStart>>,
     asked: Mutex<Vec<String>>,
+    /// Some: it serves, and this is who is connected.
+    pub(super) roster: Mutex<Option<crate::owner::Roster>>,
+    /// What the window asked of the server, in order.
+    pub(super) calls: Mutex<Vec<String>>,
+    /// The web half of the Connect page.
+    pub(super) web: Mutex<Option<crate::owner::WebConnect>>,
+}
+
+impl Fake {
+    pub(super) fn serving(roster: crate::owner::Roster) -> Arc<Fake> {
+        let f = Fake::default();
+        *f.roster.lock().unwrap() = Some(roster);
+        Arc::new(f)
+    }
+
+    pub(super) fn calls(&self) -> Vec<String> {
+        self.calls.lock().unwrap().clone()
+    }
+
+    fn call(&self, what: String) {
+        self.calls.lock().unwrap().push(what);
+    }
 }
 
 impl Owner for Fake {
+    fn serves(&self) -> bool {
+        self.roster.lock().unwrap().is_some()
+    }
+    fn serve_roster(&self) -> Result<crate::owner::Roster, String> {
+        self.roster
+            .lock()
+            .unwrap()
+            .clone()
+            .ok_or_else(|| "no server".into())
+    }
+    fn serve_revoke(&self, book: &str, name: &str, id: &str) -> Result<String, String> {
+        self.call(format!("revoke {book} {name} {id}"));
+        if let Some(r) = self.roster.lock().unwrap().as_mut() {
+            r.tokens.retain(|t| t.id != id);
+            r.assistants
+                .retain(|a| !(a.book == book && a.token == name));
+        }
+        Ok("revoked".into())
+    }
+    fn web_decide(&self, id: &str, approve: bool, post: bool) -> Result<String, String> {
+        self.call(format!("web_decide {id} {approve} {post}"));
+        if let Some(r) = self.roster.lock().unwrap().as_mut() {
+            r.web_pending.retain(|w| w.id != id);
+        }
+        Ok("answered".into())
+    }
+    fn web_set_post(&self, id: &str, post: bool) -> Result<String, String> {
+        self.call(format!("web_set_post {id} {post}"));
+        Ok("changed".into())
+    }
+    fn web_state(&self, _: &str) -> Option<crate::owner::WebConnect> {
+        self.web.lock().unwrap().clone()
+    }
+    fn web_turn_on(&self, book: &str) -> Result<String, String> {
+        self.call(format!("web_turn_on {book}"));
+        Ok("on".into())
+    }
+    fn web_turn_off(&self, book: &str) -> Result<String, String> {
+        self.call(format!("web_turn_off {book}"));
+        Ok("off".into())
+    }
+    fn web_new_address(&self, book: &str) -> Result<String, String> {
+        self.call(format!("web_new_address {book}"));
+        Ok("new".into())
+    }
+    fn command_line(&self, words: &[&str]) -> Result<String, String> {
+        Ok(format!("/opt/wanderbooks {}", words.join(" ")))
+    }
+    fn make_key(&self, book: &str) -> Result<bool, String> {
+        self.call(format!("make_key {book}"));
+        Ok(true)
+    }
     fn new_books(&self, _: &str, _: &str) -> Result<String, String> {
         Err("not here".into())
     }
@@ -43,8 +119,9 @@ impl Owner for Fake {
     fn restore(&self, _: &crate::owner::RestorePlan) -> Result<Vec<String>, String> {
         Err("not here".into())
     }
-    fn connect(&self, _: Agent, _: &str) -> Result<Vec<String>, String> {
-        Err("not here".into())
+    fn connect(&self, agent: Agent, book: &str) -> Result<Vec<String>, String> {
+        self.call(format!("connect {agent:?} {book}"));
+        Ok(vec!["connected.".into()])
     }
     fn upgrade_format(&self, _: &str, _: &str) -> Result<Vec<String>, String> {
         Err("not here".into())
@@ -60,7 +137,7 @@ impl Owner for Fake {
 }
 
 /// The stand-in agent: says it is ready and its pid, and waits.
-fn fake_agent(dir: &Path) -> PathBuf {
+pub(super) fn fake_agent(dir: &Path) -> PathBuf {
     use std::os::unix::fs::PermissionsExt;
     let path = dir.join("claude");
     std::fs::write(
@@ -73,7 +150,7 @@ fn fake_agent(dir: &Path) -> PathBuf {
 }
 
 /// A data root in `dir` holding the demo books as `ids`.
-fn root_with(dir: &Path, ids: &[&str]) -> PathBuf {
+pub(super) fn root_with(dir: &Path, ids: &[&str]) -> PathBuf {
     use std::os::unix::fs::PermissionsExt;
     let root = dir.join("root");
     std::fs::create_dir_all(root.join(ledger_store::root::BOOKS_DIR)).unwrap();
@@ -91,14 +168,14 @@ fn root_with(dir: &Path, ids: &[&str]) -> PathBuf {
     root
 }
 
-fn source(root: &Path, id: &str) -> Source {
+pub(super) fn source(root: &Path, id: &str) -> Source {
     Source {
         data_dir: root.join(ledger_store::root::BOOKS_DIR).join(id),
         today: Some(today()),
     }
 }
 
-fn window(
+pub(super) fn window(
     app: &mut TestAppContext,
     launch: Launch,
     owner: Option<Arc<dyn Owner>>,
@@ -116,7 +193,7 @@ fn window(
 }
 
 /// Draw and give the threads real time until `ok`.
-fn until(
+pub(super) fn until(
     cx: &mut VisualTestContext,
     what: &str,
     mut ok: impl FnMut(&mut VisualTestContext) -> bool,
@@ -133,7 +210,7 @@ fn until(
     }
 }
 
-fn click(cx: &mut VisualTestContext, sel: &'static str) {
+pub(super) fn click(cx: &mut VisualTestContext, sel: &'static str) {
     cx.run_until_parked();
     let b = cx
         .debug_bounds(sel)
@@ -325,10 +402,14 @@ fn an_assistant_connected_is_warned_of_before_a_close(cx: &mut TestAppContext) {
         root: root.clone(),
         fallback: source(&root, "acme"),
     });
-    let (view, cx) = window(cx, launch, None, kept);
-    view.update(cx, |v, _| {
-        v.set_assistant_of(|_| Some("Claude Code is connected".into()))
-    });
+    let owner = Fake::serving(super::connect_tests::roster_of(&["acme", "beta"]));
+    let (view, cx) = window(cx, launch, Some(owner.clone()), kept);
+    super::connect_tests::known(&view, cx);
+    // The warning is the server's answer: never stubbed.
+    assert_eq!(
+        view.read_with(cx, |v, _| v.assistant_word(1)).as_deref(),
+        Some("Claude Code connected")
+    );
     // A tab: kept open, then closed.
     view.update(cx, |v, cx| v.ask_close(1, cx));
     assert!(matches!(
@@ -350,8 +431,11 @@ fn an_assistant_connected_is_warned_of_before_a_close(cx: &mut TestAppContext) {
     assert_eq!(view.read_with(cx, |v, _| v.dialog().clone()), Dialog::Off);
     assert!(!cx.simulate_close());
     click(cx, "dialog-close");
-    // Confirmed: no server, so the window went, its tabs with it.
-    assert!(view.read_with(cx, |v, _| v.tabs().is_empty()));
+    // Confirmed: the server closes, then the window goes, its tabs with it.
+    until(cx, "the window goes", |cx| {
+        cx.executor().advance_clock(Duration::from_millis(150));
+        view.read_with(cx, |v, _| v.tabs().is_empty())
+    });
 }
 
 #[gpui::test]
@@ -359,10 +443,9 @@ fn the_dialog_fits_a_narrow_window(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let root = root_with(dir.path(), &["acme"]);
     let launch = Launch::Start(crate::app::Start::Only(source(&root, "acme")));
-    let (view, cx) = window(cx, launch, None, Kept::default());
-    view.update(cx, |v, _| {
-        v.set_assistant_of(|_| Some("Codex is connected".into()))
-    });
+    let owner = Fake::serving(super::connect_tests::roster_of(&["acme"]));
+    let (view, cx) = window(cx, launch, Some(owner), Kept::default());
+    super::connect_tests::known(&view, cx);
     cx.simulate_resize(size(px(360.0), px(400.0)));
     assert!(!cx.simulate_close());
     cx.run_until_parked();

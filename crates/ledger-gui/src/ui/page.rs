@@ -12,7 +12,7 @@
 
 use super::app::WbApp;
 use super::theme::Palette;
-use super::{accounts, capital, cash, kit, overview, profit, reconciliation, reports};
+use super::{accounts, capital, cash, connect, kit, overview, profit, reconciliation, reports};
 use crate::books::Books;
 use crate::nav::Route;
 use gpui::{AnyElement, Context, IntoElement};
@@ -33,6 +33,12 @@ pub struct PageCx<'a> {
     /// listener, through `this.tab_mut()`: never read the root view's
     /// entity while it draws).
     pub state: &'a PageState,
+    /// What is known of the company's assistants (ui/connect.rs).
+    pub status: &'a crate::connections::Status,
+    /// Who does what the person asks (connect, revoke, allow).
+    pub owner: Option<&'a Arc<dyn crate::owner::Owner>>,
+    /// The company's books id, when its folder is in a data root.
+    pub book: Option<&'a str>,
 }
 
 /// Every page's state, one per tab.
@@ -51,6 +57,8 @@ pub struct PageState {
     pub accounts: accounts::State,
     /// The party page's capital card.
     pub capital: capital::State,
+    /// The Connect page's memory (ui/connect.rs).
+    pub connect: connect::State,
 }
 
 /// The page for `pc.route`. Routes not ported yet say so (ui/app.rs
@@ -64,6 +72,7 @@ pub fn render(pc: &PageCx<'_>, cx: &mut Context<WbApp>) -> AnyElement {
         Route::Accounts => accounts::render_chart(pc, cx),
         Route::Account(id) => accounts::render_account(pc, *id, cx),
         Route::Reconciliation(id) => reconciliation::render(pc, *id, cx),
+        Route::Connect => connect::render(pc, cx),
         r => kit::unported(&title(r, Some(pc.books)), &pc.p).into_any_element(),
     }
 }

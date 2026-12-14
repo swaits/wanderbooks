@@ -703,6 +703,7 @@ pub fn topbar(app: &WbApp, p: &Palette, width: f32, cx: &mut Context<WbApp>) -> 
                     .child(t),
             )
         })
+        .children(app.assistant_chip(p, width, cx))
         .child(search)
         .child(kit::icon_button(
             "reload",

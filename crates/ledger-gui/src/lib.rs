@@ -26,6 +26,7 @@ mod receipts;
 mod scheme_menu;
 mod schemes;
 pub mod serving;
+pub mod show;
 pub mod tabs;
 #[cfg(test)]
 mod test_support;

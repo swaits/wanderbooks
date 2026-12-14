@@ -9,6 +9,7 @@
 //! - `navigation`, `palette`, `scheme_menu`: the sidebar, top bar,
 //!   breadcrumbs, search (Ctrl+K) and color schemes
 //! - `overview`: the Overview page
+//! - `connect`: assistants (state, close warnings, Connect page, web requests)
 //! - `dock`: a tab's agent dock; `lifecycle`: what is kept, and closes
 //! - `reports`: the Reports pages
 //! - `cash`, `profit`, `accounts` (chart and register), `reconciliation`:
@@ -19,6 +20,7 @@ pub mod app;
 pub mod capital;
 pub mod cash;
 pub mod charts;
+pub mod connect;
 pub mod dock;
 pub mod input;
 pub mod kit;
@@ -33,6 +35,8 @@ pub mod reports;
 pub mod scheme_menu;
 pub mod theme;
 
+#[cfg(all(test, feature = "gpui-tests", unix))]
+mod connect_tests;
 #[cfg(all(test, feature = "gpui-tests"))]
 mod financial_tests;
 #[cfg(all(test, feature = "gpui-tests", unix))]

@@ -9,6 +9,7 @@
 
 use super::app::WbApp;
 use super::charts;
+use super::documents;
 use super::kit::{self, OnPick, Tone};
 use super::page::PageCx;
 use super::theme::Palette;
@@ -370,12 +371,13 @@ pub fn render_account(pc: &PageCx<'_>, id: u64, cx: &mut Context<WbApp>) -> AnyE
     if let Some(sr) = statements_and_reconciliations(pc, id, cx) {
         page = page.child(sr);
     }
-    page = page.child(documents_card(
-        b,
+    page = page.child(documents::card(
+        pc,
         "account-documents",
+        "Documents",
+        &[Subject::Account(id)],
         &[Subject::Account(id)],
         "No documents linked to this account (statements, the agreement that opened it).",
-        &p,
         cx,
     ));
     // The dates, and the way to the others.
@@ -1035,53 +1037,4 @@ fn statements_and_reconciliations(
         )
         .into_any_element(),
     ))
-}
-
-/// The documents linked to `subjects`, each opening its document (egui:
-/// documents::documents_card, in brief: the file and its category).
-pub fn documents_card(
-    b: &Books,
-    id: &'static str,
-    subjects: &[Subject],
-    empty: &str,
-    p: &Palette,
-    cx: &mut Context<WbApp>,
-) -> AnyElement {
-    let docs = b.documents_for(subjects);
-    let count = (!docs.is_empty())
-        .then(|| kit::pill(docs.len().to_string(), p.muted, p.hover).into_any_element());
-    let body = if docs.is_empty() {
-        div()
-            .text_size(px(13.0))
-            .text_color(p.muted)
-            .child(empty.to_string())
-            .into_any_element()
-    } else {
-        let routes: Vec<Route> = docs.iter().map(|d| Route::Document(d.id)).collect();
-        let pick = go_pick(routes, cx);
-        div()
-            .flex()
-            .flex_col()
-            .children(docs.iter().enumerate().map(|(i, d)| {
-                let what = match b.statement(d.id) {
-                    None => fmt::label(&d.category),
-                    Some(st) => format!(
-                        "Statement {} – {}",
-                        fmt::date_short(st.period_start),
-                        fmt::date(st.period_end)
-                    ),
-                };
-                cells_row(
-                    id,
-                    i,
-                    vec![(d.file_name.clone(), 0.0, false, p.accent)],
-                    Some((what, p.muted)),
-                    false,
-                    p,
-                    Some(pick.clone()),
-                )
-            }))
-            .into_any_element()
-    };
-    kit::titled_card(id, p, "Documents", count, body).into_any_element()
 }

@@ -11,7 +11,7 @@ use super::input::{TextField, TextFieldColors, TextFieldEvent};
 use super::kit::{self, Tone};
 use super::page::{PageCx, PageState};
 use super::theme::Palette;
-use crate::books::EntryInfo;
+use crate::books::{Books, EntryInfo};
 use crate::fmt;
 use crate::nav::Route;
 use crate::pages::transactions::{
@@ -42,6 +42,48 @@ pub struct State {
     pub more: usize,
     /// The entry whose copy menu is open (right-click).
     pub menu: Option<u64>,
+    /// The new-row highlight's timer.
+    pub(super) flash: Flash,
+}
+
+/// A refresh's new rows stay highlighted for this long (the egui rows').
+const FLASH: std::time::Duration = std::time::Duration::from_secs(8);
+
+/// Which books a redraw is already scheduled for, to end their highlight.
+#[derive(Default)]
+pub(super) struct Flash(std::cell::Cell<Option<chrono::DateTime<chrono::Utc>>>);
+
+impl Flash {
+    /// Whether what the last refresh brought is still new; if it is, the
+    /// window redraws once when it no longer is.
+    pub(super) fn on(&self, b: &Books, cx: &mut Context<WbApp>) -> bool {
+        let age = (chrono::Utc::now() - b.loaded_at)
+            .to_std()
+            .unwrap_or_default();
+        let Some(left) = FLASH.checked_sub(age).filter(|l| !l.is_zero()) else {
+            return false;
+        };
+        if self.0.replace(Some(b.loaded_at)) != Some(b.loaded_at) {
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(left).await;
+                this.update(cx, |_, cx| cx.notify()).ok();
+            })
+            .detach();
+        }
+        true
+    }
+}
+
+/// The highlight under a new row, named `{kind}-fresh-{n}`.
+pub(super) fn highlight(kind: &'static str, n: u64, color: gpui::Hsla) -> gpui::Div {
+    div()
+        .debug_selector(move || format!("{kind}-fresh-{n}"))
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full()
+        .rounded(px(8.0))
+        .bg(color)
 }
 
 /// The text field's colors, from the palette.
@@ -401,8 +443,10 @@ fn row(pc: &PageCx<'_>, e: &EntryInfo, on: bool, cx: &mut Context<WbApp>) -> Any
     .join(", ")
     .into();
     let hover = p.hover;
+    let fresh = !on && pc.books.fresh.contains(&id) && pc.state.transactions.flash.on(pc.books, cx);
     div()
         .id(("txn-row", id as usize))
+        .relative()
         .debug_selector(move || format!("txn-row-{id}"))
         .role(Role::ListItem)
         .aria_label(aria)
@@ -429,6 +473,7 @@ fn row(pc: &PageCx<'_>, e: &EntryInfo, on: bool, cx: &mut Context<WbApp>) -> Any
                 cx.notify();
             }),
         )
+        .children(fresh.then(|| highlight("txn", id, p.new_highlight)))
         .child(
             div()
                 .w(px(34.0))

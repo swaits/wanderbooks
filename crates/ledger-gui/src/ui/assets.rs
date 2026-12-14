@@ -6,8 +6,9 @@
 //! `unposted`, `status_text`, ...) and `Books`; this module lays it out.
 //! Right-click a row for its copy menu (egui's context menus).
 
-use super::accounts::{cells_row, copy_chip, documents_card, go_pick};
+use super::accounts::{cells_row, copy_chip, go_pick};
 use super::app::WbApp;
+use super::documents;
 use super::input::{TextField, TextFieldColors, TextFieldEvent};
 use super::kit::{self, Kpi, Tone};
 use super::page::PageCx;
@@ -1269,12 +1270,13 @@ pub fn render_asset(pc: &PageCx<'_>, id: u64, cx: &mut Context<WbApp>) -> AnyEle
         });
     let mut subjects = vec![ledger_store::Subject::Asset(id)];
     subjects.extend(entries.iter().map(|e| ledger_store::Subject::Entry(*e)));
-    let docs = documents_card(
-        b,
+    let docs = documents::card(
+        pc,
         "asset-documents",
+        "Receipts and documents",
         &subjects,
+        &[ledger_store::Subject::Asset(id)],
         "None linked to it or its entries (photos, the warranty, the manual; depreciation needs none: the schedule is its evidence).",
-        &p,
         cx,
     );
     // Its own events.

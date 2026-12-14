@@ -526,7 +526,7 @@ fn render_document(pc: &PageCx<'_>, a: &Attachment, cx: &mut Context<WbApp>) -> 
         .flex_col()
         .gap(px(16.0))
         .child(head)
-        .child(preview(pc, a))
+        .child(kit::card(&p).child(preview(pc, a, "document", pc.width - 34.0)))
         .into_any_element()
 }
 
@@ -629,49 +629,60 @@ pub fn subject_chip(
 }
 
 /// The file itself: its pages, its picture, or its text (Markdown laid
-/// out); an integrity error says so, never shows a picture.
-fn preview(pc: &PageCx<'_>, a: &Attachment) -> AnyElement {
+/// out), at most `width` wide; an integrity error says so, never shows a
+/// picture. Its elements are named `{prefix}-pages`, `-text`, `-error`
+/// (the Document page and every entry's receipts draw this).
+pub fn preview(pc: &PageCx<'_>, a: &Attachment, prefix: &str, width: f32) -> AnyElement {
     let p = pc.p;
     let shown = pc
         .state
         .receipts
         .full(&a.blob_sha, &a.mime_type, pc.books.blob_root());
-    let body = match shown {
+    let named = |part: &str| {
+        let name: SharedString = format!("{prefix}-{part}").into();
+        let sel = name.clone();
+        div().id(name).debug_selector(move || sel.to_string())
+    };
+    match shown {
         Shown::Loading => div()
             .text_color(p.faint)
             .child("Rendering…")
             .into_any_element(),
-        Shown::Failed(why) => div()
-            .id("document-error")
-            .debug_selector(|| "document-error".to_string())
+        Shown::Failed(why) => named("error")
             .role(gpui::Role::Alert)
             .aria_label(format!("This file can't be shown: {why}"))
             .text_size(px(13.0))
             .text_color(p.negative)
             .child(format!("This file can't be shown: {why}"))
             .into_any_element(),
-        Shown::Pages(pages) => div()
-            .id("document-pages")
-            .debug_selector(|| "document-pages".to_string())
-            .w_full()
-            .flex()
-            .flex_col()
-            .gap(px(12.0))
-            .children(pages.into_iter().enumerate().map(|(i, page)| {
-                let s = page.size(0);
-                let (w, h) = (s.width.0 as f32, s.height.0 as f32);
-                let shown_w = w.min(pc.width - 34.0).max(1.0);
-                img(page)
-                    .id(SharedString::from(format!("document-page-{i}")))
-                    .w(px(shown_w))
-                    .h(px(h * shown_w / w.max(1.0)))
-                    .object_fit(ObjectFit::Contain)
-                    .into_any_element()
-            }))
-            .into_any_element(),
-        Shown::Text { text, markdown } => div()
-            .id("document-text")
-            .debug_selector(|| "document-text".to_string())
+        Shown::Pages(pages) => {
+            let count = pages.len();
+            named("pages")
+                .w_full()
+                .flex()
+                .flex_col()
+                .gap(px(12.0))
+                .children(pages.into_iter().enumerate().map(|(i, page)| {
+                    let s = page.size(0);
+                    let (w, h) = (s.width.0 as f32, s.height.0 as f32);
+                    let shown_w = w.min(width).max(1.0);
+                    let picture = img(page)
+                        .id(SharedString::from(format!("{prefix}-page-{i}")))
+                        .w(px(shown_w))
+                        .h(px(h * shown_w / w.max(1.0)))
+                        .object_fit(ObjectFit::Contain);
+                    div().flex().flex_col().child(picture).when(count > 1, |d| {
+                        d.child(
+                            div()
+                                .text_size(px(11.0))
+                                .text_color(p.faint)
+                                .child(format!("Page {} of {count}", i + 1)),
+                        )
+                    })
+                }))
+                .into_any_element()
+        }
+        Shown::Text { text, markdown } => named("text")
             .w_full()
             .flex()
             .flex_col()
@@ -689,8 +700,7 @@ fn preview(pc: &PageCx<'_>, a: &Attachment) -> AnyElement {
                 ]
             })
             .into_any_element(),
-    };
-    kit::card(&p).child(body).into_any_element()
+    }
 }
 
 /// Markdown as blocks of text: headings, paragraphs, list items, code.

@@ -388,4 +388,12 @@ mod shell {
         let status = gpui_support::require_bounds(cx, "integrity");
         assert!(links.bottom() <= status.top() + px(0.5));
     }
+
+    /// Overview shows the amortization schedule attention title and its detail.
+    #[gpui::test]
+    fn overview_draws_schedule_attention_detail(cx: &mut TestAppContext) {
+        let (_view, cx) = open(cx, fixture("schedule-drawn"), 1440.0, 920.0);
+        gpui_pages::assert_shows(cx, "Amortization due: Insurance");
+        gpui_pages::assert_shows(cx, "9 months totaling $900");
+    }
 }

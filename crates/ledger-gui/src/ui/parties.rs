@@ -113,6 +113,7 @@ pub fn tile(
     how: String,
     p: &Palette,
 ) -> AnyElement {
+    let sub_id = SharedString::from(format!("{id}-sub"));
     div()
         .id(SharedString::from(id.clone()))
         .debug_selector(move || id.clone())
@@ -140,7 +141,15 @@ pub fn tile(
                 .overflow_x_hidden()
                 .child(value),
         )
-        .children(sub.map(|(t, c)| div().text_size(px(12.0)).text_color(c).child(t)))
+        .children(sub.map(|(t, c)| {
+            div()
+                .id(sub_id)
+                .role(Aria::Note)
+                .aria_label(t.clone())
+                .text_size(px(12.0))
+                .text_color(c)
+                .child(t)
+        }))
         .into_any_element()
 }
 
@@ -1009,7 +1018,7 @@ fn facts_card(
         Some(t) => tin_field(
             "party-tin",
             id,
-            tin_on_file(t),
+            MaskedTin::on_file(t),
             t.vault_record.is_some(),
             st,
             p,
@@ -1085,23 +1094,43 @@ fn facts_card(
     kit::titled_card("party-facts", p, "Facts", None, body).into_any_element()
 }
 
+/// Masked taxpayer ID text constructed only from redacted facts
+/// (`TinFacts` / W-9 last four), shared identically between displayed
+/// text and the accessibility tree so full digits cannot enter either.
+struct MaskedTin(SharedString);
+
+impl MaskedTin {
+    fn on_file(t: &ledger_core::TinFacts) -> Self {
+        Self(tin_on_file(t).into())
+    }
+
+    fn w9(last4: &str) -> Self {
+        Self(masked_tin(last4).into())
+    }
+
+    fn label(&self) -> SharedString {
+        self.0.clone()
+    }
+}
+
 /// The button that copies a full TIN from the vault to the clipboard:
 /// never drawn, never kept.
 fn tin_field(
     id: &'static str,
     party: PartyId,
-    mask: String,
+    mask: MaskedTin,
     available: bool,
     st: &State,
     p: &Palette,
     cx: &mut Context<WbApp>,
 ) -> AnyElement {
+    let label = mask.label();
     let field = div()
         .id(id)
         .debug_selector(move || id.into())
-        .aria_label(mask.clone());
+        .aria_label(label.clone());
     if !available {
-        return field.role(Aria::Label).child(mask).into_any_element();
+        return field.role(Aria::Label).child(label).into_any_element();
     }
     let key: SharedString = format!("{id}-{party}").into();
     let copied = st.copied.as_ref() == Some(&key);
@@ -1115,7 +1144,7 @@ fn tin_field(
         .flex_wrap()
         .gap(px(8.))
         .cursor_pointer()
-        .child(mask)
+        .child(label)
         .child(
             div()
                 .id(format!("{id}-copy"))
@@ -1244,7 +1273,7 @@ fn w9_card(
             let tin = tin_field(
                 "party-w9-tin",
                 party.id,
-                masked_tin(&w.tin_last4),
+                MaskedTin::w9(&w.tin_last4),
                 w.vault_record.is_some(),
                 st,
                 p,
@@ -1439,7 +1468,12 @@ fn what_for_card(
 ) -> AnyElement {
     let (b, p) = (pc.books, pc.p);
     let body: AnyElement = if flow.what_for.is_empty() {
-        muted("No posted entries with them in this period.", &p).into_any_element()
+        let msg = "No posted entries with them in this period.";
+        muted(msg, &p)
+            .id("party-what-for-empty")
+            .role(Aria::Status)
+            .aria_label(msg)
+            .into_any_element()
     } else {
         let signed = |d: Decimal| {
             if d < Decimal::ZERO {
@@ -1648,7 +1682,12 @@ fn entries_card(pc: &PageCx<'_>, info: &PartyInfo, cx: &mut Context<WbApp>) -> A
         })
         .collect();
     let body = if rows.is_empty() {
-        muted("No entry in the books is tagged with them yet.", &p).into_any_element()
+        let msg = "No entry in the books is tagged with them yet.";
+        muted(msg, &p)
+            .id("party-entries-empty")
+            .role(Aria::Status)
+            .aria_label(msg)
+            .into_any_element()
     } else {
         let cols = vec![
             col("Description", 0.0, false, 0.0),
@@ -1823,6 +1862,8 @@ pub fn render_party(pc: &PageCx<'_>, id: PartyId, cx: &mut Context<WbApp>) -> An
             div()
                 .id("party-in-kind")
                 .debug_selector(|| "party-in-kind".to_string())
+                .role(Aria::Note)
+                .aria_label(t.clone())
                 .text_size(px(12.5))
                 .text_color(p.muted)
                 .child(t)

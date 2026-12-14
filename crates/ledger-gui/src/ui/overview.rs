@@ -344,19 +344,18 @@ fn attention(
     let hidden = b.attention.len() - shown;
     let body = div().flex().flex_col().w_full();
     let body = if b.attention.is_empty() {
+        let msg = "All clear: nothing is missing or overdue.";
         body.child(
             div()
+                .id("attention-empty")
+                .role(Role::Status)
+                .aria_label(msg)
                 .flex()
                 .flex_row()
                 .items_center()
                 .gap(px(8.0))
                 .child(kit::icon(icon::CHECK_CIRCLE, 18.0, p.positive))
-                .child(
-                    div()
-                        .text_size(px(13.5))
-                        .text_color(p.muted)
-                        .child("All clear: nothing is missing or overdue."),
-                ),
+                .child(div().text_size(px(13.5)).text_color(p.muted).child(msg)),
         )
     } else {
         body.children(b.attention.iter().take(shown).enumerate().map(|(i, a)| {
@@ -420,6 +419,10 @@ fn attention(
                 .child(title)
                 .child(
                     div()
+                        .id(gpui::SharedString::from(format!("attention-detail-{i}")))
+                        .debug_selector(move || format!("attention-detail-{i}"))
+                        .role(Role::Note)
+                        .aria_label(a.detail.clone())
                         .text_size(px(12.5))
                         .text_color(p.muted)
                         .child(a.detail.clone()),

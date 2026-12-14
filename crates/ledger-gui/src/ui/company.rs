@@ -193,13 +193,16 @@ fn profile_card(
     let stack = col_w < 360.0;
     let mut body = div().w_full().flex().flex_col().gap(px(6.0));
     if profile.only_base_currency {
+        let msg = "No company facts set yet: your assistant records them as you give them.";
         body = body.child(
             div()
                 .id("company-profile-empty")
                 .debug_selector(|| "company-profile-empty".to_string())
+                .role(Role::Status)
+                .aria_label(msg)
                 .text_size(px(13.0))
                 .text_color(p.muted)
-                .child("No company facts set yet: your assistant records them as you give them."),
+                .child(msg),
         );
     }
     for row in &profile.rows {
@@ -512,15 +515,16 @@ fn periods_card(b: &Books, p: &Palette, cx: &mut Context<WbApp>) -> AnyElement {
     let periods = b.ledger.list_periods();
     let mut body = div().w_full().flex().flex_col().gap(px(6.0));
     if periods.is_empty() {
+        let msg = "No periods yet. Closing a period locks it and moves its earnings into equity.";
         body = body.child(
             div()
                 .id("company-periods-empty")
                 .debug_selector(|| "company-periods-empty".to_string())
+                .role(Role::Status)
+                .aria_label(msg)
                 .text_size(px(13.0))
                 .text_color(p.muted)
-                .child(
-                    "No periods yet. Closing a period locks it and moves its earnings into equity.",
-                ),
+                .child(msg),
         );
     }
     for per in periods {
@@ -879,13 +883,16 @@ fn vendors_card(b: &Books, p: &Palette, cx: &mut Context<WbApp>) -> AnyElement {
     let vendors = model::vendor_rows(b);
     let mut body = div().w_full().flex().flex_col().gap(px(6.0));
     if vendors.is_empty() {
+        let msg = "No vendors yet.";
         body = body.child(
             div()
                 .id("company-vendors-empty")
                 .debug_selector(|| "company-vendors-empty".to_string())
+                .role(Role::Status)
+                .aria_label(msg)
                 .text_size(px(13.0))
                 .text_color(p.muted)
-                .child("No vendors yet."),
+                .child(msg),
         );
     }
     for v in vendors {
@@ -967,13 +974,16 @@ fn customers_card(b: &Books, p: &Palette, cx: &mut Context<WbApp>) -> AnyElement
     let customers = model::customer_rows(b);
     let mut body = div().w_full().flex().flex_col().gap(px(6.0));
     if customers.is_empty() {
+        let msg = "No customers yet.";
         body = body.child(
             div()
                 .id("company-customers-empty")
                 .debug_selector(|| "company-customers-empty".to_string())
+                .role(Role::Status)
+                .aria_label(msg)
                 .text_size(px(13.0))
                 .text_color(p.muted)
-                .child("No customers yet."),
+                .child(msg),
         );
     }
     for c in customers {

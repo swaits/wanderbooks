@@ -56,14 +56,17 @@ pub fn render_list(pc: &PageCx<'_>, cx: &mut Context<WbApp>) -> AnyElement {
     let all = listed(b);
     let page = page_column("projects", "Projects")
         .child(kit::heading("Projects", 1, &p))
-        .child(
+        .child({
+            let summary = model::summary(&all);
             div()
                 .id("projects-summary")
                 .debug_selector(|| "projects-summary".to_string())
+                .role(Aria::Note)
+                .aria_label(summary.clone())
                 .text_size(px(13.5))
                 .text_color(p.muted)
-                .child(model::summary(&all)),
-        );
+                .child(summary)
+        });
     if all.is_empty() {
         return page
             .child(kit::card(&p).child(kit::empty(
@@ -379,7 +382,12 @@ fn months_card(
                 .child(said(chosen)),
         )
         .child(super::parties::note(model::MONTHS_NOTE, &p));
-    let since = muted(format!("since {}", fmt::month(span.0)), &p).into_any_element();
+    let since_text = format!("since {}", fmt::month(span.0));
+    let since = muted(since_text.clone(), &p)
+        .id("project-months-since")
+        .role(Aria::Note)
+        .aria_label(since_text)
+        .into_any_element();
     kit::titled_card("project-months-card", &p, "By month", Some(since), chart).into_any_element()
 }
 
@@ -398,9 +406,15 @@ fn costs_card(
 ) -> AnyElement {
     let p = pc.p;
     let lines = model::costs_by_category(to_date);
-    let total = to_date
-        .filter(|_| !lines.is_empty())
-        .map(|t| muted(fmt::dollars(t.expenses), &p).into_any_element());
+    let total = to_date.filter(|_| !lines.is_empty()).map(|t| {
+        let amt = fmt::dollars(t.expenses);
+        muted(amt.clone(), &p)
+            .id("project-costs-total")
+            .debug_selector(|| "project-costs-total".to_string())
+            .role(Aria::Note)
+            .aria_label(amt)
+            .into_any_element()
+    });
     let body: AnyElement = if lines.is_empty() {
         // Costs tagged and cancelled out leave no account, but were tagged.
         if to_date.is_some_and(|t| t.expenses_lines > 0) {
@@ -473,7 +487,12 @@ fn costs_card(
             .gap(px(4.0))
             .children(bars)
             .when(lines.iter().any(|l| l.amount < Decimal::ZERO), |d| {
-                d.child(super::parties::note(model::NEGATIVE_COST_NOTE, &p))
+                d.child(
+                    super::parties::note(model::NEGATIVE_COST_NOTE, &p)
+                        .id("project-costs-below-zero")
+                        .role(Aria::Note)
+                        .aria_label(model::NEGATIVE_COST_NOTE),
+                )
             })
             .into_any_element()
     };
@@ -568,7 +587,12 @@ fn decisions_card(pc: &PageCx<'_>, id: ClassId, cx: &mut Context<WbApp>) -> AnyE
     let count = (!decisions.is_empty())
         .then(|| kit::pill(decisions.len().to_string(), p.muted, p.hover).into_any_element());
     let body: AnyElement = if decisions.is_empty() {
-        muted("No decision names this project.", &p).into_any_element()
+        let msg = "No decision names this project.";
+        muted(msg, &p)
+            .id("project-decisions-empty")
+            .role(Aria::Status)
+            .aria_label(msg)
+            .into_any_element()
     } else {
         let mut list = div().flex().flex_col().gap(px(8.0));
         for (i, d) in decisions.iter().rev().enumerate() {
@@ -637,7 +661,12 @@ fn entries_card(pc: &PageCx<'_>, figs: &PageFigures, cx: &mut Context<WbApp>) ->
         })
         .collect();
     let body: AnyElement = if rows.is_empty() {
-        muted("No line in the books is tagged with it yet.", &p).into_any_element()
+        let msg = "No line in the books is tagged with it yet.";
+        muted(msg, &p)
+            .id("project-entries-empty")
+            .role(Aria::Status)
+            .aria_label(msg)
+            .into_any_element()
     } else {
         let cols = vec![
             col("Description", 0.0, false, 0.0),
@@ -822,13 +851,17 @@ pub fn render_project(pc: &PageCx<'_>, id: ClassId, cx: &mut Context<WbApp>) -> 
     // Where it stands is always to date, whichever view.
     let standing = to_date.map(Snap::to_date).map(|t| {
         let (fg, bg) = standing_colors(t.standing, &p);
+        let words = t.standing.words();
         let how = format!(
             "Contribution before overhead, to date (through {}): {}.",
             fmt::date(b.today),
             fmt::dollars(t.contribution)
         );
-        kit::pill(t.standing.words(), fg, bg)
+        kit::pill(words, fg, bg)
             .id("project-standing")
+            .debug_selector(|| "project-standing".to_string())
+            .role(Aria::Status)
+            .aria_label(words)
             .aria_description(how)
     });
     let switch = div()

@@ -158,6 +158,9 @@ fn the_list_shows_the_ledgers_figures(cx: &mut TestAppContext) {
     assert!(row(cx, &["Invoice 2", "Harbor Client", "Open"]));
     assert!(!row(cx, &["Invoice 3", "Harbor Client"]));
     gpui_pages::assert_shows(cx, "Ledger: Agrees");
+    gpui_pages::assert_shows(cx, "with 1200");
+    gpui_pages::assert_shows(cx, "2 open invoices");
+    gpui_pages::assert_shows(cx, "1 past its due date");
     // All shows the paid one too.
     gpui_support::click(cx, "filter-all");
     assert!(row(cx, &["Invoice 3", "Harbor Client", "Paid"]));
@@ -193,6 +196,8 @@ fn the_overview_shows_what_is_owed_both_ways(cx: &mut TestAppContext) {
     let (_view, cx) = open(cx, &dir, Route::Overview);
     gpui_pages::assert_shows(cx, "Owed to you");
     gpui_pages::assert_shows(cx, "You owe on bills");
+    gpui_pages::assert_shows(cx, "1 invoice overdue");
+    assert!(gpui_support::a11y_tree(cx).has_label("1 invoice overdue"));
     gpui_pages::assert_shows(cx, "Problem: $500.00 overdue to collect");
 }
 
@@ -205,6 +210,7 @@ fn books_without_documents_show_no_overview_tiles_for_them(cx: &mut TestAppConte
     gpui_pages::assert_hides(cx, "Owed to you");
     gpui_pages::go(&view, cx, Route::Receivables);
     gpui_support::require_bounds(cx, "invoices-empty");
+    assert!(gpui_support::a11y_tree(cx).has_label("No invoices"));
 }
 
 /// Books with one issued invoice (a number, so the sent-tracking items
@@ -284,6 +290,20 @@ fn the_overview_draws_the_unsent_item(cx: &mut TestAppContext) {
     issued_invoice(&dir, d(2026, 4, 30));
     let (_view, cx) = open(cx, &dir, Route::Overview);
     gpui_pages::assert_shows(cx, "Invoice INV-0001 was never sent");
+    gpui_support::require_bounds(cx, "attention-detail-0");
+}
+
+#[cfg(feature = "gpui-tests")]
+#[gpui::test]
+fn the_overview_draws_the_overdue_reminder_detail(cx: &mut TestAppContext) {
+    let dir = TempDir::new("attention-remind-drawn");
+    let id = issued_invoice(&dir, d(2026, 3, 1));
+    let mut s = Store::open(&dir.0.join("books-data")).unwrap();
+    s.mark_sent(id, sent(d(2026, 2, 20))).unwrap();
+    drop(s);
+    let (_view, cx) = open(cx, &dir, Route::Overview);
+    gpui_pages::assert_shows(cx, "remind the customer");
+    gpui_pages::assert_shows(cx, "14 days overdue");
 }
 
 /// The legacy case: an invoice with no number (issued before
@@ -388,6 +408,7 @@ fn a_write_off_shows_on_the_timeline(cx: &mut TestAppContext) {
     );
     gpui_pages::click_containing(cx, &format!("#{entry}"));
     assert_eq!(gpui_support::route(&view, cx), Route::Entry(entry));
+    gpui_pages::assert_shows(cx, "Collection attempts");
 }
 
 /// Books with an invoice issued the way `books.create_invoice` issues it
@@ -513,6 +534,24 @@ fn a_numbered_invoice_is_drawn_with_its_facts(cx: &mut TestAppContext) {
     let number = number.expect("the issue numbered it");
     gpui_pages::assert_shows(cx, &number);
     gpui_support::require_bounds(cx, "invoice-details");
+    let tree = gpui_support::a11y_tree(cx);
+    assert!(tree.has_label("Terms: Net 30"), "{:?}", tree.all_labels());
+    assert!(tree.has_label("PO: PO-4471"), "{:?}", tree.all_labels());
+    assert!(
+        tree.has_label_containing("Harbor Coffee Roasters, Inc., Ana Reyes"),
+        "{:?}",
+        tree.all_labels()
+    );
+    assert!(
+        tree.has_label("Ship to: Dock 4, Harbor Road"),
+        "{:?}",
+        tree.all_labels()
+    );
+    assert!(
+        tree.has_label("Memo: Thank you for the quick turnaround."),
+        "{:?}",
+        tree.all_labels()
+    );
     gpui_support::require_bounds(cx, "invoice-pdf-save");
     gpui_support::require_bounds(cx, "invoice-issued-save");
 
@@ -524,6 +563,7 @@ fn a_numbered_invoice_is_drawn_with_its_facts(cx: &mut TestAppContext) {
     // A legacy invoice: no details, and no issued copy to save.
     gpui_pages::go(&view, cx, Route::Invoice(legacy));
     assert!(gpui_support::bounds(cx, "invoice-details").is_none());
+    gpui_pages::assert_hides(cx, "Details");
     gpui_support::require_bounds(cx, "invoice-pdf-save");
     assert!(gpui_support::bounds(cx, "invoice-issued-save").is_none());
 }

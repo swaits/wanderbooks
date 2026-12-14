@@ -215,13 +215,17 @@ pub fn detail(pc: &PageCx<'_>, e: &EntryInfo, width: f32, cx: &mut Context<WbApp
     if e.parties.is_empty()
         && let Some(why) = b.ledger.entry_no_party(id)
     {
+        let text = format!("No counterparty: {why}");
         d = d.child(
             div()
                 .id("entry-no-party")
+                .debug_selector(|| "entry-no-party".to_string())
+                .role(Role::Note)
+                .aria_label(text.clone())
                 .aria_description("Marked as having no counterparty (entry.no_party)")
                 .text_size(px(12.5))
                 .text_color(p.muted)
-                .child(format!("No counterparty: {why}")),
+                .child(text),
         );
     }
     if let Some(&asset) = b.entry_assets.get(&id) {
@@ -445,6 +449,9 @@ pub fn detail(pc: &PageCx<'_>, e: &EntryInfo, width: f32, cx: &mut Context<WbApp
                 .gap(px(6.0))
                 .child(
                     div()
+                        .id(SharedString::from(format!("entry-doc-{i}-desc")))
+                        .role(Role::Note)
+                        .aria_label(l.description.clone())
                         .text_size(px(13.5))
                         .text_color(p.text)
                         .child(l.description.clone()),
@@ -573,6 +580,9 @@ pub fn detail(pc: &PageCx<'_>, e: &EntryInfo, width: f32, cx: &mut Context<WbApp
         if let Some(desc) = &a.description {
             f = f.child(
                 div()
+                    .id(SharedString::from(format!("entry-file-{aid}-desc")))
+                    .role(Role::Note)
+                    .aria_label(desc.clone())
                     .text_size(px(12.5))
                     .text_color(p.muted)
                     .child(desc.clone()),

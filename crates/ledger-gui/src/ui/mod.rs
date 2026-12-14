@@ -8,6 +8,7 @@
 //! - `charts`, `theme`: drawing and look
 //! - `overview`: the Overview page
 //! - `dock`: a tab's agent dock; `lifecycle`: what is kept, and closes
+//! - `reports`: the Reports pages
 
 pub mod app;
 pub mod charts;
@@ -17,6 +18,7 @@ pub mod kit;
 pub mod lifecycle;
 pub mod overview;
 pub mod page;
+pub mod reports;
 pub mod theme;
 
 #[cfg(all(test, feature = "gpui-tests", unix))]

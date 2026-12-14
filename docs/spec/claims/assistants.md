@@ -34,7 +34,9 @@ assistant says of itself is shown as said and trusted for nothing.
 `a_slow_server_is_never_waited_for_and_one_request_is_out_at_a_time`,
 `a_server_that_is_gone_or_refuses_is_not_known_and_the_window_goes_on`,
 `the_three_states_are_three_different_shapes`,
-`the_state_marks_the_top_bar_and_the_pages_look_as_blessed`); `tests/sidenav.rs`.
+`the_state_marks_the_top_bar_and_the_pages_render_cleanly`, which asserts the
+marks, the chip and the words in GPUI, light and dark, against no blessed
+picture); `tests/sidenav.rs`.
 
 **WB-assist-2 Closing the window, or a tab, with an assistant connected warns
 first, then closes if confirmed (D-79).** Asked to close the window, or a

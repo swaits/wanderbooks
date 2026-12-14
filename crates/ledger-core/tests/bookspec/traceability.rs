@@ -803,9 +803,10 @@ fn glob_use_target(decl: &str) -> Option<String> {
     Some(target.to_string())
 }
 
-/// Test names: a `#[test]` fn or a function inside a `proptest!` block.
+/// Test names: a `#[test]`, `#[tokio::test]` or `#[gpui::test]` fn, or a
+/// function inside a `proptest!` block.
 fn collect_test_names(code: &str, tests: &mut BTreeSet<String>) {
-    for attr in ["#[test]", "#[tokio::test"] {
+    for attr in ["#[test]", "#[tokio::test", "#[gpui::test]", "#[gpui::test("] {
         for (name, _) in collect_bodies_with_attribute(code, attr) {
             tests.insert(name);
         }
@@ -2639,6 +2640,34 @@ fn a_field_belongs_to_its_own_type() {
             "`{token}` is a field of the other type and must not resolve"
         );
     }
+}
+
+/// `#[gpui::test]`, bare or with arguments, makes a test; a look-alike
+/// attribute, a plain helper, and one written in a comment or a string do
+/// not.
+#[test]
+fn a_gpui_test_is_a_test_and_a_look_alike_is_not() {
+    let code = strip_code(
+        r##"
+        #[gpui::test]
+        fn bare(cx: &mut gpui::TestAppContext) {}
+        #[cfg(feature = "gpui-tests")]
+        #[gpui::test(iterations = 3)]
+        async fn with_arguments(cx: &mut gpui::TestAppContext) {}
+        #[gpui::test_helper]
+        fn look_alike() {}
+        fn helper(cx: &mut gpui::TestAppContext) {}
+        // #[gpui::test]
+        fn commented_out() {}
+        const TEXT: &str = "#[gpui::test] fn in_a_string() {}";
+        "##,
+    );
+    let mut tests = BTreeSet::new();
+    collect_test_names(&code, &mut tests);
+    assert_eq!(
+        tests,
+        BTreeSet::from(["bare".to_string(), "with_arguments".to_string()])
+    );
 }
 
 #[test]

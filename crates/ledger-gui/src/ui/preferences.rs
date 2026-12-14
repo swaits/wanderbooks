@@ -104,7 +104,7 @@ pub struct Company {
     /// go while it is open.
     prefix: String,
     /// In a data root: only such a company's name is kept.
-    in_root: bool,
+    pub(super) in_root: bool,
     /// The books' identity, as kept until they load, then as loaded.
     identity: Option<String>,
     /// The company's name as last known.

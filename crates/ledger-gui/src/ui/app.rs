@@ -240,11 +240,15 @@ impl Tab {
         if let Some(name) = self.company.name() {
             return name.to_string();
         }
-        self.source
-            .data_dir
-            .parent()
-            .and_then(|d| d.file_name())
-            .or_else(|| self.source.data_dir.file_name())
+        let dir = &self.source.data_dir;
+        let company = if self.company.in_root {
+            dir.as_path()
+        } else {
+            dir.parent().unwrap_or(dir)
+        };
+        company
+            .file_name()
+            .or_else(|| dir.file_name())
             .map_or_else(|| "Books".into(), |n| n.to_string_lossy().into_owned())
     }
 

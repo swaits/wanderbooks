@@ -13,11 +13,13 @@
 //!      modification time, and no file has appeared or gone; on writable
 //!      books too (no SQLite -wal or -shm created beside the database).
 //! ```
+//!
+//! Pure loader/filesystem checks run by default; GPUI viewer rendering over
+//! read-only and writable books runs under `gpui-tests` (`tests/gpui_read_only.rs`
+//! also covers AR/AP/reconciliation/connect routes and live receipt tampering).
 
-use egui_kittest::Harness;
+use ledger_gui::Source;
 use ledger_gui::data::{self, Loader, Update};
-use ledger_gui::nav::{ReportKind, Route};
-use ledger_gui::{App, Source};
 use std::collections::BTreeMap;
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
@@ -95,33 +97,10 @@ impl Drop for Writable {
     }
 }
 
-/// Folders left read-only by a killed run (no destructor ran): made
-/// writable and removed once their process is gone.
-fn sweep_leftovers() {
-    let Ok(entries) = std::fs::read_dir(std::env::temp_dir()) else {
-        return;
-    };
-    for e in entries.flatten() {
-        let name = e.file_name().to_string_lossy().to_string();
-        let Some(pid) = name.strip_prefix("ledger-gui-ro-") else {
-            continue;
-        };
-        if Path::new("/proc").join(pid).exists() {
-            continue; // still running (or the pid was reused): leave it
-        }
-        set_read_only(&e.path(), false);
-        let _ = std::fs::remove_dir_all(e.path());
-    }
-}
-
 #[test]
-fn the_viewer_never_writes_into_the_books() {
-    sweep_leftovers();
-    let dir = std::env::temp_dir().join(format!("ledger-gui-ro-{}", std::process::id()));
-    if dir.exists() {
-        set_read_only(&dir, false);
-        std::fs::remove_dir_all(&dir).unwrap();
-    }
+fn read_only_and_writable_books_never_change_on_load_or_live_follow() {
+    let fixture = tempfile::tempdir().unwrap();
+    let dir = fixture.path().join("demo");
     let _restore = Writable(dir.clone());
     let today = chrono::NaiveDate::from_ymd_opt(2026, 10, 12).unwrap();
     ledger_gui::demo::build(&dir, today).unwrap();
@@ -132,7 +111,6 @@ fn the_viewer_never_writes_into_the_books() {
     set_read_only(&dir, true);
     let before = tree(&dir);
 
-    // Load once; the books are whole (the database matches the journal).
     let books = data::load_once(&source).expect("loads from read-only books");
     assert!(
         matches!(books.integrity.disk, ledger_store::DiskCheck::Matches),
@@ -140,23 +118,8 @@ fn the_viewer_never_writes_into_the_books() {
         books.integrity.disk
     );
     assert!(books.integrity.file_failures.is_empty());
-    let entry = books.entries.last().map(|e| e.id).unwrap();
-    let cash = books.cash_accounts[0];
-    let doc = books.attachments.last().map(|a| a.id).unwrap();
-    let event = books.seq();
-    let asset = books
-        .ledger
-        .registered_assets()
-        .next()
-        .map(|a| a.id)
-        .unwrap();
-    let party = books.ledger.parties().next().map(|p| p.id).unwrap();
-    // Every project's page too (visiting_project_pages_changes_nothing).
-    let projects: Vec<u32> = books.ledger.list_classes().iter().map(|c| c.id).collect();
-    assert!(!projects.is_empty(), "the demo has projects");
     drop(books);
 
-    // Follow live for a moment.
     let loader = Loader::spawn(source.clone(), std::sync::Arc::new(|| {}));
     let deadline = std::time::Instant::now() + Duration::from_secs(20);
     let mut live = false;
@@ -171,51 +134,7 @@ fn the_viewer_never_writes_into_the_books() {
         }
     }
     assert!(live, "the live loader never delivered the books");
-
-    // Render every page.
-    let routes = [
-        Route::Overview,
-        Route::Transactions,
-        Route::Entry(entry),
-        Route::Cash,
-        Route::Profit,
-        Route::Reports(ReportKind::ProfitAndLoss),
-        Route::Reports(ReportKind::BalanceSheet),
-        Route::Reports(ReportKind::CashFlow),
-        Route::Reports(ReportKind::TrialBalance),
-        Route::Reports(ReportKind::GeneralLedger),
-        Route::Reports(ReportKind::TaxSummary),
-        Route::Reports(ReportKind::Vendor1099),
-        Route::Reports(ReportKind::ArAging),
-        Route::Reports(ReportKind::ApAging),
-        Route::Reports(ReportKind::MembersEquity),
-        Route::Reports(ReportKind::FixedAssetRegister),
-        Route::Accounts,
-        Route::Account(cash),
-        Route::Assets,
-        Route::Asset(asset),
-        Route::Parties,
-        Route::Party(party),
-        Route::Projects,
-        Route::Document(doc),
-        Route::JournalEvent(event),
-        Route::Documents,
-        Route::Company,
-        Route::Journal,
-    ];
-    let routes = routes
-        .into_iter()
-        .chain(projects.iter().map(|&c| Route::Project(c)));
-    for route in routes {
-        let books = data::load_once(&source).unwrap();
-        let mut harness = Harness::builder()
-            .with_size(egui::vec2(1280.0, 800.0))
-            .build_eframe(|cc| App::with_books(&cc.egui_ctx, books, false, route.clone()));
-        harness.run_steps(3);
-        let ctx = harness.ctx.clone();
-        harness.state_mut().settle(&ctx);
-        harness.run_steps(2);
-    }
+    drop(loader);
 
     let after = tree(&dir);
     set_read_only(&dir, false);
@@ -224,7 +143,7 @@ fn the_viewer_never_writes_into_the_books() {
         .chain(after.keys())
         .filter(|k| before.get(*k) != after.get(*k))
         .collect();
-    assert!(changed.is_empty(), "the viewer changed {changed:?}");
+    assert!(changed.is_empty(), "the loader changed {changed:?}");
 
     // On writable books too: loading and checking creates nothing (no
     // SQLite -wal or -shm beside the database).

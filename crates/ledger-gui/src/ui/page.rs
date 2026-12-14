@@ -12,7 +12,10 @@
 
 use super::app::WbApp;
 use super::theme::Palette;
-use super::{accounts, capital, cash, connect, kit, overview, profit, reconciliation, reports};
+use super::{
+    accounts, assets, capital, cash, connect, invoices, kit, overview, profit, reconciliation,
+    reports,
+};
 use crate::books::Books;
 use crate::nav::Route;
 use gpui::{AnyElement, Context, IntoElement};
@@ -59,6 +62,10 @@ pub struct PageState {
     pub capital: capital::State,
     /// The Connect page's memory (ui/connect.rs).
     pub connect: connect::State,
+    /// The invoices list's filter and the PDF saves (ui/invoices.rs).
+    pub invoices: invoices::State,
+    /// The asset register's date, its copy menus (ui/assets.rs).
+    pub assets: assets::State,
 }
 
 /// The page for `pc.route`. Routes not ported yet say so (ui/app.rs
@@ -73,6 +80,12 @@ pub fn render(pc: &PageCx<'_>, cx: &mut Context<WbApp>) -> AnyElement {
         Route::Account(id) => accounts::render_account(pc, *id, cx),
         Route::Reconciliation(id) => reconciliation::render(pc, *id, cx),
         Route::Connect => connect::render(pc, cx),
+        Route::Assets => assets::render_register(pc, cx),
+        Route::Asset(id) => assets::render_asset(pc, *id, cx),
+        Route::Receivables => invoices::render_list(pc, false, cx),
+        Route::Payables => invoices::render_list(pc, true, cx),
+        Route::Invoice(id) => invoices::render_doc(pc, ledger_core::DocRef::Invoice(*id), cx),
+        Route::Bill(id) => invoices::render_doc(pc, ledger_core::DocRef::Bill(*id), cx),
         r => kit::unported(&title(r, Some(pc.books)), &pc.p).into_any_element(),
     }
 }

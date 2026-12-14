@@ -14,15 +14,19 @@
 //! - `reports`: the Reports pages
 //! - `cash`, `profit`, `accounts` (chart and register), `reconciliation`:
 //!   the financial pages; `capital`: the party page's capital card
+//! - `assets` (register and one asset), `invoices` (invoices, bills and
+//!   one document)
 
 pub mod accounts;
 pub mod app;
+pub mod assets;
 pub mod capital;
 pub mod cash;
 pub mod charts;
 pub mod connect;
 pub mod dock;
 pub mod input;
+pub mod invoices;
 pub mod kit;
 pub mod lifecycle;
 pub mod navigation;
@@ -37,6 +41,8 @@ pub mod theme;
 
 #[cfg(all(test, feature = "gpui-tests", unix))]
 mod connect_tests;
+#[cfg(all(test, feature = "gpui-tests"))]
+mod documents_tests;
 #[cfg(all(test, feature = "gpui-tests"))]
 mod financial_tests;
 #[cfg(all(test, feature = "gpui-tests", unix))]

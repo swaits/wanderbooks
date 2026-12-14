@@ -1340,3 +1340,297 @@ fn plus_menu_shows_remembered_company_names_and_window_size_restores(cx: &mut Te
     );
     let _ = company_key(&src("alpha").data_dir, "name");
 }
+
+struct StubOwner;
+
+impl ledger_gui::owner::Owner for StubOwner {
+    fn new_books(&self, _id: &str, _currency: &str) -> Result<String, String> {
+        Err("stub".into())
+    }
+    fn back_up_now(&self, _book: &str) -> Result<Vec<String>, String> {
+        Err("stub".into())
+    }
+    fn plan_restore(
+        &self,
+        _source: &str,
+        _id: Option<String>,
+        _replace: bool,
+        _passphrase: Option<ledger_gui::owner::Secret>,
+    ) -> Result<ledger_gui::owner::RestorePlan, String> {
+        Err("stub".into())
+    }
+    fn restore(&self, _plan: &ledger_gui::owner::RestorePlan) -> Result<Vec<String>, String> {
+        Err("stub".into())
+    }
+    fn connect(
+        &self,
+        _agent: ledger_gui::owner::Agent,
+        _book: &str,
+    ) -> Result<Vec<String>, String> {
+        Err("stub".into())
+    }
+    fn upgrade_format(&self, _book: &str, _passphrase: &str) -> Result<Vec<String>, String> {
+        Err("stub".into())
+    }
+}
+
+fn unobscured_sections(cx: &mut gpui::VisualTestContext) -> Vec<Section> {
+    let links = gpui_support::require_bounds(cx, "sidebar-links");
+    let up = gpui_support::bounds(cx, "nav-more-up");
+    let down = gpui_support::bounds(cx, "nav-more-down");
+    let top_edge_up =
+        up.filter(|u| u.top() <= links.top() + px(0.5) && u.bottom() < links.bottom() - px(1.0));
+    let bot_edge_down =
+        down.filter(|d| d.bottom() >= links.bottom() - px(0.5) && d.top() > links.top() + px(1.0));
+    let mut visible = Vec::new();
+    for s in Section::ALL {
+        let sel = format!("nav-{}", section_key(s));
+        let b = gpui_support::require_bounds(cx, &sel);
+        let in_links = b.top() >= links.top() - px(0.5) && b.bottom() <= links.bottom() + px(0.5);
+        let center_clear = !up.is_some_and(|u| u.contains(&b.center()))
+            && !down.is_some_and(|d| d.contains(&b.center()));
+        let edge_clear = top_edge_up.is_none_or(|u| b.top() >= u.bottom() - px(0.5))
+            && bot_edge_down.is_none_or(|d| b.bottom() <= d.top() + px(0.5));
+        if in_links && center_clear && edge_clear {
+            visible.push(s);
+        }
+    }
+    visible
+}
+
+fn walk_chevrons(
+    view: &gpui::Entity<WbApp>,
+    cx: &mut gpui::VisualTestContext,
+    click_links: bool,
+    tag: &str,
+) {
+    // Only test scrolling layouts; non-scrolling layouts already have every link unobscured.
+    if gpui_support::bounds(cx, "nav-more-down").is_none()
+        && gpui_support::bounds(cx, "nav-more-up").is_none()
+    {
+        assert_eq!(
+            unobscured_sections(cx).len(),
+            Section::ALL.len(),
+            "{tag}: non-scrolling sidebar must show all 13 links unobscured"
+        );
+        return;
+    }
+
+    // Down pass from the top.
+    let mut trace = Vec::new();
+    let mut seen_down = HashSet::new();
+    for step_idx in 0..300 {
+        let links = gpui_support::require_bounds(cx, "sidebar-links");
+        let up = gpui_support::bounds(cx, "nav-more-up");
+        let down = gpui_support::bounds(cx, "nav-more-down");
+        let visible = unobscured_sections(cx);
+        trace.push(format!(
+            "step={step_idx} links={links:?} up={up:?} down={down:?} vis={:?}",
+            visible.iter().map(|s| section_key(*s)).collect::<Vec<_>>()
+        ));
+        for s in visible {
+            if seen_down.insert(section_key(s)) && click_links {
+                let sel = format!("nav-{}", section_key(s));
+                gpui_support::click(cx, &sel);
+                assert_eq!(
+                    gpui_support::route(view, cx),
+                    s.home(),
+                    "{tag} down step {step_idx}: clicking {sel} must navigate to {:?}",
+                    s.home()
+                );
+            }
+        }
+        if gpui_support::bounds(cx, "nav-more-down").is_none() {
+            break;
+        }
+        gpui_support::click(cx, "nav-more-down");
+    }
+    assert!(
+        gpui_support::bounds(cx, "nav-more-down").is_none(),
+        "{tag}: nav-more-down never reached bottom within 300 clicks"
+    );
+    let missing_down: Vec<_> = Section::ALL
+        .iter()
+        .copied()
+        .filter(|s| !seen_down.contains(section_key(*s)))
+        .map(section_key)
+        .collect();
+    assert!(
+        missing_down.is_empty(),
+        "{tag}: links never unobscured stepping down: {missing_down:?}\ntrace:\n{}",
+        trace.join("\n")
+    );
+
+    // Up pass from the bottom.
+    let mut seen_up = HashSet::new();
+    for step_idx in 0..300 {
+        let visible = unobscured_sections(cx);
+        for s in visible {
+            if seen_up.insert(section_key(s)) && click_links {
+                let sel = format!("nav-{}", section_key(s));
+                gpui_support::click(cx, &sel);
+                assert_eq!(
+                    gpui_support::route(view, cx),
+                    s.home(),
+                    "{tag} up step {step_idx}: clicking {sel} must navigate to {:?}",
+                    s.home()
+                );
+            }
+        }
+        if gpui_support::bounds(cx, "nav-more-up").is_none() {
+            break;
+        }
+        gpui_support::click(cx, "nav-more-up");
+    }
+    assert!(
+        gpui_support::bounds(cx, "nav-more-up").is_none(),
+        "{tag}: nav-more-up never reached top within 300 clicks"
+    );
+    let missing_up: Vec<_> = Section::ALL
+        .iter()
+        .copied()
+        .filter(|s| !seen_up.contains(section_key(*s)))
+        .map(section_key)
+        .collect();
+    assert!(
+        missing_up.is_empty(),
+        "{tag}: links never unobscured stepping up: {missing_up:?}"
+    );
+}
+
+#[gpui::test]
+fn scroll_chevrons_reach_every_link_unobscured_in_both_directions(cx: &mut TestAppContext) {
+    #[cfg(unix)]
+    use std::os::unix::fs::PermissionsExt;
+
+    // Root with 2 tabs (tab bar visible), Books + Export menus (owner present), and failed checks.
+    let dir = tempfile::Builder::new()
+        .prefix("wb-gpui-chevrons-")
+        .tempdir()
+        .unwrap();
+    let root = dir.path().join("root");
+    let books_dir = root.join(ledger_store::root::BOOKS_DIR);
+    std::fs::create_dir_all(&books_dir).unwrap();
+    #[cfg(unix)]
+    for d in [&root, &books_dir] {
+        std::fs::set_permissions(d, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    std::fs::write(root.join(ledger_store::root::MARKER_FILE), "").unwrap();
+    for id in ["alpha", "beta"] {
+        let bdir = books_dir.join(id);
+        ledger_store::Store::create(&bdir, Currency::USD).unwrap();
+        #[cfg(unix)]
+        std::fs::set_permissions(&bdir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let kept = Kept::in_memory([
+        (open_key(&root), "alpha,beta".to_string()),
+        (active_key(&root), "alpha".to_string()),
+    ]);
+    let launch = Launch::Start(ledger_gui::app::Start::Restore {
+        root: root.clone(),
+        fallback: Source {
+            data_dir: books_dir.join("alpha"),
+            today: Some(gpui_support::today()),
+        },
+    });
+    let owner: Arc<dyn ledger_gui::owner::Owner> = Arc::new(StubOwner);
+    cx.update(bind_keys);
+    let (view, vcx) = cx.add_window_view(move |window, cx| {
+        let app = WbApp::new_kept(launch, Some(owner), Arc::new(|| {}), kept, cx);
+        window.focus(app.focus_handle_ref(), cx);
+        app
+    });
+    vcx.simulate_resize(size(px(900.0), px(320.0)));
+    for _ in 0..600 {
+        view.update(vcx, |v, cx| v.pump(cx));
+        vcx.run_until_parked();
+        if view.read_with(vcx, |v, _| v.tabs().iter().all(|t| !t.loading())) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+
+    // Exact manual repro: narrow rail 900 logical wide, 480px physical / scale 1.5 = 320pt,
+    // with tabs and Books+Export+integrity footers -> click every link in both directions.
+    gpui_support::resize_scaled(vcx, 900.0, 480.0 / 1.5, 1.5);
+    assert_eq!(view.read_with(vcx, |v, _| v.tabs().len()), 2);
+    assert!(view.read_with(vcx, |v, _| v.has_tab_bar()));
+    assert!(gpui_support::bounds(vcx, "books-menu").is_some());
+    assert!(gpui_support::bounds(vcx, "export-menu").is_some());
+    assert!(gpui_support::bounds(vcx, "integrity").is_some());
+    walk_chevrons(&view, vcx, true, "owner 2tabs 900x320 @1.5");
+
+    // Verify all scales, sizes, and footer variants (2 tabs, Books+Export).
+    let cases: &[(f32, f32, f32)] = &[
+        (900.0, 300.0, 2.0),  // 150pt deeply compact beside
+        (900.0, 300.0, 1.5),  // 200pt beside/headless
+        (900.0, 340.0, 1.5),  // 226.7pt
+        (900.0, 380.0, 1.5),  // 253.3pt
+        (900.0, 440.0, 1.5),  // 293.3pt
+        (900.0, 520.0, 1.5),  // 346.7pt
+        (900.0, 320.0, 1.0),  // 320pt @1.0
+        (900.0, 360.0, 1.25), // 288pt @1.25
+        (900.0, 400.0, 1.0),  // 400pt @1.0
+        (1440.0, 300.0, 2.0), // 150pt wide deeply compact beside
+        (1440.0, 240.0, 1.0), // ~56pt wide boundary
+        (1440.0, 320.0, 1.0), // 320pt wide
+        (1440.0, 480.0, 1.5), // 320pt wide @1.5
+        (1440.0, 360.0, 1.25),
+    ];
+    for &(w, px_h, scale) in cases {
+        let pt_h = px_h / scale;
+        gpui_support::go(&view, vcx, Route::Overview);
+        gpui_support::resize_scaled(vcx, w, pt_h, scale);
+        walk_chevrons(
+            &view,
+            vcx,
+            false,
+            &format!("owner 2tabs {w}x{px_h}px @{scale}"),
+        );
+    }
+
+    // Close second tab -> 1 tab (tab bar stays for "+" in a root), Books+Export still present.
+    gpui_support::click(vcx, "tab-close-1");
+    assert_eq!(view.read_with(vcx, |v, _| v.tabs().len()), 1);
+    for &(w, px_h, scale) in &[
+        (900.0_f32, 480.0_f32, 1.5_f32),
+        (900.0, 300.0, 2.0),
+        (1440.0, 320.0, 1.5),
+    ] {
+        gpui_support::go(&view, vcx, Route::Overview);
+        gpui_support::resize_scaled(vcx, w, px_h / scale, scale);
+        walk_chevrons(
+            &view,
+            vcx,
+            false,
+            &format!("owner 1tab {w}x{px_h}px @{scale}"),
+        );
+    }
+    vcx.update(|w, _| w.remove_window());
+    vcx.run_until_parked();
+
+    // Demo books without owner (Export only, no tab bar) and with failed integrity check.
+    let (_d_demo, mut damaged) = gpui_support::demo_books();
+    std::sync::Arc::get_mut(&mut damaged)
+        .unwrap()
+        .integrity
+        .disk = ledger_store::DiskCheck::Differs("entries differ".into());
+    let (view2, vcx2) = gpui_support::open_app(cx, damaged, size(px(900.0), px(320.0)));
+    assert!(!view2.read_with(vcx2, |v, _| v.has_tab_bar()));
+    for &(w, px_h, scale) in &[
+        (900.0_f32, 480.0_f32, 1.5_f32),
+        (900.0, 300.0, 2.0),
+        (1440.0, 250.0, 1.0),
+        (1440.0, 320.0, 1.5),
+    ] {
+        gpui_support::go(&view2, vcx2, Route::Overview);
+        gpui_support::resize_scaled(vcx2, w, px_h / scale, scale);
+        walk_chevrons(
+            &view2,
+            vcx2,
+            false,
+            &format!("demo damaged {w}x{px_h}px @{scale}"),
+        );
+    }
+    vcx2.update(|w, _| w.remove_window());
+}

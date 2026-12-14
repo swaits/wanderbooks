@@ -7,16 +7,20 @@
 //! - `kit`: the shared pieces every page draws with
 //! - `charts`, `theme`: drawing and look
 //! - `overview`: the Overview page
+//! - `dock`: a tab's agent dock; `lifecycle`: what is kept, and closes
 
 pub mod app;
 pub mod charts;
 pub mod dock;
 pub mod input;
 pub mod kit;
+pub mod lifecycle;
 pub mod overview;
 pub mod page;
 pub mod theme;
 
+#[cfg(all(test, feature = "gpui-tests", unix))]
+mod lifecycle_tests;
 #[cfg(all(test, feature = "gpui-tests"))]
 mod tests;
 
@@ -48,6 +52,7 @@ pub fn run(launch: Launch) -> Result<(), Box<dyn std::error::Error>> {
         cx.spawn(async move |cx| {
             let opened = cx.open_window(options, |window, cx| {
                 let view = cx.new(|cx| WbApp::new(launch, cx));
+                app::guard_close(&view, window, cx);
                 window.focus(&view.read(cx).focus_handle_ref().clone(), cx);
                 view
             });

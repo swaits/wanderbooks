@@ -293,7 +293,7 @@ fn real_books_load_and_reload_through_the_loader(cx: &mut TestAppContext) {
         today: Some(today()),
     };
     view.update(cx, |v, cx| {
-        v.open(bad);
+        v.open(bad, cx);
         cx.notify();
     });
     for _ in 0..600 {

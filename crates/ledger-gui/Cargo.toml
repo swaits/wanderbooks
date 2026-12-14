@@ -26,6 +26,10 @@ required-features = ["gpui-tests"]
 name = "gpui_read_only"
 required-features = ["gpui-tests"]
 
+[[test]]
+name = "gpui_compat"
+required-features = ["gpui-tests"]
+
 [features]
 # The GPUI viewer, off by default while the port from egui is under way. It
 # needs Rust 1.100 or newer (gpui-macros 0.3.0).

@@ -7,10 +7,12 @@
 //! - `kit`: the shared pieces every page draws with
 //! - `charts`, `theme`: drawing and look
 //! - `overview`: the Overview page
+//! - `connect`: assistants (state, close warnings, Connect page, web requests)
 //! - `dock`: a tab's agent dock; `lifecycle`: what is kept, and closes
 
 pub mod app;
 pub mod charts;
+pub mod connect;
 pub mod dock;
 pub mod input;
 pub mod kit;
@@ -19,6 +21,8 @@ pub mod overview;
 pub mod page;
 pub mod theme;
 
+#[cfg(all(test, feature = "gpui-tests", unix))]
+mod connect_tests;
 #[cfg(all(test, feature = "gpui-tests", unix))]
 mod lifecycle_tests;
 #[cfg(all(test, feature = "gpui-tests"))]

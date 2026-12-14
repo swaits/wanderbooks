@@ -610,134 +610,27 @@ impl CompanyView {
     ///      ignored whole: the page, range and split stay as they were.
     /// ```
     pub fn show(&mut self, target: ledger_store::ops::ViewerTarget) {
-        use crate::nav::ReportKind;
-        use ledger_store::ops::ViewerTarget as T;
         let Some(b) = self.books.clone() else {
             return;
         };
-        // Some(None): omitted; None: text that isn't a date.
-        let date = |s: &Option<String>| match s.as_deref() {
-            None => Some(None),
-            Some(d) => d.parse::<chrono::NaiveDate>().ok().map(Some),
+        let Some(s) = crate::show::resolve(&b, target) else {
+            return;
         };
-        let dates = |start: &Option<String>, end: &Option<String>| {
-            b.periods().statement(date(start)?, date(end)?).ok()
-        };
-        let route = match target {
-            T::Page { page } => match page.as_str() {
-                "overview" => Route::Overview,
-                "cash" => Route::Cash,
-                "profit" => Route::Profit,
-                "transactions" => Route::Transactions,
-                "reports" => Route::Reports(ReportKind::ProfitAndLoss),
-                "accounts" => Route::Accounts,
-                "assets" => Route::Assets,
-                "parties" => Route::Parties,
-                "projects" => Route::Projects,
-                "documents" => Route::Documents,
-                "company" => Route::Company,
-                "journal" => Route::Journal,
-                _ => return,
-            },
-            T::Entry { entry_id } => Route::Entry(entry_id),
-            T::Account { code, start, end } => {
-                use crate::pages::accounts::RegisterRange;
-                let Some(a) = b.ledger.chart().find_by_code(&code) else {
-                    return;
-                };
-                let Some((s, e)) = dates(&start, &end) else {
-                    return;
-                };
-                self.state.accounts.range = if start.is_none() && end.is_none() {
-                    RegisterRange::Default
-                } else {
-                    RegisterRange::Dates(s, e)
-                };
-                Route::Account(a.id)
-            }
-            T::Report {
-                report,
-                start,
-                end,
-                columns,
-                compare,
-            } => {
-                use crate::pages::reports::{Columns, Compare, Range};
-                let columns = match columns.as_deref() {
-                    None | Some("total") => Columns::Total,
-                    Some("month") => Columns::Month,
-                    Some("quarter") => Columns::Quarter,
-                    Some("year") => Columns::Year,
-                    Some(_) => return,
-                };
-                let compare = match compare.as_deref() {
-                    None => Compare::None,
-                    Some("prior_period") => Compare::PriorPeriod,
-                    Some("prior_year") => Compare::PriorYear,
-                    Some(_) => return,
-                };
-                let Some((s, e)) = dates(&start, &end) else {
-                    return;
-                };
-                let kind = match report.as_str() {
-                    "profit_and_loss" => ReportKind::ProfitAndLoss,
-                    "balance_sheet" => ReportKind::BalanceSheet,
-                    "cash_flow" => ReportKind::CashFlow,
-                    "members_equity" => ReportKind::MembersEquity,
-                    "trial_balance" => ReportKind::TrialBalance,
-                    "general_ledger" => ReportKind::GeneralLedger,
-                    "tax_summary" => ReportKind::TaxSummary,
-                    "vendor_1099" => ReportKind::Vendor1099,
-                    "ar_aging" => ReportKind::ArAging,
-                    "ap_aging" => ReportKind::ApAging,
-                    "fixed_asset_register" => ReportKind::FixedAssetRegister,
-                    _ => return,
-                };
-                self.state.reports.columns = columns;
-                self.state.reports.compare = compare;
-                // The dates as sent, by a preset's name when they are one
-                // (the default first: "Year to date"), else Custom.
-                self.state.reports.range = std::iter::once(Range::default())
-                    .chain(Range::PRESETS)
-                    .find(|r| r.dates(&b) == (s, e))
-                    .unwrap_or(Range::Custom(s, e));
-                Route::Reports(kind)
-            }
-            T::Document { attachment_id } => Route::Document(attachment_id),
-            T::Asset { asset_id } => {
-                if b.ledger.get_asset(asset_id).is_none() {
-                    return;
-                }
-                Route::Asset(asset_id)
-            }
-            T::Party { party_id } => {
-                if b.ledger.get_party(party_id).is_none() {
-                    return;
-                }
-                Route::Party(party_id)
-            }
-            T::Project { class_id } => {
-                if b.ledger.get_class(class_id).is_none() {
-                    return;
-                }
-                Route::Project(class_id)
-            }
-            T::Reconciliation { id } => {
-                // Its own page: statement, balance, the lines it cleared.
-                if b.reconciliation(id).is_none() {
-                    return;
-                }
-                Route::Reconciliation(id)
-            }
-            T::Search { query } => {
-                let st = &mut self.state.transactions;
-                st.query = query;
-                st.filter = Default::default();
-                st.account = None;
-                Route::Transactions
-            }
-        };
-        self.nav.go(route);
+        if let Some(r) = s.account_range {
+            self.state.accounts.range = r;
+        }
+        if let Some((columns, compare, range)) = s.report {
+            self.state.reports.columns = columns;
+            self.state.reports.compare = compare;
+            self.state.reports.range = range;
+        }
+        if let Some(query) = s.search {
+            let st = &mut self.state.transactions;
+            st.query = query;
+            st.filter = Default::default();
+            st.account = None;
+        }
+        self.nav.go(s.route);
     }
 
     fn handle_keys(&mut self, ui: &Ui) {

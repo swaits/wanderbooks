@@ -34,6 +34,11 @@
 //!      the same one in front; a start naming a company never writes that
 //!      list (crate::app INVARIANT 3). Every key the GPUI viewer does not
 //!      own is written back as read (lifecycle INVARIANT 1).
+//!   8. An agent's `books.show` moves its own tab, through the one
+//!      resolver (crate::show), with history; a target it can't honour
+//!      changes nothing. Who is connected, the Connect page and a web
+//!      assistant's request are ui/connect.rs's, read from the server's
+//!      answer only (the close warnings of 6 too).
 //! ```
 
 use super::dock::{AgentDock, DockColors, DockEvent};
@@ -56,9 +61,6 @@ use gpui::{
 };
 use std::path::PathBuf;
 use std::sync::Arc;
-
-/// Who is connected to a tab's company, in words.
-pub type AssistantOf = Box<dyn Fn(&Tab) -> Option<String>>;
 
 /// A dialog's buttons: (selector, words, whether it closes).
 type Buttons = Vec<(&'static str, &'static str, bool)>;
@@ -129,6 +131,9 @@ impl Tab {
     }
 
     /// Take what the loader has sent (INVARIANT 1). Whether anything came.
+    /// An agent's `books.show` goes where it asked, in this tab
+    /// (crate::show: the egui viewer's resolver; a target it can't honour
+    /// changes nothing).
     pub fn pump(&mut self) -> bool {
         let updates = self.loader.as_ref().map(Loader::poll).unwrap_or_default();
         let any = !updates.is_empty();
@@ -140,12 +145,23 @@ impl Tab {
                     self.updates += 1;
                 }
                 Update::Error(e) => self.error = Some(e),
-                // books.show (the agent's "look here") is not followed by
-                // the GPUI viewer yet: company.rs `show` is egui's.
-                Update::Show(_) => {}
+                Update::Show(target) => self.show(target),
             }
         }
         any
+    }
+
+    /// Go where an agent asked (`books.show`), by the one resolver; the
+    /// report range is the GPUI pages' (others are not ported yet).
+    pub fn show(&mut self, target: ledger_store::ops::ViewerTarget) {
+        let Some(b) = self.books.clone() else { return };
+        let Some(s) = crate::show::resolve(&b, target) else {
+            return;
+        };
+        if let Some((_, _, range)) = s.report {
+            self.pages.report_range = range;
+        }
+        self.nav.go(s.route);
     }
 
     /// Start over: a new loader over the same books (INVARIANT 4).
@@ -193,18 +209,18 @@ pub enum Launch {
 
 /// The window's root view.
 pub struct WbApp {
-    tabs: Vec<Tab>,
-    active: usize,
+    pub(super) tabs: Vec<Tab>,
+    pub(super) active: usize,
     mode: Mode,
     focus: FocusHandle,
     scroll: ScrollHandle,
-    wake: Wake,
+    pub(super) wake: Wake,
     /// The books server the window runs, if it runs one (serving.rs).
-    serving: crate::serving::Serving,
+    pub(super) serving: crate::serving::Serving,
     first_run: bool,
     _pump: Option<gpui::Task<()>>,
     /// Who starts agents (the docks); none in tests that give none.
-    owner: Option<Arc<dyn Owner>>,
+    pub(super) owner: Option<Arc<dyn Owner>>,
     /// The preferences, as read and as they will be written (INVARIANT 7).
     kept: Kept,
     /// The data root the open list is kept for, and whether it is written.
@@ -217,13 +233,14 @@ pub struct WbApp {
     /// window close the assistants were warned of.
     dialog: Dialog,
     assistants_ok: bool,
-    /// Who is connected to a tab's company, in words; none when no one
-    /// is. Given by the connections work (crate::connections); nobody, by
-    /// default.
-    assistant_of: AssistantOf,
+    /// Who is connected to each company, as the server said
+    /// (ui/connect.rs): the close warnings read it.
+    pub(super) assist: super::connect::Assist,
     /// The jobs of tabs closed, waited for at the window's end.
     closed_jobs: Vec<Watch>,
     _dialog_watch: Option<gpui::Task<()>>,
+    /// The top bar has room for the state's second line (set each draw).
+    chip_wide: bool,
 }
 
 impl WbApp {
@@ -299,6 +316,7 @@ impl WbApp {
                     app.open(s, cx);
                 }
                 app.active = plan.front.min(app.tabs.len().saturating_sub(1));
+                app.start_polling(cx);
                 // The dock left open was the front tab's.
                 if dock_open && let Some(d) = app.tab().and_then(|t| t.dock.clone()) {
                     d.update(cx, |d, cx| d.set_open(true, cx));
@@ -335,9 +353,10 @@ impl WbApp {
             dock_agent: Agent::Claude,
             dialog: Dialog::Off,
             assistants_ok: false,
-            assistant_of: Box::new(|_| None),
+            assist: super::connect::Assist::default(),
             closed_jobs: Vec::new(),
             _dialog_watch: None,
+            chip_wide: true,
         }
     }
 
@@ -410,12 +429,8 @@ impl WbApp {
         let Some(t) = self.tabs.get(i) else { return };
         let held = t.jobs.holding();
         let key = t.source.data_dir.display().to_string();
-        match lifecycle::tab_close(
-            held.as_deref(),
-            &key,
-            &t.title(),
-            (self.assistant_of)(t).as_deref(),
-        ) {
+        let word = self.assistant_word(i);
+        match lifecycle::tab_close(held.as_deref(), &key, &t.title(), word.as_deref()) {
             TabClose::Held => {}
             TabClose::Warn(d) => {
                 self.dialog = d;
@@ -449,12 +464,6 @@ impl WbApp {
         cx.notify();
     }
 
-    /// Who is connected to a tab's company, in words (the connections
-    /// work gives it; nobody until then).
-    pub fn set_assistant_of(&mut self, f: impl Fn(&Tab) -> Option<String> + 'static) {
-        self.assistant_of = Box::new(f);
-    }
-
     /// The dialog up (tests).
     pub fn dialog(&self) -> &Dialog {
         &self.dialog
@@ -472,10 +481,8 @@ impl WbApp {
     /// Otherwise a dialog is up, watched until it can go.
     pub fn request_window_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let held = self.holding();
-        let assistants: Vec<(String, String)> = self
-            .tabs
-            .iter()
-            .filter_map(|t| Some((t.title(), (self.assistant_of)(t)?)))
+        let assistants: Vec<(String, String)> = (0..self.tabs.len())
+            .filter_map(|i| Some((self.tabs[i].title(), self.assistant_word(i)?)))
             .collect();
         let server = lifecycle::Server {
             on: self.serving.is_on(),
@@ -643,6 +650,7 @@ impl WbApp {
         for t in &mut self.tabs {
             any |= t.pump();
         }
+        any |= self.pump_assist();
         if any {
             cx.notify();
         }
@@ -807,6 +815,7 @@ impl WbApp {
                     .items_center()
                     .gap(px(6.0))
                     .on_click(cx.listener(move |this, _, _, cx| this.activate(i, cx)))
+                    .children(self.tab_mark(i, p))
                     .child(
                         div()
                             .text_size(px(12.5))
@@ -1039,6 +1048,7 @@ impl WbApp {
                     .text_color(p.text)
                     .child(crumb),
             )
+            .children(self.assistant_chip(p, self.chip_wide, cx))
             .child(kit::icon_button(
                 "reload",
                 icon::ARROW_CLOCKWISE,
@@ -1061,6 +1071,8 @@ impl WbApp {
         };
         if let Some(b) = t.books.clone() {
             let route = t.nav.current.clone();
+            let status = self.status_of(self.active);
+            let book = crate::owner::book_id_of_dir(&t.source.data_dir);
             let banner = t.error.clone().map(|e| error_card(&e, true, p, cx));
             let pc = PageCx {
                 books: &b,
@@ -1069,6 +1081,9 @@ impl WbApp {
                 narrow,
                 route: &route,
                 state: &t.pages,
+                status: &status,
+                owner: self.owner.as_ref(),
+                book: book.as_deref(),
             };
             let pg = page::render(&pc, cx);
             return div()
@@ -1415,6 +1430,9 @@ impl Render for WbApp {
         let width = (content - 2.0 * pad).max(200.0);
         let title = self.window_title();
         window.set_window_title(&title);
+        self.chip_wide = content >= 760.0;
+        super::connect::prepare(self);
+        let prompt = self.web_prompt(&p, cx);
         let body = self.body(&p, width, cx);
         let dialog = self.dialog_view(&p, cx);
         let tabs = if self.tabs.len() > 1 {
@@ -1485,6 +1503,7 @@ impl Render for WbApp {
                             .children(self.tab().and_then(|t| t.dock.clone())),
                     ),
             )
+            .children(prompt)
             .children(dialog)
     }
 }

@@ -5270,8 +5270,8 @@ dependencies = [
  "rust_decimal",
  "serde",
  "serde_json",
+ "skrifa 0.46.2",
  "tempfile",
- "ttf-parser",
  "zeroize",
  "zip",
 ]

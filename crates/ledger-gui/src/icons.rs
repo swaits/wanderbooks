@@ -122,24 +122,26 @@ mod tests {
 
     #[test]
     fn every_icon_maps_to_a_non_empty_glyph_in_bundled_phosphor_ttf() {
-        let face = ttf_parser::Face::parse(FONT_BYTES, 0).expect("bundled Phosphor font");
+        use skrifa::{prelude::*, string::StringId};
+
+        let face = FontRef::new(FONT_BYTES).expect("bundled Phosphor font");
+        let cmap = face.charmap();
+        let metrics = face.glyph_metrics(Size::unscaled(), LocationRef::default());
         assert!(
-            face.names().into_iter().any(|n| {
-                n.name_id == ttf_parser::name_id::FAMILY
-                    && n.to_string().as_deref() == Some(FONT_FAMILY)
-            }),
+            face.localized_strings(StringId::FAMILY_NAME)
+                .any(|name| name.to_string() == FONT_FAMILY),
             "bundled font must declare family {FONT_FAMILY}"
         );
         for &(name, glyph) in ALL {
             let ch = glyph.chars().next().unwrap();
-            let id = face
-                .glyph_index(ch)
+            let id = cmap
+                .map(ch)
                 .unwrap_or_else(|| panic!("{name} missing from Phosphor.ttf"));
-            let bounds = face
-                .glyph_bounding_box(id)
+            let bounds = metrics
+                .bounds(id)
                 .unwrap_or_else(|| panic!("{name} has no outline"));
             assert!(
-                bounds.width() > 0 && bounds.height() > 0,
+                bounds.x_max > bounds.x_min && bounds.y_max > bounds.y_min,
                 "{name} has an empty outline"
             );
         }

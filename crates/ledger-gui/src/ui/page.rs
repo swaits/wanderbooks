@@ -12,7 +12,9 @@
 
 use super::app::WbApp;
 use super::theme::Palette;
-use super::{accounts, capital, cash, kit, overview, profit, reconciliation, reports};
+use super::{
+    accounts, capital, cash, journal, kit, overview, profit, reconciliation, reports, transactions,
+};
 use crate::books::Books;
 use crate::nav::Route;
 use gpui::{AnyElement, Context, IntoElement};
@@ -51,6 +53,11 @@ pub struct PageState {
     pub accounts: accounts::State,
     /// The party page's capital card.
     pub capital: capital::State,
+    /// The Transactions page's search, filter, paging and copy menu (its
+    /// account filter is `accounts.find_account`).
+    pub transactions: transactions::State,
+    /// The Journal's search, step toggle and paging.
+    pub journal: journal::State,
 }
 
 /// The page for `pc.route`. Routes not ported yet say so (ui/app.rs
@@ -64,6 +71,10 @@ pub fn render(pc: &PageCx<'_>, cx: &mut Context<WbApp>) -> AnyElement {
         Route::Accounts => accounts::render_chart(pc, cx),
         Route::Account(id) => accounts::render_account(pc, *id, cx),
         Route::Reconciliation(id) => reconciliation::render(pc, *id, cx),
+        Route::Transactions => transactions::render(pc, None, cx),
+        Route::Entry(id) => transactions::render(pc, Some(*id), cx),
+        Route::Journal => journal::render(pc, None, cx),
+        Route::JournalEvent(seq) => journal::render(pc, Some(*seq), cx),
         r => kit::unported(&title(r, Some(pc.books)), &pc.p).into_any_element(),
     }
 }

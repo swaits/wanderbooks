@@ -155,15 +155,7 @@ pub fn detail(ui: &mut Ui, b: &Books, e: &EntryInfo, shell: &mut Shell<'_>) {
             ui.add_space(16.0);
 
             // Facts.
-            let created = e.events.first().map(|&i| fmt::timestamp(&b.journal[i].ts));
-            // Posted by entry.posted, or in one step by whatever created it
-            // (a schedule, a close, a bill).
-            let posted = e
-                .events
-                .iter()
-                .find(|&&i| b.journal[i].line_type == "entry.posted")
-                .or_else(|| e.events.first())
-                .map(|&i| fmt::timestamp(&b.journal[i].ts));
+            let (created, posted) = recorded_and_posted(b, e);
             egui::Grid::new(("facts", e.id))
                 .num_columns(2)
                 .spacing(vec2(24.0, 6.0))
@@ -200,12 +192,7 @@ pub fn detail(ui: &mut Ui, b: &Books, e: &EntryInfo, shell: &mut Shell<'_>) {
             section(ui, "Lines");
             let total_w = ui.available_width();
             let amt_w = ((total_w - 26.0) * 0.25).clamp(64.0, 104.0);
-            let class_names: std::collections::HashMap<u32, String> = b
-                .ledger
-                .list_classes()
-                .into_iter()
-                .map(|c| (c.id, c.name.clone()))
-                .collect();
+            let class_names = class_names(b);
             egui::Frame::new()
                 .stroke(Stroke::new(1.0, p.border))
                 .corner_radius(CornerRadius::same(10))
@@ -225,9 +212,7 @@ pub fn detail(ui: &mut Ui, b: &Books, e: &EntryInfo, shell: &mut Shell<'_>) {
                         widgets::amount_cell(ui, "Debit", amt_w, p.muted, false, false);
                         widgets::amount_cell(ui, "Credit", amt_w, p.muted, false, false);
                     });
-                    // None: past exact arithmetic (a draft line an earlier
-                    // version journaled, of any size: BS-entry-4).
-                    let (mut dr, mut cr) = (Some(Decimal::ZERO), Some(Decimal::ZERO));
+                    let (dr, cr) = line_totals(entry);
                     for line in entry.lines() {
                         ui.horizontal(|ui| {
                             let w = ui.available_width() - amt_w * 2.0 - 16.0;
@@ -265,16 +250,8 @@ pub fn detail(ui: &mut Ui, b: &Books, e: &EntryInfo, shell: &mut Shell<'_>) {
                             });
                             let a = fmt::money(line.amount.amount);
                             let (d, c) = match line.side {
-                                Side::Debit => {
-                                    dr =
-                                        dr.and_then(|t| Amount::checked_add(t, line.amount.amount));
-                                    (a, String::new())
-                                }
-                                Side::Credit => {
-                                    cr =
-                                        cr.and_then(|t| Amount::checked_add(t, line.amount.amount));
-                                    (String::new(), a)
-                                }
+                                Side::Debit => (a, String::new()),
+                                Side::Credit => (String::new(), a),
                             };
                             widgets::amount_cell(ui, &d, amt_w, p.text, false, false);
                             widgets::amount_cell(ui, &c, amt_w, p.text, false, false);
@@ -316,30 +293,10 @@ pub fn detail(ui: &mut Ui, b: &Books, e: &EntryInfo, shell: &mut Shell<'_>) {
             // Receipts and documents: filed on it, linked to it, or linked
             // to the invoice, bill, or payroll run it records; a withdrawn
             // receipt filed on it stays, marked.
-            let subjects = b.entry_subjects(e.id);
-            let all_for_entry: Vec<&Attachment> = b
-                .attachments
-                .iter()
-                .filter(|a| {
-                    a.entry_id == Some(e.id)
-                        || (a.withdrawn_at.is_none()
-                            && b.links_of(a.id).iter().any(|s| subjects.contains(s)))
-                })
-                .collect();
-            section(
-                ui,
-                if all_for_entry.len() == 1 {
-                    "Receipt"
-                } else {
-                    "Receipts and documents"
-                },
-            );
+            let all_for_entry = attachments_of(b, e.id);
+            section(ui, attachments_title(all_for_entry.len()));
             if all_for_entry.is_empty() {
-                let msg = if e.missing_receipt {
-                    format!("None attached, and {}.", b.receipt_rule())
-                } else {
-                    "None attached.".to_string()
-                };
+                let msg = no_attachments_text(b, e);
                 ui.label(RichText::new(msg).color(if e.missing_receipt {
                     p.negative
                 } else {
@@ -347,12 +304,7 @@ pub fn detail(ui: &mut Ui, b: &Books, e: &EntryInfo, shell: &mut Shell<'_>) {
                 }));
             }
             for a in all_for_entry {
-                let elsewhere: Vec<ledger_store::Subject> = b
-                    .links_of(a.id)
-                    .iter()
-                    .copied()
-                    .filter(|s| *s != ledger_store::Subject::Entry(e.id))
-                    .collect();
+                let elsewhere = linked_elsewhere(b, a, e.id);
                 if !elsewhere.is_empty() {
                     let mut go = None;
                     ui.horizontal_wrapped(|ui| {
@@ -413,6 +365,100 @@ pub fn detail(ui: &mut Ui, b: &Books, e: &EntryInfo, shell: &mut Shell<'_>) {
 
 /// The invoice or bill an entry records: its name and due date, and its
 /// lines.
+/// When an entry was recorded (its first event) and posted (its
+/// entry.posted event, or in one step by whatever created it: a
+/// schedule, a close, a bill), as timestamps.
+pub fn recorded_and_posted(b: &Books, e: &EntryInfo) -> (Option<String>, Option<String>) {
+    let created = e.events.first().map(|&i| fmt::timestamp(&b.journal[i].ts));
+    let posted = e
+        .events
+        .iter()
+        .find(|&&i| b.journal[i].line_type == "entry.posted")
+        .or_else(|| e.events.first())
+        .map(|&i| fmt::timestamp(&b.journal[i].ts));
+    (created, posted)
+}
+
+/// An entry's debit and credit totals, through the kernel's exact sum.
+/// None: past exact arithmetic (a draft line an earlier version
+/// journaled, of any size: BS-entry-4).
+pub fn line_totals(entry: &ledger_core::JournalEntry) -> (Option<Decimal>, Option<Decimal>) {
+    let (mut dr, mut cr) = (Some(Decimal::ZERO), Some(Decimal::ZERO));
+    for line in entry.lines() {
+        let t = match line.side {
+            Side::Debit => &mut dr,
+            Side::Credit => &mut cr,
+        };
+        *t = t.and_then(|t| Amount::checked_add(t, line.amount.amount));
+    }
+    (dr, cr)
+}
+
+/// The receipts and documents of an entry: filed on it, linked to it, or
+/// linked to the invoice, bill, or payroll run it records; a withdrawn
+/// receipt filed on it stays.
+pub fn attachments_of(b: &Books, entry: ledger_core::EntryId) -> Vec<&Attachment> {
+    let subjects = b.entry_subjects(entry);
+    b.attachments
+        .iter()
+        .filter(|a| {
+            a.entry_id == Some(entry)
+                || (a.withdrawn_at.is_none()
+                    && b.links_of(a.id).iter().any(|s| subjects.contains(s)))
+        })
+        .collect()
+}
+
+/// What else an attachment of `entry` is linked to.
+pub fn linked_elsewhere(
+    b: &Books,
+    a: &Attachment,
+    entry: ledger_core::EntryId,
+) -> Vec<ledger_store::Subject> {
+    b.links_of(a.id)
+        .iter()
+        .copied()
+        .filter(|s| *s != ledger_store::Subject::Entry(entry))
+        .collect()
+}
+
+/// The section title over an entry's attachments.
+pub fn attachments_title(n: usize) -> &'static str {
+    if n == 1 {
+        "Receipt"
+    } else {
+        "Receipts and documents"
+    }
+}
+
+/// What the attachments section says when there are none.
+pub fn no_attachments_text(b: &Books, e: &EntryInfo) -> String {
+    if e.missing_receipt {
+        format!("None attached, and {}.", b.receipt_rule())
+    } else {
+        "None attached.".to_string()
+    }
+}
+
+/// An attachment's facts line: category, size, when filed.
+pub fn attachment_facts(a: &Attachment) -> String {
+    format!(
+        "{} · {} · filed {}",
+        fmt::label(&a.category),
+        fmt::bytes(a.size_bytes),
+        fmt::timestamp(&a.created_at)
+    )
+}
+
+/// The project names by class id, for line tags.
+pub fn class_names(b: &Books) -> std::collections::HashMap<u32, String> {
+    b.ledger
+        .list_classes()
+        .into_iter()
+        .map(|c| (c.id, c.name.clone()))
+        .collect()
+}
+
 pub struct DocumentOf<'a> {
     /// "Invoice 3, due Oct 1, 2026".
     pub title: String,
@@ -589,14 +635,9 @@ pub fn attachment_view(
                 ui.label(name);
             }
             ui.label(
-                RichText::new(format!(
-                    "{} · {} · filed {}",
-                    fmt::label(&a.category),
-                    fmt::bytes(a.size_bytes),
-                    fmt::timestamp(&a.created_at)
-                ))
-                .font(theme::regular(11.5))
-                .color(p.muted),
+                RichText::new(attachment_facts(a))
+                    .font(theme::regular(11.5))
+                    .color(p.muted),
             );
         });
     });

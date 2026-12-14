@@ -28,7 +28,7 @@ use gpui::{
     IntoElement, MouseButton, ParentElement, Role, SharedString, StatefulInteractiveElement,
     Styled, anchored, deferred, div, px,
 };
-use std::path::PathBuf;
+use std::{cell::RefCell, path::PathBuf, rc::Rc};
 
 /// Narrower than this, the side list of reports becomes a picker above
 /// the report (egui's SIDE_LIST_MIN).
@@ -50,11 +50,9 @@ pub enum Pdf {
     #[default]
     Idle,
     Making,
-    /// Saved here, or why not; `n` tells one result from the next (the
-    /// message fades after a few seconds unless a newer one replaced it).
+    /// Saved here, or why not.
     Done {
         result: Result<PathBuf, String>,
-        n: u64,
     },
 }
 
@@ -75,8 +73,7 @@ pub struct State {
     pub columns: Columns,
     pub compare: Compare,
     pub open: Option<Menu>,
-    pub pdf: Pdf,
-    pdf_n: u64,
+    pdf: Rc<RefCell<Pdf>>,
     /// What was last copied: an amount's cell (row, column) or the table.
     pub copied: Option<Copied>,
     pub custom: Option<CustomFields>,
@@ -675,16 +672,14 @@ fn exports(pc: &PageCx<'_>, t: &Table, pdf: &PdfInfo, cx: &mut Context<WbApp>) -
     let p = pc.p;
     let st = &pc.state.reports;
     let tsv = t.tsv();
-    let making = st.pdf == Pdf::Making;
+    let making = *st.pdf.borrow() == Pdf::Making;
     let (table, info) = (t.clone(), pdf.clone());
-    let status = match &st.pdf {
-        Pdf::Done {
-            result: Ok(path), ..
-        } => Some((
+    let status = match &*st.pdf.borrow() {
+        Pdf::Done { result: Ok(path) } => Some((
             format!("{} Saved {}", icon::CHECK, path.display()),
             p.positive,
         )),
-        Pdf::Done { result: Err(e), .. } => Some((
+        Pdf::Done { result: Err(e) } => Some((
             format!("{} PDF failed: {e}", icon::WARNING_CIRCLE),
             p.negative,
         )),
@@ -768,9 +763,10 @@ fn start_pdf(this: &mut WbApp, t: &Table, pdf: &PdfInfo, cx: &mut Context<WbApp>
     let meta = pdf.meta.clone();
     let name = format!("{} — {} — {}", meta.company, pdf.title, pdf.period);
     let Some(tab) = this.tab_mut() else { return };
-    tab.pages.reports.pdf = Pdf::Making;
-    tab.pages.reports.pdf_n += 1;
-    let n = tab.pages.reports.pdf_n;
+    // The job and its fade timer belong to this export, even if tabs
+    // move or close or a new export replaces the message.
+    let progress = Rc::new(RefCell::new(Pdf::Making));
+    tab.pages.reports.pdf = progress.clone();
     let job = cx.background_executor().spawn(async move {
         let saved = ledger_import::statement_pdf(&statement, &meta)
             .map_err(|e| e.to_string())
@@ -782,23 +778,13 @@ fn start_pdf(this: &mut WbApp, t: &Table, pdf: &PdfInfo, cx: &mut Context<WbApp>
     });
     cx.spawn(async move |this, cx| {
         let result = job.await;
-        let _ = this.update(cx, |this, cx| {
-            if let Some(t) = this.tab_mut() {
-                t.pages.reports.pdf = Pdf::Done { result, n };
-            }
-            cx.notify();
-        });
+        progress.replace(Pdf::Done { result });
+        let _ = this.update(cx, |_, cx| cx.notify());
         cx.background_executor()
             .timer(std::time::Duration::from_secs(8))
             .await;
-        let _ = this.update(cx, |this, cx| {
-            if let Some(t) = this.tab_mut()
-                && matches!(t.pages.reports.pdf, Pdf::Done { n: m, .. } if m == n)
-            {
-                t.pages.reports.pdf = Pdf::Idle;
-                cx.notify();
-            }
-        });
+        progress.replace(Pdf::Idle);
+        let _ = this.update(cx, |_, cx| cx.notify());
     })
     .detach();
     cx.notify();

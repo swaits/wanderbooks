@@ -265,7 +265,9 @@ fn every_reports_interaction(cx: &mut TestAppContext) {
     // tests), and the page says where.
     click(cx, "report-pdf");
     cx.run_until_parked();
-    let pdf = view.read_with(cx, |v, _| v.tab().unwrap().pages.reports.pdf.clone());
+    let pdf = view.read_with(cx, |v, _| {
+        v.tab().unwrap().pages.reports.pdf.borrow().clone()
+    });
     let Pdf::Done {
         result: Ok(path), ..
     } = pdf
@@ -315,4 +317,26 @@ fn every_reports_interaction(cx: &mut TestAppContext) {
         .unwrap();
     click(cx, &format!("report-kind-item-{i}"));
     assert_eq!(route(&view, cx), Route::Reports(ReportKind::TrialBalance));
+}
+
+#[gpui::test]
+fn switching_tabs_during_export_keeps_the_result_in_the_source_tab(cx: &mut TestAppContext) {
+    let (_dir, books) = demo_books();
+    let downloads = tempfile::tempdir().unwrap();
+    crate::export::set_downloads_dir(downloads.path().to_path_buf());
+    let built = model::build(&books, ReportKind::ProfitAndLoss, &Setup::default());
+    let (view, cx) =
+        cx.add_window_view(move |_, cx| WbApp::with_books(vec![books.clone(), books], cx));
+    view.update(cx, |app, cx| {
+        super::start_pdf(app, &built.table().unwrap(), &built.pdf, cx);
+        app.activate(1, cx);
+    });
+    cx.run_until_parked();
+    view.read_with(cx, |app, _| {
+        assert_eq!(*app.tabs()[1].pages.reports.pdf.borrow(), Pdf::Idle);
+        assert!(matches!(
+            *app.tabs()[0].pages.reports.pdf.borrow(),
+            Pdf::Done { result: Ok(_), .. }
+        ));
+    });
 }

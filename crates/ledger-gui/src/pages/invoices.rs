@@ -33,7 +33,7 @@ pub enum Filter {
 }
 
 impl Filter {
-    fn keeps(self, st: &DocState) -> bool {
+    pub fn keeps(self, st: &DocState) -> bool {
         match self {
             Filter::Open => !st.outstanding.is_zero() && st.status != DocStatus::Void,
             Filter::Overdue => st.overdue_days > 0,
@@ -50,14 +50,145 @@ pub struct State {
 }
 
 /// One document as the list shows it.
-struct Item {
+pub struct Item {
+    pub doc: DocRef,
+    pub name: String,
+    pub party: String,
+    pub date: NaiveDate,
+    pub due: NaiveDate,
+    pub terms: Option<ledger_core::Terms>,
+    pub state: Result<Option<DocState>, ledger_core::LedgerError>,
+}
+
+impl Filter {
+    /// Every filter, with its label, in the order the page offers them.
+    pub const ALL: [(Filter, &'static str); 5] = [
+        (Filter::Open, "Open"),
+        (Filter::Overdue, "Overdue"),
+        (Filter::Paid, "Paid"),
+        (Filter::Void, "Void"),
+        (Filter::All, "All"),
+    ];
+}
+
+/// The tiles' figures: what the open documents owe now, whatever the
+/// filter, and how much of it is overdue.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Totals {
+    pub owed: Decimal,
+    pub late: Decimal,
+    pub late_n: usize,
+    pub open_n: usize,
+    /// A document's figures can't be computed.
+    pub unknown: bool,
+}
+
+/// The tiles' figures of `all`.
+pub fn totals(all: &[Item]) -> Totals {
+    let mut t = Totals::default();
+    for it in all {
+        match &it.state {
+            Ok(Some(st)) if Filter::Open.keeps(st) => {
+                t.owed = add_in_range(t.owed, st.outstanding);
+                t.open_n += 1;
+                if st.overdue_days > 0 {
+                    t.late = add_in_range(t.late, st.outstanding);
+                    t.late_n += 1;
+                }
+            }
+            Ok(_) => {}
+            Err(_) => t.unknown = true,
+        }
+    }
+    t
+}
+
+/// The documents `filter` keeps, soonest due first (one whose figures
+/// can't be computed is always shown).
+pub fn visible(all: &[Item], filter: Filter) -> Vec<&Item> {
+    let mut rows: Vec<&Item> = all
+        .iter()
+        .filter(|it| match &it.state {
+            Ok(Some(s)) => filter.keeps(s),
+            Ok(None) => filter == Filter::All,
+            Err(_) => true,
+        })
+        .collect();
+    rows.sort_by_key(|it| (it.due, it.date, it.name.clone()));
+    rows
+}
+
+/// A bill's early-payment discount: the last day for it, whether it can
+/// still be taken, and whether that day is within three days; and whether
+/// the bill falls due within a week (warning colors).
+pub fn bill_flags(it: &Item, today: NaiveDate) -> (Option<NaiveDate>, bool, bool, bool) {
+    let discount_by = it.terms.as_ref().and_then(|t| t.discount_by(it.date));
+    let open = discount_by.is_some_and(|d| d >= today);
+    let soon = open && discount_by.is_some_and(|d| d <= today + chrono::Days::new(3));
+    let due_soon = matches!(&it.state, Ok(Some(s))
+            if !s.outstanding.is_zero() && s.status != DocStatus::Void)
+        && it.due <= today + chrono::Days::new(7);
+    (discount_by, open, soon, due_soon)
+}
+
+/// What a line of a document's timeline is, for people: "Payment",
+/// "Voided", "Payment (reversed later)".
+pub fn timeline_what(
+    l: &ledger_core::Ledger,
+    t: &ledger_core::DocLine,
+    today: NaiveDate,
+) -> String {
+    let what = match (t.movement, t.reversal) {
+        (ledger_core::Movement::Origin, false) => "Issued",
+        (ledger_core::Movement::Origin, true) => "Voided",
+        (ledger_core::Movement::Payment, false) => "Payment",
+        (ledger_core::Movement::Payment, true) => "Payment reversed",
+        (ledger_core::Movement::Discount, _) => "Discount",
+        (ledger_core::Movement::WriteOff, _) => "Written off",
+        (ledger_core::Movement::Adopted, _) => "Adopted",
+        (ledger_core::Movement::RoleMove, _) => "Moved with its account",
+    };
+    // A payment later reversed reads as such.
+    if !t.reversal && !l.stands_on(t.entry, today) {
+        format!("{what} (reversed later)")
+    } else {
+        what.to_string()
+    }
+}
+
+/// A document's heading facts: its name, its party, its dates, the entry
+/// that recorded it and its lines; None when the books don't have it.
+#[allow(clippy::type_complexity)]
+pub fn head(
+    l: &ledger_core::Ledger,
     doc: DocRef,
-    name: String,
-    party: String,
-    date: NaiveDate,
-    due: NaiveDate,
-    terms: Option<ledger_core::Terms>,
-    state: Result<Option<DocState>, ledger_core::LedgerError>,
+) -> Option<(String, String, NaiveDate, NaiveDate, u64, Vec<DocumentLine>)> {
+    match doc {
+        DocRef::Invoice(id) => l.get_invoice(id).map(|d| {
+            (
+                invoice_name(d),
+                l.get_customer(d.customer_id)
+                    .map(|c| c.name.clone())
+                    .unwrap_or_default(),
+                d.date,
+                d.due_date,
+                d.entry_id,
+                d.lines.clone(),
+            )
+        }),
+        DocRef::Bill(id) => l.get_bill(id).map(|d| {
+            (
+                format!("Bill {id}"),
+                l.get_vendor(d.vendor_id)
+                    .map(|v| v.name.clone())
+                    .unwrap_or_default(),
+                d.date,
+                d.due_date,
+                d.entry_id,
+                d.lines.clone(),
+            )
+        }),
+    }
 }
 
 /// What an invoice is called: its number, else "Invoice {id}" (a document
@@ -140,7 +271,7 @@ pub fn details(l: &ledger_core::Ledger, doc: DocRef) -> Vec<(&'static str, Strin
 /// The copy of invoice `id` that was issued, when one is filed: found
 /// through its link to the invoice (a PDF described "Issued invoice"),
 /// never by guessing at names. The earliest, should there be several.
-fn issued_copy(b: &Books, id: ledger_core::InvoiceId) -> Option<&ledger_store::Attachment> {
+pub fn issued_copy(b: &Books, id: ledger_core::InvoiceId) -> Option<&ledger_store::Attachment> {
     b.documents_for(&[ledger_store::Subject::Invoice(id)])
         .into_iter()
         .find(|a| {
@@ -150,7 +281,7 @@ fn issued_copy(b: &Books, id: ledger_core::InvoiceId) -> Option<&ledger_store::A
 
 /// Every invoice (or bill) in the books, read as of today (one dated
 /// ahead, as of its own date: Books::doc_today).
-fn items(b: &Books, bills: bool) -> Vec<Item> {
+pub fn items(b: &Books, bills: bool) -> Vec<Item> {
     let l = &b.ledger;
     if bills {
         l.bills()
@@ -212,7 +343,7 @@ pub fn summary(b: &Books, bills: bool) -> Option<(Decimal, usize, usize)> {
     Some((owed, late, soon))
 }
 
-fn route_of(doc: DocRef) -> Route {
+pub fn route_of(doc: DocRef) -> Route {
     match doc {
         DocRef::Invoice(id) => Route::Invoice(id),
         DocRef::Bill(id) => Route::Bill(id),
@@ -221,7 +352,7 @@ fn route_of(doc: DocRef) -> Route {
 
 /// A status for people: "12 days late" while overdue, else its label;
 /// "Dated ahead" for one dated after today.
-fn status_text(st: &DocState, date: NaiveDate, today: NaiveDate) -> String {
+pub fn status_text(st: &DocState, date: NaiveDate, today: NaiveDate) -> String {
     if date > today {
         "Dated ahead".into()
     } else if st.overdue_days > 0 {
@@ -263,25 +394,13 @@ pub fn show_list(ui: &mut Ui, b: &Books, bills: bool, shell: &mut Shell<'_>) {
         ui.add_space(10.0);
         let all = items(b, bills);
         // The tiles count what is owed now, whatever the filter.
-        let mut owed = Decimal::ZERO;
-        let mut late = Decimal::ZERO;
-        let mut late_n = 0usize;
-        let mut open_n = 0usize;
-        let mut unknown = false;
-        for it in &all {
-            match &it.state {
-                Ok(Some(st)) if Filter::Open.keeps(st) => {
-                    owed = add_in_range(owed, st.outstanding);
-                    open_n += 1;
-                    if st.overdue_days > 0 {
-                        late = add_in_range(late, st.outstanding);
-                        late_n += 1;
-                    }
-                }
-                Ok(_) => {}
-                Err(_) => unknown = true,
-            }
-        }
+        let Totals {
+            owed,
+            late,
+            late_n,
+            open_n,
+            unknown,
+        } = totals(&all);
         let (what, who) = if bills {
             ("You owe", "bills")
         } else {
@@ -337,13 +456,7 @@ pub fn show_list(ui: &mut Ui, b: &Books, bills: bool, shell: &mut Shell<'_>) {
         ui.add_space(8.0);
         let st = &mut shell.state.invoices;
         ui.horizontal_wrapped(|ui| {
-            for (f, label) in [
-                (Filter::Open, "Open"),
-                (Filter::Overdue, "Overdue"),
-                (Filter::Paid, "Paid"),
-                (Filter::Void, "Void"),
-                (Filter::All, "All"),
-            ] {
+            for (f, label) in Filter::ALL {
                 if ui.selectable_label(st.filter == f, label).clicked() {
                     st.filter = f;
                 }
@@ -351,15 +464,7 @@ pub fn show_list(ui: &mut Ui, b: &Books, bills: bool, shell: &mut Shell<'_>) {
         });
         ui.add_space(8.0);
         let filter = st.filter;
-        let mut rows: Vec<&Item> = all
-            .iter()
-            .filter(|it| match &it.state {
-                Ok(Some(s)) => filter.keeps(s),
-                Ok(None) => filter == Filter::All,
-                Err(_) => true,
-            })
-            .collect();
-        rows.sort_by_key(|it| (it.due, it.date, it.name.clone()));
+        let rows = visible(&all, filter);
         let mut go = None;
         widgets::card(ui, |ui| {
             if rows.is_empty() {
@@ -408,14 +513,13 @@ pub fn show_list(ui: &mut Ui, b: &Books, bills: bool, shell: &mut Shell<'_>) {
                         Ok(None) => ("Unknown".into(), String::new(), String::new(), false),
                         Err(_) => ("Can't compute".into(), String::new(), String::new(), false),
                     };
-                    let discount_by = it.terms.as_ref().and_then(|t| t.discount_by(it.date));
-                    let discount_open = bills && discount_by.is_some_and(|d| d >= b.today);
-                    let discount_soon = discount_open
-                        && discount_by.is_some_and(|d| d <= b.today + chrono::Days::new(3));
-                    let due_soon = bills
-                        && matches!(&it.state, Ok(Some(s))
-                            if !s.outstanding.is_zero() && s.status != DocStatus::Void)
-                        && it.due <= b.today + chrono::Days::new(7);
+                    let (discount_by, discount_open, discount_soon, due_soon) =
+                        bill_flags(it, b.today);
+                    let (discount_open, discount_soon, due_soon) = (
+                        bills && discount_open,
+                        bills && discount_soon,
+                        bills && due_soon,
+                    );
                     let name = format!("{}, {}, {}, owes {}", it.name, it.party, status, owed);
                     let mut cells = vec![
                         (it.name.clone(), 110.0, false, p.text),
@@ -469,7 +573,7 @@ pub fn show_list(ui: &mut Ui, b: &Books, bills: bool, shell: &mut Shell<'_>) {
 
 /// The tie-out of receivables (or payables) as of today: its value, a
 /// line under it, and whether it agrees.
-fn tie_out(b: &Books, bills: bool) -> (String, String, bool) {
+pub fn tie_out(b: &Books, bills: bool) -> (String, String, bool) {
     let role = if bills { "payables" } else { "receivables" };
     match b.ledger.control_check(b.today) {
         Err(e) => ("Can't compute".into(), e.to_string(), false),
@@ -512,40 +616,15 @@ fn tie_out(b: &Books, bills: bool) -> (String, String, bool) {
 pub fn show_doc(ui: &mut Ui, b: &Books, doc: DocRef, shell: &mut Shell<'_>) {
     let p = pal(ui.ctx());
     let l = &b.ledger;
-    let (name, party, date, due, entry, lines): (
-        String,
-        String,
-        NaiveDate,
-        NaiveDate,
-        u64,
-        Vec<DocumentLine>,
-    ) = match doc {
-        DocRef::Invoice(id) => match l.get_invoice(id) {
-            Some(d) => (
-                invoice_name(d),
-                l.get_customer(d.customer_id)
-                    .map(|c| c.name.clone())
-                    .unwrap_or_default(),
-                d.date,
-                d.due_date,
-                d.entry_id,
-                d.lines.clone(),
-            ),
-            None => return missing(ui, "No such invoice"),
-        },
-        DocRef::Bill(id) => match l.get_bill(id) {
-            Some(d) => (
-                format!("Bill {id}"),
-                l.get_vendor(d.vendor_id)
-                    .map(|v| v.name.clone())
-                    .unwrap_or_default(),
-                d.date,
-                d.due_date,
-                d.entry_id,
-                d.lines.clone(),
-            ),
-            None => return missing(ui, "No such bill"),
-        },
+    let Some((name, party, date, due, entry, lines)) = head(l, doc) else {
+        return missing(
+            ui,
+            if matches!(doc, DocRef::Invoice(_)) {
+                "No such invoice"
+            } else {
+                "No such bill"
+            },
+        );
     };
     let mut go = None;
     page(ui, "invoice", |ui| {
@@ -689,22 +768,7 @@ pub fn show_doc(ui: &mut Ui, b: &Books, doc: DocRef, shell: &mut Shell<'_>) {
                     );
                     widgets::rule(ui);
                     for t in l.doc_lines(doc) {
-                        let what = match (t.movement, t.reversal) {
-                            (ledger_core::Movement::Origin, false) => "Issued",
-                            (ledger_core::Movement::Origin, true) => "Voided",
-                            (ledger_core::Movement::Payment, false) => "Payment",
-                            (ledger_core::Movement::Payment, true) => "Payment reversed",
-                            (ledger_core::Movement::Discount, _) => "Discount",
-                            (ledger_core::Movement::WriteOff, _) => "Written off",
-                            (ledger_core::Movement::Adopted, _) => "Adopted",
-                            (ledger_core::Movement::RoleMove, _) => "Moved with its account",
-                        };
-                        // A payment later reversed reads as such.
-                        let what = if !t.reversal && !l.stands_on(t.entry, b.today) {
-                            format!("{what} (reversed later)")
-                        } else {
-                            what.to_string()
-                        };
+                        let what = timeline_what(l, &t, b.today);
                         let name = format!(
                             "{}: {what}, entry #{}, {}",
                             fmt::date(t.date),
@@ -822,4 +886,11 @@ fn pdf_actions(ui: &mut Ui, b: &Books, id: ledger_core::InvoiceId) {
 
 fn missing(ui: &mut Ui, title: &str) {
     widgets::card(ui, |ui| widgets::empty(ui, icon::RECEIPT, title, ""));
+}
+
+/// Invoice `id` as of `today`, re-created from the books (the same data
+/// the server prints), typeset as a PDF. Writes nothing to the books.
+pub fn invoice_pdf(b: &Books, id: ledger_core::InvoiceId) -> Result<Vec<u8>, String> {
+    ledger_package::invoice_document(&b.ledger, &b.settings.company, id, b.today)
+        .and_then(|doc| ledger_import::invoice_pdf::invoice_pdf(&doc).map_err(|e| e.to_string()))
 }

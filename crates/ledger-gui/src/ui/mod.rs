@@ -19,9 +19,12 @@
 //! - `parties`, `projects`: the directories and one party or project
 //! - `transactions`, `entry`, `journal`: every entry, one entry, and the
 //!   journal (the audit trail)
+//! - `assets` (register and one asset), `invoices` (invoices, bills and
+//!   one document)
 
 pub mod accounts;
 pub mod app;
+pub mod assets;
 pub mod capital;
 pub mod cash;
 pub mod charts;
@@ -30,6 +33,7 @@ pub mod dock;
 pub mod documents;
 pub mod entry;
 pub mod input;
+pub mod invoices;
 pub mod journal;
 pub mod kit;
 pub mod lifecycle;
@@ -50,6 +54,8 @@ pub mod theme;
 pub mod transactions;
 pub mod welcome;
 
+#[cfg(all(test, feature = "gpui-tests"))]
+mod assets_tests;
 #[cfg(all(test, feature = "gpui-tests", unix))]
 mod connect_tests;
 #[cfg(all(test, feature = "gpui-tests"))]

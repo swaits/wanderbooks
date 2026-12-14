@@ -298,7 +298,7 @@ fn menu(
         .child(
             kit::button(
                 id.to_string(),
-                format!("{label}  ▾"),
+                format!("{label}  ▼"),
                 if open { Tone::Accent } else { Tone::Plain },
                 &p,
                 cx.listener(move |this, _, _, cx| {

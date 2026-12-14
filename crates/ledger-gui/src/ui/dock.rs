@@ -483,7 +483,7 @@ impl AgentDock {
             .child(
                 button(
                     "dock-toggle",
-                    if open { "▾" } else { "▴" }.into(),
+                    if open { "▼" } else { "▲" }.into(),
                     if open {
                         "Collapse the assistant panel"
                     } else {

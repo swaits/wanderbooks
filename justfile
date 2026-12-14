@@ -18,7 +18,7 @@ default:
 # definition, `check-shard`, so the two cannot drift: what CI checks is
 # what `just check` checks. `rest` is every crate not named by another
 # part, so a new crate is tested without anyone adding it to a list.
-check_shards := "lint gui-unit gui-tests cli rest"
+check_shards := "lint gui-unit gui-tests gpui cli rest"
 
 # Everything CI should check: format, clippy and rustdoc (zero warnings), tests
 check: sweep-test-tmp
@@ -50,7 +50,20 @@ check-shard shard:
             cargo test -p ledger-gui --lib --bins
             cargo test -p ledger-gui --doc
             ;;
-        gui-tests) cargo test -p ledger-gui --test '*' ;;
+        gui-tests)
+            # Cargo's --test '*' also selects targets with unmet required-features.
+            targets=()
+            for path in crates/ledger-gui/tests/*.rs; do
+                name=$(basename "$path" .rs)
+                [[ $name == gpui_* ]] || targets+=(--test "$name")
+            done
+            cargo test -p ledger-gui "${targets[@]}"
+            ;;
+        gpui)
+            cargo clippy --locked -p ledger-gui --features gpui-tests --all-targets -- -D warnings
+            cargo test --locked -p ledger-gui --features gpui-tests --lib ui::
+            cargo test --locked -p ledger-gui --features gpui-tests --test 'gpui_*' --test tin_copy
+            ;;
         cli) cargo test -p ledger-cli ;;
         rest) cargo test --workspace --exclude ledger-gui --exclude ledger-cli ;;
         *)

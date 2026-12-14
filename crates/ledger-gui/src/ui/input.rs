@@ -1379,14 +1379,14 @@ mod tests {
         // Compose "にほ" after the emoji: UTF-16 offset 3 (a=1, 😀=2).
         field.update_in(cx, |f, w, cx| {
             assert_eq!(f.text_length_utf16(w, cx), Some(3));
-            f.replace_and_mark_text_in_range(None, "に", Some(1..1), w, cx);
-            f.replace_and_mark_text_in_range(None, "にほ", Some(2..2), w, cx);
+            f.replace_and_mark_text_in_range(None, "\u{306b}", Some(1..1), w, cx);
+            f.replace_and_mark_text_in_range(None, "\u{306b}\u{307b}", Some(2..2), w, cx);
             assert_eq!(f.marked_text_range(w, cx), Some(3..5));
             assert_eq!(
                 f.selected_text_range(false, w, cx).map(|s| s.range),
                 Some(5..5)
             );
-            f.replace_text_in_range(None, "日本", w, cx);
+            f.replace_text_in_range(None, "\u{65e5}\u{672c}", w, cx);
             assert_eq!(f.marked_text_range(w, cx), None);
             let mut actual = None;
             assert_eq!(
@@ -1396,13 +1396,13 @@ mod tests {
             // Half a surrogate pair rounds to a char boundary.
             f.set_selected_text_range(2..4, w, cx);
         });
-        assert_eq!(text(&field, cx), "a😀日本");
+        assert_eq!(text(&field, cx), "a😀\u{65e5}\u{672c}");
         assert_eq!(sel(&field, cx), 1..8);
         field.update_in(cx, |f, w, cx| {
             f.replace_and_mark_text_in_range(Some(0..1), "x", None, w, cx);
             f.unmark_text(w, cx);
         });
-        assert_eq!(text(&field, cx), "x😀日本");
+        assert_eq!(text(&field, cx), "x😀\u{65e5}\u{672c}");
         cx.run_until_parked();
         // Bounds for a range sit inside the field.
         let b = field.update_in(cx, |f, w, cx| {

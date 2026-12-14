@@ -195,7 +195,7 @@ fn render_list(pc: &PageCx<'_>, selected: Option<u64>, cx: &mut Context<WbApp>) 
                 .child(
                     kit::button(
                         "documents-subject",
-                        format!("{subject_name} ▾"),
+                        format!("{subject_name} ▼"),
                         if f.subject.is_some() {
                             Tone::Accent
                         } else {

@@ -1,7 +1,7 @@
 //! The reports' model, shared by both viewers and free of either's
 //! types: the ranges, splits and comparisons a report can be set to, the
 //! table every statement lays out through, the builders that fill it from
-//! `ledger-core`, and [`build`], which turns a report kind and a
+//! `ledger-core`, and `build`, which turns a report kind and a
 //! [`Setup`] into what the page draws (or why it can't). No arithmetic
 //! of its own beyond the kernel's: every sum comes from ledger-core.
 
@@ -103,7 +103,7 @@ pub enum Compare {
 }
 
 /// What a report is set to show: its range, its split, its comparison.
-/// Both viewers keep one and build the report from it with [`build`].
+/// Both viewers keep one and build the report from it with `build`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Setup {
     pub range: Range,

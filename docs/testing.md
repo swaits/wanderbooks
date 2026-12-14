@@ -42,9 +42,9 @@ promise.
 | Mutation (GUI) | can the tests fail? | `ledger-gui` view model and formatting (2026-10-14: 140 caught of 176 viable on the full run, then 92 of 99 on a targeted rerun of the money paths after new tests; of its 7 survivors, one then killed by a test (burn over exactly one month, confirmed by a rerun of `compute_kpis`'s 48 mutants), two dead arms removed (`parties`' bill arms: the ledger tags bill entries with their vendor, which wins), four equivalent: an entry's debits vs its credits (they balance), the three-month burn boundary (both paths give 3), burn over zero covered months (only when the first entry is after the window, which then holds no loss), and `compact`'s sign test at zero (zero prints "$0" unsigned either way)) | retired 2026-10-18 (owner: it crushed the machine; for the viewer, test its two musts directly: it never writes the books, `tests/read_only.rs`, and every figure it shows is the engine's, `tests/view_model.rs`) | | never |
 
 CI: `.github/workflows/check.yml` runs `just check` on every push, as
-five parts on five runners side by side (the justfile's `check_shards`:
-`lint`, `gui-unit`, `gui-tests`, `cli`, `rest`; on one runner the job took
-72 minutes on 2026-11-09). `just check` here runs the same five in turn,
+six parts on six runners side by side (the justfile's `check_shards`:
+`lint`, `gui-unit`, `gui-tests`, `gpui`, `cli`, `rest`; on one runner the job took
+72 minutes on 2026-11-09). `just check` here runs the same six in turn,
 `just check-shard <part>` one of them, and the lint part fails if the
 workflow's list is not the justfile's;
 `two-user.yml` the self-host deployment's two-account check (P9a);

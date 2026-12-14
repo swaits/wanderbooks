@@ -598,7 +598,7 @@ fn tool_row(
                     format!("by-hand-{key}"),
                     format!(
                         "{} Or do it yourself, in a terminal",
-                        if open { "▾" } else { "▸" }
+                        if open { "▼" } else { "→" }
                     ),
                     Tone::Bare,
                     p,

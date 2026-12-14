@@ -276,7 +276,7 @@ pub fn card(
         body = body.child(
             kit::button(
                 "capital-entries-toggle",
-                format!("{} {label}", if opened { "▾" } else { "▸" }),
+                format!("{} {label}", if opened { "▼" } else { "→" }),
                 kit::Tone::Bare,
                 p,
                 cx.listener(|this, _, _, cx| {

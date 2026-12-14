@@ -11,8 +11,13 @@
 //! - `overview`: the Overview page
 //! - `dock`: a tab's agent dock; `lifecycle`: what is kept, and closes
 //! - `reports`: the Reports pages
+//! - `cash`, `profit`, `accounts` (chart and register), `reconciliation`:
+//!   the financial pages; `capital`: the party page's capital card
 
+pub mod accounts;
 pub mod app;
+pub mod capital;
+pub mod cash;
 pub mod charts;
 pub mod dock;
 pub mod input;
@@ -22,10 +27,14 @@ pub mod navigation;
 pub mod overview;
 pub mod page;
 pub mod palette;
+pub mod profit;
+pub mod reconciliation;
 pub mod reports;
 pub mod scheme_menu;
 pub mod theme;
 
+#[cfg(all(test, feature = "gpui-tests"))]
+mod financial_tests;
 #[cfg(all(test, feature = "gpui-tests", unix))]
 mod lifecycle_tests;
 #[cfg(all(test, feature = "gpui-tests"))]

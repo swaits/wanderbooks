@@ -258,7 +258,7 @@ fn accesskit_tree_roles_and_books_text_at_narrow_and_wide(cx: &mut TestAppContex
         .and_then(|n| n.expanded);
     assert_eq!(expanded, Some(true));
 
-    // Navigating to an unported drilldown updates AccessKit selection & Status node.
+    // Navigating to a drilldown updates AccessKit selection and the page's node.
     gpui_support::click(cx, "kpi-cash");
     let after_nav = gpui_support::a11y_tree(cx);
     assert_eq!(
@@ -280,6 +280,14 @@ fn accesskit_tree_roles_and_books_text_at_narrow_and_wide(cx: &mut TestAppContex
         here.label.as_deref(),
         Some(page::title(&Route::Cash, Some(&books)).as_str())
     );
+    // Cash is ported: its page is a Region named for it, and no
+    // not-ported notice is drawn.
+    let cash = after_nav
+        .by_element_id("cash")
+        .expect("the Cash page exposes an AccessKit Region node");
+    assert_eq!(cash.role, "Region");
+    assert_eq!(cash.label.as_deref(), Some("Cash"));
+    assert!(after_nav.by_element_id("unported").is_none());
 }
 
 #[gpui::test]

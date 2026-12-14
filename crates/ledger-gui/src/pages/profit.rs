@@ -36,42 +36,172 @@ pub(crate) fn pct(part: Decimal, whole: Decimal) -> Option<Decimal> {
     Some(x)
 }
 
+/// The page's sentence: this fiscal year's income, spending and margin.
+pub fn headline(b: &Books) -> String {
+    let (ys, ye) = b.fiscal_ytd();
+    let ytd = profit_and_loss_for_period(&b.ledger, ys, ye, None).ok();
+    let (rev, exp) = ytd
+        .as_ref()
+        .map(|p| (p.total_revenue, p.total_expenses))
+        .unwrap_or_default();
+    let net = sub_in_range(rev, exp);
+    let margin = pct(net, rev);
+    match margin {
+        Some(m) => format!(
+            "This year: {} of income, {} of spending, {} {} — a {}% margin.",
+            fmt::dollars(rev),
+            fmt::dollars(exp),
+            fmt::dollars(net.abs()),
+            if net >= Decimal::ZERO {
+                "profit"
+            } else {
+                "loss"
+            },
+            m
+        ),
+        None if exp.is_zero() => "No income or spending recorded this year yet.".into(),
+        None => format!(
+            "This year: {} of spending and no income yet.",
+            fmt::dollars(exp)
+        ),
+    }
+}
+
+/// Income, spending and net by month, over the last twelve months the
+/// books cover.
+pub fn months(b: &Books) -> Vec<ledger_core::analysis::IntervalPnl> {
+    let first = b.kpis.first_entry.unwrap_or(b.today);
+    let (start, end) = b.trailing_months(12);
+    let start = start.max(interval_start(first, Interval::Month));
+    pnl_by_interval(&b.ledger, start, end, Interval::Month).unwrap_or_default()
+}
+
+/// One expense account's spending: this month so far, last month, the
+/// three-month average, and whether this month already runs a quarter
+/// over that average.
+pub struct SpendRow {
+    pub code: String,
+    pub name: String,
+    pub now: Decimal,
+    pub last: Decimal,
+    pub avg: Decimal,
+    pub hot: bool,
+}
+
+/// Every expense account with spending in the last three months or this
+/// one, the biggest first.
+pub fn spending_rows(b: &Books) -> Vec<SpendRow> {
+    let ms = b.month_start();
+    let prev =
+        profit_and_loss_for_period(&b.ledger, ms - Months::new(1), ms - Days::new(1), None).ok();
+    let three =
+        profit_and_loss_for_period(&b.ledger, ms - Months::new(3), ms - Days::new(1), None).ok();
+    let now = profit_and_loss_for_period(&b.ledger, ms, b.today, None).ok();
+    let mut rows: BTreeMap<String, (String, Decimal, Decimal, Decimal)> = BTreeMap::new();
+    let mut add = |s: &Option<ledger_core::ProfitAndLossStatement>, slot: usize| {
+        for l in s.iter().flat_map(|s| &s.expenses) {
+            let e = rows.entry(l.code.clone()).or_insert((
+                l.name.clone(),
+                Decimal::ZERO,
+                Decimal::ZERO,
+                Decimal::ZERO,
+            ));
+            match slot {
+                0 => e.1 = l.amount,
+                1 => e.2 = l.amount,
+                _ => {
+                    e.3 = Amount::checked_div(l.amount, Decimal::from(3))
+                        .expect("a third of a posted amount fits")
+                }
+            }
+        }
+    };
+    add(&now, 0);
+    add(&prev, 1);
+    add(&three, 2);
+    let mut rows: Vec<_> = rows.into_iter().collect();
+    rows.sort_by_key(|r| std::cmp::Reverse(r.1.3.max(r.1.1)));
+    rows.into_iter()
+        .map(|(code, (name, now, last, avg))| {
+            // Flag a category already running well above its average.
+            let hot = avg > Decimal::ZERO
+                && Amount::checked_mul_rounded(avg, Decimal::new(125, 2))
+                    .is_some_and(|limit| now > limit);
+            SpendRow {
+                code,
+                name,
+                now,
+                last,
+                avg,
+                hot,
+            }
+        })
+        .collect()
+}
+
+/// Invoiced income by customer this fiscal year, the biggest first, with
+/// the total; Err: why it can't be computed exactly.
+pub fn by_customer_rows(b: &Books) -> Result<(Vec<(String, Decimal)>, Decimal), String> {
+    let (ys, ye) = b.fiscal_ytd();
+    let mut by: BTreeMap<String, Decimal> = BTreeMap::new();
+    // An invoice an earlier version journaled may be past exact arithmetic:
+    // then the card says so instead of charting a wrong share.
+    let mut cant: Option<String> = None;
+    for id in 1..b.ledger.next_invoice_id() {
+        if let Some(inv) = b.ledger.get_invoice(id)
+            && inv.date >= ys
+            && inv.date <= ye
+        {
+            let who = b
+                .ledger
+                .get_customer(inv.customer_id)
+                .map(|c| c.name.clone())
+                .unwrap_or_default();
+            let sum = by.entry(who).or_default();
+            match inv.total().ok().and_then(|t| Amount::checked_add(*sum, t)) {
+                Some(t) => *sum = t,
+                None => cant = Some(format!("invoice {id}'s total can't be computed exactly")),
+            }
+        }
+    }
+    let total = rows_total(&by);
+    if let Some(why) = cant {
+        return Err(why);
+    }
+    let Some(total) = total else {
+        return Err("the invoices' total can't be computed exactly".into());
+    };
+    let mut rows: Vec<(String, Decimal)> = by.into_iter().collect();
+    rows.sort_by_key(|r| std::cmp::Reverse(r.1));
+    Ok((rows, total))
+}
+
+/// Each project with income or spending this fiscal year, its net, the
+/// biggest first.
+pub fn by_class_rows(b: &Books) -> Vec<(ledger_core::ClassId, String, Decimal)> {
+    let (ys, ye) = b.fiscal_ytd();
+    let mut rows: Vec<(ledger_core::ClassId, String, Decimal)> = b
+        .ledger
+        .list_classes()
+        .iter()
+        .filter_map(|c| {
+            let pl = profit_and_loss_for_period(&b.ledger, ys, ye, Some(c.id)).ok()?;
+            let net = sub_in_range(pl.total_revenue, pl.total_expenses);
+            (!pl.total_revenue.is_zero() || !pl.total_expenses.is_zero())
+                .then(|| (c.id, c.name.clone(), net))
+        })
+        .collect();
+    rows.sort_by_key(|r| std::cmp::Reverse(r.2));
+    rows
+}
+
 pub fn show(ui: &mut Ui, b: &Books, shell: &mut Shell<'_>) {
     let p = pal(ui.ctx());
     page(ui, "profit", |ui| {
-        let (ys, ye) = b.fiscal_ytd();
-        let ytd = profit_and_loss_for_period(&b.ledger, ys, ye, None).ok();
-        let (rev, exp) = ytd
-            .as_ref()
-            .map(|p| (p.total_revenue, p.total_expenses))
-            .unwrap_or_default();
-        let net = sub_in_range(rev, exp);
-        let margin = pct(net, rev);
-        let sentence = match margin {
-            Some(m) => format!(
-                "This year: {} of income, {} of spending, {} {} — a {}% margin.",
-                fmt::dollars(rev),
-                fmt::dollars(exp),
-                fmt::dollars(net.abs()),
-                if net >= Decimal::ZERO {
-                    "profit"
-                } else {
-                    "loss"
-                },
-                m
-            ),
-            None if exp.is_zero() => "No income or spending recorded this year yet.".into(),
-            None => format!(
-                "This year: {} of spending and no income yet.",
-                fmt::dollars(exp)
-            ),
-        };
+        let sentence = headline(b);
         widgets::page_header(ui, "Profit", &sentence);
 
-        let first = b.kpis.first_entry.unwrap_or(b.today);
-        let (start, end) = b.trailing_months(12);
-        let start = start.max(interval_start(first, Interval::Month));
-        let months = pnl_by_interval(&b.ledger, start, end, Interval::Month).unwrap_or_default();
+        let months = months(b);
         widgets::titled_card(
             ui,
             "By month",
@@ -189,35 +319,7 @@ pub fn show(ui: &mut Ui, b: &Books, shell: &mut Shell<'_>) {
 fn spending_changes(ui: &mut Ui, b: &Books, shell: &mut Shell<'_>) {
     let p = pal(ui.ctx());
     let ms = b.month_start();
-    let prev =
-        profit_and_loss_for_period(&b.ledger, ms - Months::new(1), ms - Days::new(1), None).ok();
-    let three =
-        profit_and_loss_for_period(&b.ledger, ms - Months::new(3), ms - Days::new(1), None).ok();
-    let now = profit_and_loss_for_period(&b.ledger, ms, b.today, None).ok();
-    let mut rows: BTreeMap<String, (String, Decimal, Decimal, Decimal)> = BTreeMap::new();
-    let mut add = |s: &Option<ledger_core::ProfitAndLossStatement>, slot: usize| {
-        for l in s.iter().flat_map(|s| &s.expenses) {
-            let e = rows.entry(l.code.clone()).or_insert((
-                l.name.clone(),
-                Decimal::ZERO,
-                Decimal::ZERO,
-                Decimal::ZERO,
-            ));
-            match slot {
-                0 => e.1 = l.amount,
-                1 => e.2 = l.amount,
-                _ => {
-                    e.3 = Amount::checked_div(l.amount, Decimal::from(3))
-                        .expect("a third of a posted amount fits")
-                }
-            }
-        }
-    };
-    add(&now, 0);
-    add(&prev, 1);
-    add(&three, 2);
-    let mut rows: Vec<_> = rows.into_iter().collect();
-    rows.sort_by_key(|r| std::cmp::Reverse(r.1.3.max(r.1.1)));
+    let rows = spending_rows(b);
     let mut go = None;
     widgets::titled_card(
         ui,
@@ -258,7 +360,15 @@ fn spending_changes(ui: &mut Ui, b: &Books, shell: &mut Shell<'_>) {
                     theme::semibold(12.0),
                     p.muted,
                 );
-                for (code, (name, now, last, avg)) in &rows {
+                for SpendRow {
+                    code,
+                    name,
+                    now,
+                    last,
+                    avg,
+                    hot,
+                } in &rows
+                {
                     let (r, resp) = ui.allocate_exact_size(vec2(w, 28.0), Sense::click());
                     if resp.hovered() {
                         ui.painter().rect_filled(r, CornerRadius::same(4), p.hover);
@@ -271,11 +381,7 @@ fn spending_changes(ui: &mut Ui, b: &Books, shell: &mut Shell<'_>) {
                         p.text,
                         w - cw * 3.0 - 8.0,
                     );
-                    // Flag a category already running well above its average.
-                    let hot = *avg > Decimal::ZERO
-                        && Amount::checked_mul_rounded(*avg, Decimal::new(125, 2))
-                            .is_some_and(|limit| *now > limit);
-                    let vals = [(*now, hot), (*last, false), (*avg, false)];
+                    let vals = [(*now, *hot), (*last, false), (*avg, false)];
                     for (i, (v, flag)) in vals.iter().enumerate() {
                         let x = r.right() - cw * (2 - i) as f32 - 4.0;
                         ui.painter().text(
@@ -312,43 +418,19 @@ fn spending_changes(ui: &mut Ui, b: &Books, shell: &mut Shell<'_>) {
 
 fn by_customer(ui: &mut Ui, b: &Books) {
     let p = pal(ui.ctx());
-    let (ys, ye) = b.fiscal_ytd();
-    let mut by: BTreeMap<String, Decimal> = BTreeMap::new();
-    // An invoice an earlier version journaled may be past exact arithmetic:
-    // then the card says so instead of charting a wrong share.
-    let mut cant: Option<String> = None;
-    for id in 1..b.ledger.next_invoice_id() {
-        if let Some(inv) = b.ledger.get_invoice(id)
-            && inv.date >= ys
-            && inv.date <= ye
-        {
-            let who = b
-                .ledger
-                .get_customer(inv.customer_id)
-                .map(|c| c.name.clone())
-                .unwrap_or_default();
-            let sum = by.entry(who).or_default();
-            match inv.total().ok().and_then(|t| Amount::checked_add(*sum, t)) {
-                Some(t) => *sum = t,
-                None => cant = Some(format!("invoice {id}'s total can't be computed exactly")),
-            }
-        }
-    }
-    let total = rows_total(&by);
-    if total.is_none() && cant.is_none() {
-        cant = Some("the invoices' total can't be computed exactly".into());
-    }
-    let mut rows: Vec<(String, Decimal)> = by.into_iter().collect();
-    rows.sort_by_key(|r| std::cmp::Reverse(r.1));
+    let got = by_customer_rows(b);
     widgets::titled_card(
         ui,
         "Invoiced by customer, this year",
         |_| {},
         |ui| {
-            if let Some(why) = &cant {
-                widgets::empty(ui, icon::USERS, "Can't be computed", why);
-                return;
-            }
+            let (rows, total) = match &got {
+                Err(why) => {
+                    widgets::empty(ui, icon::USERS, "Can't be computed", why);
+                    return;
+                }
+                Ok((rows, total)) => (rows, *total),
+            };
             if rows.is_empty() {
                 widgets::empty(
                     ui,
@@ -358,7 +440,6 @@ fn by_customer(ui: &mut Ui, b: &Books) {
                 );
                 return;
             }
-            let total = total.unwrap_or_default();
             if let Some((top, v)) = rows.first() {
                 ui.label(
                     RichText::new(format!(
@@ -370,7 +451,7 @@ fn by_customer(ui: &mut Ui, b: &Books) {
                 );
                 ui.add_space(4.0);
             }
-            charts::hbars(ui, &rows, p.series[1]);
+            charts::hbars(ui, rows, p.series[1]);
         },
     );
 }
@@ -385,7 +466,6 @@ fn rows_total(by: &BTreeMap<String, Decimal>) -> Option<Decimal> {
 /// project.
 fn by_class(ui: &mut Ui, b: &Books, go: &mut Option<Route>) {
     let p = pal(ui.ctx());
-    let (ys, ye) = b.fiscal_ytd();
     let classes = b.ledger.list_classes();
     widgets::titled_card(
         ui,
@@ -401,16 +481,7 @@ fn by_class(ui: &mut Ui, b: &Books, go: &mut Option<Route>) {
                 );
                 return;
             }
-            let mut rows: Vec<(ledger_core::ClassId, String, Decimal)> = classes
-                .iter()
-                .filter_map(|c| {
-                    let pl = profit_and_loss_for_period(&b.ledger, ys, ye, Some(c.id)).ok()?;
-                    let net = sub_in_range(pl.total_revenue, pl.total_expenses);
-                    (!pl.total_revenue.is_zero() || !pl.total_expenses.is_zero())
-                        .then(|| (c.id, c.name.clone(), net))
-                })
-                .collect();
-            rows.sort_by_key(|r| std::cmp::Reverse(r.2));
+            let rows = by_class_rows(b);
             if rows.is_empty() {
                 widgets::empty(
                     ui,

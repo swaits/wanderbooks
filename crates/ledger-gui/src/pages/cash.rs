@@ -17,33 +17,195 @@ use ledger_core::kernel::Amount;
 use ledger_core::money::{add_in_range, neg, sub_in_range};
 use rust_decimal::Decimal;
 
+// ---- The page's model, shared by the egui and GPUI viewers: every number
+// either draws comes from here (ledger-core and the kernel), never from a
+// second copy of the arithmetic.
+
+/// Cash in and out of the cash accounts over the last 30 days.
+pub fn last_30_days(b: &Books) -> (Decimal, Decimal) {
+    let since = b.today - Days::new(30);
+    let flows = flows_by_interval(
+        &b.ledger,
+        &b.cash_accounts,
+        since + Days::new(1),
+        b.today,
+        Interval::Year,
+    );
+    flows.iter().fold((Decimal::ZERO, Decimal::ZERO), |a, f| {
+        (add_in_range(a.0, f.2), add_in_range(a.1, f.3))
+    })
+}
+
+/// The page's sentence.
+pub fn headline(b: &Books) -> String {
+    let (cin, cout) = last_30_days(b);
+    format!(
+        "{} across {}. In the last 30 days {} came in and {} went out.",
+        fmt::dollars(b.kpis.cash),
+        fmt::count(b.cash_accounts.len(), "account", "accounts"),
+        fmt::dollars(cin),
+        fmt::dollars(cout)
+    )
+}
+
+/// One cash or card account's tile.
+pub struct Tile {
+    pub account: u64,
+    pub card: bool,
+    pub label: String,
+    pub balance: Decimal,
+    /// The change over the last 30 days.
+    pub delta: Decimal,
+    /// The last 40 balances, oldest first.
+    pub spark: Vec<Decimal>,
+}
+
+impl Tile {
+    /// The line under the balance.
+    pub fn sub(&self) -> String {
+        if self.card {
+            "owed on the card".to_string()
+        } else if self.delta.is_zero() {
+            "no change in 30 days".to_string()
+        } else {
+            format!(
+                "{}{} in 30 days",
+                if self.delta > Decimal::ZERO { "+" } else { "" },
+                fmt::dollars(self.delta)
+            )
+        }
+    }
+}
+
+/// One tile per cash account, then per card account.
+pub fn tiles(b: &Books) -> Vec<Tile> {
+    let since = b.today - Days::new(30);
+    let mut all: Vec<(u64, bool)> = b.cash_accounts.iter().map(|a| (*a, false)).collect();
+    all.extend(b.card_accounts.iter().map(|a| (*a, true)));
+    all.into_iter()
+        .map(|(id, card)| {
+            let hist = balance_history(&b.ledger, &[id]);
+            let spark = hist.iter().rev().take(40).rev().map(|(_, v)| *v).collect();
+            let balance = b.balance_on(id, b.today);
+            let delta = sub_in_range(balance, b.balance_on(id, since));
+            Tile {
+                account: id,
+                card,
+                label: b.account_label(id),
+                balance,
+                delta,
+                spark,
+            }
+        })
+        .collect()
+}
+
+/// Money in and out of the cash accounts by month, over the last twelve
+/// months the books cover: (month start, in, out).
+pub fn months_in_out(b: &Books) -> Vec<(NaiveDate, Decimal, Decimal)> {
+    let first = b.kpis.first_entry.unwrap_or(b.today);
+    let (start, end) = b.trailing_months(12);
+    let start = start.max(interval_start(first, Interval::Month));
+    flows_by_interval(&b.ledger, &b.cash_accounts, start, end, Interval::Month)
+        .into_iter()
+        .map(|(s, _, i, o)| (s, i, o))
+        .collect()
+}
+
+/// Burn and runway, from the last three full months.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Runway {
+    /// No full month of books yet.
+    NeedsMonth,
+    /// The figures are past exact arithmetic (BS-entry-4).
+    TooLarge,
+    /// Cash is shrinking: the average net, the months left (None: past
+    /// exact arithmetic) and about when it runs out (None: beyond any
+    /// calendar date).
+    Burning {
+        net: Decimal,
+        months_left: Option<Decimal>,
+        out: Option<NaiveDate>,
+        months: usize,
+    },
+    /// Cash is growing (or flat).
+    Growing { net: Decimal, months: usize },
+}
+
+pub fn runway_of(b: &Books) -> Runway {
+    let ms = b.month_start();
+    let three = ms - chrono::Months::new(3);
+    let start = three.max(
+        b.kpis
+            .first_entry
+            .map_or(three, |f| interval_start(f, Interval::Month)),
+    );
+    let months = flows_by_interval(
+        &b.ledger,
+        &b.cash_accounts,
+        start,
+        ms - Days::new(1),
+        Interval::Month,
+    );
+    if months.is_empty() {
+        return Runway::NeedsMonth;
+    }
+    // Exact or refused: books near the arithmetic's limit show a note,
+    // never a crash (BS-entry-4).
+    let Some(net) = ledger_core::kernel::total_try(&months, |&(_, _, i, o)| {
+        ledger_core::kernel::Amount::checked_sub(i, o)
+    })
+    .and_then(|sum| Amount::checked_div(sum, Decimal::from(months.len() as u64))) else {
+        return Runway::TooLarge;
+    };
+    let net = fmt::round_display(net, 2);
+    let n = months.len();
+    if net < Decimal::ZERO {
+        // Checked: a sub-cent average (lines an earlier version booked)
+        // makes a runway past any calendar.
+        let months_left =
+            Amount::checked_div(b.kpis.cash, neg(net)).map(|m| fmt::round_display(m, 1));
+        let out = months_left
+            .and_then(|m| Amount::checked_mul(m, Decimal::from(30)))
+            .and_then(|d| u64::try_from(d).ok())
+            .and_then(|d| b.today.checked_add_days(Days::new(d)));
+        Runway::Burning {
+            net,
+            months_left,
+            out,
+            months: n,
+        }
+    } else {
+        Runway::Growing { net, months: n }
+    }
+}
+
+/// The line under the runway: how it is worked out.
+pub fn runway_note(b: &Books, months: usize) -> String {
+    format!(
+        "Cash in minus cash out of {}, averaged over the last {} (owner contributions and draws included: this is what the bank sees).",
+        b.cash_accounts
+            .iter()
+            .map(|a| b.account_name(*a))
+            .collect::<Vec<_>>()
+            .join(" and "),
+        fmt::count(months, "full month", "full months")
+    )
+}
+
+/// A signed amount with a plus when positive.
+pub fn signed_dollars(net: Decimal) -> String {
+    format!(
+        "{}{}",
+        if net > Decimal::ZERO { "+" } else { "" },
+        fmt::dollars(net)
+    )
+}
+
 pub fn show(ui: &mut Ui, b: &Books, shell: &mut Shell<'_>) {
     let p = pal(ui.ctx());
     page(ui, "cash", |ui| {
-        let k = &b.kpis;
-        let since = b.today - Days::new(30);
-        let flows = flows_by_interval(
-            &b.ledger,
-            &b.cash_accounts,
-            since + Days::new(1),
-            b.today,
-            Interval::Year,
-        );
-        let (cin, cout): (Decimal, Decimal) =
-            flows.iter().fold((Decimal::ZERO, Decimal::ZERO), |a, f| {
-                (add_in_range(a.0, f.2), add_in_range(a.1, f.3))
-            });
-        widgets::page_header(
-            ui,
-            "Cash",
-            &format!(
-                "{} across {}. In the last 30 days {} came in and {} went out.",
-                fmt::dollars(k.cash),
-                fmt::count(b.cash_accounts.len(), "account", "accounts"),
-                fmt::dollars(cin),
-                fmt::dollars(cout)
-            ),
-        );
+        widgets::page_header(ui, "Cash", &headline(b));
         if b.cash_accounts.is_empty() {
             widgets::card(ui, |ui| {
                 widgets::empty(
@@ -56,47 +218,30 @@ pub fn show(ui: &mut Ui, b: &Books, shell: &mut Shell<'_>) {
             return;
         }
         // One tile per cash and card account.
-        let mut tiles: Vec<(u64, bool)> = b.cash_accounts.iter().map(|a| (*a, false)).collect();
-        tiles.extend(b.card_accounts.iter().map(|a| (*a, true)));
+        let tiles = tiles(b);
         // Up to four across, fewer when the window is narrow.
         let n = tiles.len().clamp(1, 4);
         let n = widgets::fit_columns(ui.available_width(), 200.0, 16.0, n);
         for row in tiles.chunks(n) {
             columns(ui, 0.0, &vec![1.0; n], |i, ui| {
-                let Some((id, is_card)) = row.get(i) else {
+                let Some(t) = row.get(i) else {
                     return;
                 };
-                let hist = balance_history(&b.ledger, &[*id]);
-                let spark: Vec<f64> = hist
+                let spark: Vec<f64> = t
+                    .spark
                     .iter()
-                    .rev()
-                    .take(40)
-                    .rev()
-                    .map(|(_, v)| (*v).try_into().unwrap_or(0.0))
+                    .map(|v| (*v).try_into().unwrap_or(0.0))
                     .collect();
-                let bal = b.balance_on(*id, b.today);
-                let ago = b.balance_on(*id, since);
-                let delta = sub_in_range(bal, ago);
                 let r = widgets::kpi(
                     ui,
                     widgets::Kpi {
-                        label: &b.account_label(*id),
-                        value: fmt::dollars(bal),
+                        label: &t.label,
+                        value: fmt::dollars(t.balance),
                         sub: Some((
-                            if *is_card {
-                                "owed on the card".to_string()
-                            } else if delta.is_zero() {
-                                "no change in 30 days".to_string()
-                            } else {
-                                format!(
-                                    "{}{} in 30 days",
-                                    if delta > Decimal::ZERO { "+" } else { "" },
-                                    fmt::dollars(delta)
-                                )
-                            },
-                            if *is_card || delta.is_zero() {
+                            t.sub(),
+                            if t.card || t.delta.is_zero() {
                                 p.muted
-                            } else if delta > Decimal::ZERO {
+                            } else if t.delta > Decimal::ZERO {
                                 p.positive
                             } else {
                                 p.negative
@@ -108,13 +253,10 @@ pub fn show(ui: &mut Ui, b: &Books, shell: &mut Shell<'_>) {
                 );
                 if r.interact(Sense::click()).clicked() {
                     shell.state.accounts.range = crate::pages::accounts::RegisterRange::Default;
-                    shell.go(Route::Account(*id));
+                    shell.go(Route::Account(t.account));
                 }
             });
         }
-        let first = k.first_entry.unwrap_or(b.today);
-        let (start, end) = b.trailing_months(12);
-        let start = start.max(interval_start(first, Interval::Month));
         columns(ui, 980.0, &[3.0, 2.0], |i, ui| match i {
             0 => {
                 widgets::titled_card(
@@ -125,8 +267,7 @@ pub fn show(ui: &mut Ui, b: &Books, shell: &mut Shell<'_>) {
                 );
             }
             _ => {
-                let months =
-                    flows_by_interval(&b.ledger, &b.cash_accounts, start, end, Interval::Month);
+                let months = months_in_out(b);
                 widgets::titled_card(
                     ui,
                     "Money in and out by month",
@@ -134,7 +275,7 @@ pub fn show(ui: &mut Ui, b: &Books, shell: &mut Shell<'_>) {
                     |ui| {
                         let groups: Vec<BarGroup> = months
                             .iter()
-                            .map(|(s, _, i, o)| BarGroup {
+                            .map(|(s, i, o)| BarGroup {
                                 label: s.format("%b").to_string(),
                                 values: vec![*i, *o],
                                 year: None,
@@ -160,39 +301,25 @@ pub fn show(ui: &mut Ui, b: &Books, shell: &mut Shell<'_>) {
 
 fn runway(ui: &mut Ui, b: &Books) {
     let p = pal(ui.ctx());
-    let ms = b.month_start();
-    let three = ms - chrono::Months::new(3);
-    let start = three.max(
-        b.kpis
-            .first_entry
-            .map_or(three, |f| interval_start(f, Interval::Month)),
-    );
-    let months = flows_by_interval(
-        &b.ledger,
-        &b.cash_accounts,
-        start,
-        ms - Days::new(1),
-        Interval::Month,
-    );
     widgets::titled_card(
         ui,
         "Burn and runway",
         |_| {},
         |ui| {
-            if months.is_empty() {
-                ui.label(RichText::new("Needs at least one full month of books.").color(p.muted));
-                return;
-            }
-            // Exact or refused: books near the arithmetic's limit show a
-            // note, never a crash (BS-entry-4).
-            let Some(net) = ledger_core::kernel::total_try(&months, |&(_, _, i, o)| {
-                ledger_core::kernel::Amount::checked_sub(i, o)
-            })
-            .and_then(|sum| Amount::checked_div(sum, Decimal::from(months.len() as u64))) else {
-                ui.label(RichText::new("The figures are too large to compute.").color(p.muted));
-                return;
+            let r = runway_of(b);
+            let n = match &r {
+                Runway::NeedsMonth => {
+                    ui.label(
+                        RichText::new("Needs at least one full month of books.").color(p.muted),
+                    );
+                    return;
+                }
+                Runway::TooLarge => {
+                    ui.label(RichText::new("The figures are too large to compute.").color(p.muted));
+                    return;
+                }
+                Runway::Burning { months, .. } | Runway::Growing { months, .. } => *months,
             };
-            let net = fmt::round_display(net, 2);
             let big = |ui: &mut Ui, label: &str, value: String, color| {
                 ui.vertical(|ui| {
                     ui.label(
@@ -207,31 +334,20 @@ fn runway(ui: &mut Ui, b: &Books) {
                     );
                 });
             };
-            ui.horizontal(|ui| {
-                big(
-                    ui,
-                    "Average monthly net cash flow",
-                    format!(
-                        "{}{}",
-                        if net > Decimal::ZERO { "+" } else { "" },
-                        fmt::dollars(net)
-                    ),
-                    if net >= Decimal::ZERO {
-                        p.positive
-                    } else {
-                        p.negative
-                    },
-                );
-                ui.add_space(32.0);
-                if net < Decimal::ZERO {
-                    // Checked: a sub-cent average (lines an earlier version
-                    // booked) makes a runway past any calendar.
-                    let months_left = Amount::checked_div(b.kpis.cash, neg(net))
-                        .map(|m| fmt::round_display(m, 1));
-                    let out = months_left
-                        .and_then(|m| Amount::checked_mul(m, Decimal::from(30)))
-                        .and_then(|d| u64::try_from(d).ok())
-                        .and_then(|d| b.today.checked_add_days(Days::new(d)));
+            ui.horizontal(|ui| match &r {
+                Runway::Burning {
+                    net,
+                    months_left,
+                    out,
+                    ..
+                } => {
+                    big(
+                        ui,
+                        "Average monthly net cash flow",
+                        signed_dollars(*net),
+                        p.negative,
+                    );
+                    ui.add_space(32.0);
                     big(
                         ui,
                         "Runway",
@@ -246,20 +362,25 @@ fn runway(ui: &mut Ui, b: &Books) {
                         out.map_or_else(|| "beyond any calendar date".into(), fmt::month),
                         p.warning,
                     );
-                } else {
+                }
+                Runway::Growing { net, .. } => {
+                    big(
+                        ui,
+                        "Average monthly net cash flow",
+                        signed_dollars(*net),
+                        p.positive,
+                    );
+                    ui.add_space(32.0);
                     big(ui, "Runway", "Cash is growing".into(), p.positive);
                 }
+                _ => {}
             });
             ui.add_space(8.0);
             ui.label(
-            RichText::new(format!(
-                "Cash in minus cash out of {}, averaged over the last {} (owner contributions and draws included: this is what the bank sees).",
-                b.cash_accounts.iter().map(|a| b.account_name(*a)).collect::<Vec<_>>().join(" and "),
-                fmt::count(months.len(), "full month", "full months")
-            ))
-            .font(theme::regular(12.0))
-            .color(p.faint),
-        );
+                RichText::new(runway_note(b, n))
+                    .font(theme::regular(12.0))
+                    .color(p.faint),
+            );
         },
     );
 }
@@ -298,17 +419,19 @@ fn occurrences_from(
         .collect()
 }
 
-struct Upcoming {
-    date: NaiveDate,
-    label: String,
+/// Something due in the next 45 days.
+pub struct Upcoming {
+    pub date: NaiveDate,
+    pub label: String,
     /// None: it can't be computed exactly (a recurring template or a
     /// document an earlier version journaled, past exact arithmetic).
-    amount: Option<Decimal>,
-    route: Option<Route>,
+    pub amount: Option<Decimal>,
+    pub route: Option<Route>,
 }
 
-fn coming_up(ui: &mut Ui, b: &Books, shell: &mut Shell<'_>) {
-    let p = pal(ui.ctx());
+/// Open invoices and bills, and recurring entries due in the next 45
+/// days, by date.
+pub fn upcoming(b: &Books) -> Vec<Upcoming> {
     let horizon = b.today + Days::new(45);
     let mut items: Vec<Upcoming> = Vec::new();
     for r in b.ledger.recurring_entries() {
@@ -382,6 +505,27 @@ fn coming_up(ui: &mut Ui, b: &Books, shell: &mut Shell<'_>) {
         });
     }
     items.sort_by_key(|i| i.date);
+    items
+}
+
+/// What the upcoming items bring in and take out; None: an item, or the
+/// sum, can't be computed exactly.
+pub fn upcoming_totals(items: &[Upcoming]) -> (Option<Decimal>, Option<Decimal>) {
+    items.iter().fold(
+        (Some(Decimal::ZERO), Some(Decimal::ZERO)),
+        |(inflow, outflow), i| match i.amount {
+            Some(a) if a > Decimal::ZERO => {
+                (inflow.and_then(|x| Amount::checked_add(x, a)), outflow)
+            }
+            Some(a) => (inflow, outflow.and_then(|x| Amount::checked_sub(x, a))),
+            None => (None, None),
+        },
+    )
+}
+
+fn coming_up(ui: &mut Ui, b: &Books, shell: &mut Shell<'_>) {
+    let p = pal(ui.ctx());
+    let items = upcoming(b);
     let mut go = None;
     widgets::titled_card(
         ui,
@@ -403,17 +547,7 @@ fn coming_up(ui: &mut Ui, b: &Books, shell: &mut Shell<'_>) {
                 );
                 return;
             }
-            // None: an item, or the sum, can't be computed exactly.
-            let (inflow, outflow) = items.iter().fold(
-                (Some(Decimal::ZERO), Some(Decimal::ZERO)),
-                |(inflow, outflow), i| match i.amount {
-                    Some(a) if a > Decimal::ZERO => {
-                        (inflow.and_then(|x| Amount::checked_add(x, a)), outflow)
-                    }
-                    Some(a) => (inflow, outflow.and_then(|x| Amount::checked_sub(x, a))),
-                    None => (None, None),
-                },
-            );
+            let (inflow, outflow) = upcoming_totals(&items);
             ui.label(
                 RichText::new(format!(
                     "Expected in {} · expected out {}",
@@ -474,8 +608,8 @@ fn coming_up(ui: &mut Ui, b: &Books, shell: &mut Shell<'_>) {
     }
 }
 
-fn biggest_outflows(ui: &mut Ui, b: &Books, shell: &mut Shell<'_>) {
-    let p = pal(ui.ctx());
+/// The eight biggest payments out of cash in the last 30 days.
+pub fn biggest_outflows_of(b: &Books) -> Vec<&crate::books::EntryInfo> {
     let since = b.today - Days::new(30);
     let mut out: Vec<&crate::books::EntryInfo> = b
         .entries
@@ -488,6 +622,12 @@ fn biggest_outflows(ui: &mut Ui, b: &Books, shell: &mut Shell<'_>) {
         .collect();
     out.sort_by_key(|e| e.cash_effect);
     out.truncate(8);
+    out
+}
+
+fn biggest_outflows(ui: &mut Ui, b: &Books, shell: &mut Shell<'_>) {
+    let p = pal(ui.ctx());
+    let out = biggest_outflows_of(b);
     let mut go = None;
     widgets::titled_card(
         ui,

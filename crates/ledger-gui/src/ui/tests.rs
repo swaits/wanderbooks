@@ -73,11 +73,7 @@ fn every_overview_interaction_on_the_demo_books(cx: &mut TestAppContext) {
     ] {
         click(cx, sel);
         assert_eq!(route(&view, cx), to, "{sel}");
-        assert_eq!(
-            cx.debug_bounds("unported").is_some(),
-            !matches!(to, Route::Reports(_)),
-            "{sel}: an unported page says so; reports are ported"
-        );
+        assert!(cx.debug_bounds("unported").is_none(), "{sel}: {to:?}");
         click(cx, "nav-back");
         assert_eq!(route(&view, cx), Route::Overview);
     }

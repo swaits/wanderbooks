@@ -12,7 +12,7 @@
 
 use super::app::WbApp;
 use super::theme::Palette;
-use super::{kit, overview, reports};
+use super::{accounts, capital, cash, kit, overview, profit, reconciliation, reports};
 use crate::books::Books;
 use crate::nav::Route;
 use gpui::{AnyElement, Context, IntoElement};
@@ -47,6 +47,10 @@ pub struct PageState {
     /// The dates an account's register opens on: a report's drill-down
     /// sets them (egui: PageState.accounts.range).
     pub account_range: crate::pages::accounts::RegisterRange,
+    /// The chart's and the register's toggles, copies and copy menu.
+    pub accounts: accounts::State,
+    /// The party page's capital card.
+    pub capital: capital::State,
 }
 
 /// The page for `pc.route`. Routes not ported yet say so (ui/app.rs
@@ -55,6 +59,11 @@ pub fn render(pc: &PageCx<'_>, cx: &mut Context<WbApp>) -> AnyElement {
     match pc.route {
         Route::Overview => overview::render(pc, cx),
         Route::Reports(k) => reports::render(pc, *k, cx),
+        Route::Cash => cash::render(pc, cx),
+        Route::Profit => profit::render(pc, cx),
+        Route::Accounts => accounts::render_chart(pc, cx),
+        Route::Account(id) => accounts::render_account(pc, *id, cx),
+        Route::Reconciliation(id) => reconciliation::render(pc, *id, cx),
         r => kit::unported(&title(r, Some(pc.books)), &pc.p).into_any_element(),
     }
 }

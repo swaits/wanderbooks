@@ -1,24 +1,17 @@
 //! Cash: what's in the bank, where it's been going, how long it lasts, and
 //! what's coming in and out next.
 
-use super::{columns, page};
-use crate::app::Shell;
 use crate::books::Books;
-use crate::charts::{self, BarGroup};
 use crate::fmt;
 use crate::nav::Route;
-use crate::theme::{self, pal};
-use crate::widgets;
 use chrono::{Datelike, Days, NaiveDate};
-use egui::{CornerRadius, RichText, Sense, Ui, vec2};
-use egui_phosphor::regular as icon;
 use ledger_core::analysis::{Interval, balance_history, flows_by_interval, interval_start};
 use ledger_core::kernel::Amount;
 use ledger_core::money::{add_in_range, neg, sub_in_range};
 use rust_decimal::Decimal;
 
-// ---- The page's model, shared by the egui and GPUI viewers: every number
-// either draws comes from here (ledger-core and the kernel), never from a
+// ---- The page's model, every number it draws
+// comes from here (ledger-core and the kernel), never from a
 // second copy of the arithmetic.
 
 /// Cash in and out of the cash accounts over the last 30 days.
@@ -202,189 +195,6 @@ pub fn signed_dollars(net: Decimal) -> String {
     )
 }
 
-pub fn show(ui: &mut Ui, b: &Books, shell: &mut Shell<'_>) {
-    let p = pal(ui.ctx());
-    page(ui, "cash", |ui| {
-        widgets::page_header(ui, "Cash", &headline(b));
-        if b.cash_accounts.is_empty() {
-            widgets::card(ui, |ui| {
-                widgets::empty(
-                    ui,
-                    icon::BANK,
-                    "No cash accounts found",
-                    "Name an asset account \"checking\", \"savings\", or \"cash\", or ask your assistant to set the books' cash accounts.",
-                )
-            });
-            return;
-        }
-        // One tile per cash and card account.
-        let tiles = tiles(b);
-        // Up to four across, fewer when the window is narrow.
-        let n = tiles.len().clamp(1, 4);
-        let n = widgets::fit_columns(ui.available_width(), 200.0, 16.0, n);
-        for row in tiles.chunks(n) {
-            columns(ui, 0.0, &vec![1.0; n], |i, ui| {
-                let Some(t) = row.get(i) else {
-                    return;
-                };
-                let spark: Vec<f64> = t
-                    .spark
-                    .iter()
-                    .map(|v| (*v).try_into().unwrap_or(0.0))
-                    .collect();
-                let r = widgets::kpi(
-                    ui,
-                    widgets::Kpi {
-                        label: &t.label,
-                        value: fmt::dollars(t.balance),
-                        sub: Some((
-                            t.sub(),
-                            if t.card || t.delta.is_zero() {
-                                p.muted
-                            } else if t.delta > Decimal::ZERO {
-                                p.positive
-                            } else {
-                                p.negative
-                            },
-                        )),
-                        spark: (spark.len() > 1).then_some(&spark[..]),
-                        how: "",
-                    },
-                );
-                if r.interact(Sense::click()).clicked() {
-                    shell.state.accounts.range = crate::pages::accounts::RegisterRange::Default;
-                    shell.go(Route::Account(t.account));
-                }
-            });
-        }
-        columns(ui, 980.0, &[3.0, 2.0], |i, ui| match i {
-            0 => {
-                widgets::titled_card(
-                    ui,
-                    "Cash balance",
-                    |_| {},
-                    |ui| charts::balance_line(ui, &b.cash_history(), b.today, 240.0),
-                );
-            }
-            _ => {
-                let months = months_in_out(b);
-                widgets::titled_card(
-                    ui,
-                    "Money in and out by month",
-                    |_| {},
-                    |ui| {
-                        let groups: Vec<BarGroup> = months
-                            .iter()
-                            .map(|(s, i, o)| BarGroup {
-                                label: s.format("%b").to_string(),
-                                values: vec![*i, *o],
-                                year: None,
-                            })
-                            .collect();
-                        charts::bar_chart(
-                            ui,
-                            &groups,
-                            &[("In", p.series[1]), ("Out", p.series[2])],
-                            210.0,
-                        );
-                    },
-                );
-            }
-        });
-        columns(ui, 980.0, &[1.0, 1.0], |i, ui| match i {
-            0 => runway(ui, b),
-            _ => coming_up(ui, b, shell),
-        });
-        biggest_outflows(ui, b, shell);
-    });
-}
-
-fn runway(ui: &mut Ui, b: &Books) {
-    let p = pal(ui.ctx());
-    widgets::titled_card(
-        ui,
-        "Burn and runway",
-        |_| {},
-        |ui| {
-            let r = runway_of(b);
-            let n = match &r {
-                Runway::NeedsMonth => {
-                    ui.label(
-                        RichText::new("Needs at least one full month of books.").color(p.muted),
-                    );
-                    return;
-                }
-                Runway::TooLarge => {
-                    ui.label(RichText::new("The figures are too large to compute.").color(p.muted));
-                    return;
-                }
-                Runway::Burning { months, .. } | Runway::Growing { months, .. } => *months,
-            };
-            let big = |ui: &mut Ui, label: &str, value: String, color| {
-                ui.vertical(|ui| {
-                    ui.label(
-                        RichText::new(label)
-                            .font(theme::regular(12.5))
-                            .color(p.muted),
-                    );
-                    ui.label(
-                        RichText::new(value)
-                            .font(theme::semibold(22.0))
-                            .color(color),
-                    );
-                });
-            };
-            ui.horizontal(|ui| match &r {
-                Runway::Burning {
-                    net,
-                    months_left,
-                    out,
-                    ..
-                } => {
-                    big(
-                        ui,
-                        "Average monthly net cash flow",
-                        signed_dollars(*net),
-                        p.negative,
-                    );
-                    ui.add_space(32.0);
-                    big(
-                        ui,
-                        "Runway",
-                        months_left
-                            .map_or_else(|| fmt::CANT_COMPUTE.into(), |m| format!("{m} months")),
-                        p.text,
-                    );
-                    ui.add_space(32.0);
-                    big(
-                        ui,
-                        "Cash runs out around",
-                        out.map_or_else(|| "beyond any calendar date".into(), fmt::month),
-                        p.warning,
-                    );
-                }
-                Runway::Growing { net, .. } => {
-                    big(
-                        ui,
-                        "Average monthly net cash flow",
-                        signed_dollars(*net),
-                        p.positive,
-                    );
-                    ui.add_space(32.0);
-                    big(ui, "Runway", "Cash is growing".into(), p.positive);
-                }
-                _ => {}
-            });
-            ui.add_space(8.0);
-            ui.label(
-                RichText::new(runway_note(b, n))
-                    .font(theme::regular(12.0))
-                    .color(p.faint),
-            );
-        },
-    );
-}
-
 /// A recurring entry's ungenerated occurrences dated `from..=to` (and on
 /// or before its end), found from the occurrence just before `from`
 /// rather than walking from its start: a weekly entry an earlier version
@@ -523,91 +333,6 @@ pub fn upcoming_totals(items: &[Upcoming]) -> (Option<Decimal>, Option<Decimal>)
     )
 }
 
-fn coming_up(ui: &mut Ui, b: &Books, shell: &mut Shell<'_>) {
-    let p = pal(ui.ctx());
-    let items = upcoming(b);
-    let mut go = None;
-    widgets::titled_card(
-        ui,
-        "Coming up",
-        |ui| {
-            ui.label(
-                RichText::new("open invoices, bills, recurring")
-                    .font(theme::regular(12.0))
-                    .color(p.muted),
-            );
-        },
-        |ui| {
-            if items.is_empty() {
-                widgets::empty(
-                    ui,
-                    icon::CALENDAR_CHECK,
-                    "Nothing scheduled",
-                    "No open invoices, bills, or recurring entries due soon.",
-                );
-                return;
-            }
-            let (inflow, outflow) = upcoming_totals(&items);
-            ui.label(
-                RichText::new(format!(
-                    "Expected in {} · expected out {}",
-                    fmt::dollars_or(inflow),
-                    fmt::dollars_or(outflow)
-                ))
-                .font(theme::semibold(13.0)),
-            );
-            ui.add_space(6.0);
-            egui::ScrollArea::vertical()
-                .id_salt("upcoming")
-                .max_height(220.0)
-                .show(ui, |ui| {
-                    for it in &items {
-                        let (r, resp) = ui
-                            .allocate_exact_size(vec2(ui.available_width(), 28.0), Sense::click());
-                        if resp.hovered() {
-                            ui.painter().rect_filled(r, CornerRadius::same(6), p.hover);
-                        }
-                        let late = it.date < b.today;
-                        ui.painter().text(
-                            r.left_center() + vec2(6.0, 0.0),
-                            egui::Align2::LEFT_CENTER,
-                            fmt::date_short(it.date),
-                            theme::regular(12.5),
-                            if late { p.negative } else { p.muted },
-                        );
-                        widgets::clipped_text(
-                            ui.painter(),
-                            r.left_center() + vec2(70.0, 0.0),
-                            &it.label,
-                            theme::regular(13.0),
-                            p.text,
-                            r.width() - 70.0 - 130.0,
-                        );
-                        let (txt, c) = match it.amount {
-                            Some(a) if a > Decimal::ZERO => {
-                                (format!("+{}", fmt::money(a)), p.positive)
-                            }
-                            a => (fmt::money_or(a), p.text),
-                        };
-                        ui.painter().text(
-                            r.right_center() - vec2(6.0, 0.0),
-                            egui::Align2::RIGHT_CENTER,
-                            txt,
-                            theme::semibold(13.0),
-                            c,
-                        );
-                        if resp.clicked() {
-                            go = it.route.clone();
-                        }
-                    }
-                });
-        },
-    );
-    if let Some(r) = go {
-        shell.go(r);
-    }
-}
-
 /// The eight biggest payments out of cash in the last 30 days.
 pub fn biggest_outflows_of(b: &Books) -> Vec<&crate::books::EntryInfo> {
     let since = b.today - Days::new(30);
@@ -623,57 +348,6 @@ pub fn biggest_outflows_of(b: &Books) -> Vec<&crate::books::EntryInfo> {
     out.sort_by_key(|e| e.cash_effect);
     out.truncate(8);
     out
-}
-
-fn biggest_outflows(ui: &mut Ui, b: &Books, shell: &mut Shell<'_>) {
-    let p = pal(ui.ctx());
-    let out = biggest_outflows_of(b);
-    let mut go = None;
-    widgets::titled_card(
-        ui,
-        "Biggest payments, last 30 days",
-        |_| {},
-        |ui| {
-            if out.is_empty() {
-                widgets::empty(ui, icon::ARROW_UP_RIGHT, "No payments", "");
-            }
-            for e in &out {
-                let (r, resp) =
-                    ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::click());
-                if resp.hovered() {
-                    ui.painter().rect_filled(r, CornerRadius::same(6), p.hover);
-                }
-                ui.painter().text(
-                    r.left_center() + vec2(6.0, 0.0),
-                    egui::Align2::LEFT_CENTER,
-                    fmt::date_short(e.date),
-                    theme::regular(12.5),
-                    p.muted,
-                );
-                widgets::clipped_text(
-                    ui.painter(),
-                    r.left_center() + vec2(70.0, 0.0),
-                    &e.description,
-                    theme::regular(13.0),
-                    p.text,
-                    r.width() - 70.0 - 130.0,
-                );
-                ui.painter().text(
-                    r.right_center() - vec2(6.0, 0.0),
-                    egui::Align2::RIGHT_CENTER,
-                    fmt::money_or(e.cash_effect),
-                    theme::semibold(13.0),
-                    p.text,
-                );
-                if resp.clicked() {
-                    go = Some(e.id);
-                }
-            }
-        },
-    );
-    if let Some(id) = go {
-        shell.go(Route::Entry(id));
-    }
 }
 
 #[cfg(test)]
@@ -751,13 +425,9 @@ mod tests {
         assert!(got.iter().all(|x| x.weekday() == NaiveDate::MIN.weekday()));
     }
 
-    /// The cash page's burn and runway, from the last three full months:
-    /// burning $1,000.00 a month on $7,000.00 is a 7-month runway, out
-    /// around May 2027 (210 days from Oct 15); an average of zero is cash
-    /// growing, not a runway past any date.
     #[test]
     fn runway_is_cash_over_the_average_burn() {
-        use crate::test_support::{Build, find, render};
+        use crate::test_support::Build;
         let mut b = Build::new("runway");
         let (cash, capital, rent) = (b.cash, b.capital, b.rent);
         b.post(d(2026, 1, 2), cash, capital, 1_000_000);
@@ -765,12 +435,20 @@ mod tests {
             b.post(d(2026, m, 10), rent, cash, 100_000);
         }
         let (_dir, books) = b.books();
-        let (texts, p) = render(books, Route::Cash, |_| {});
-        let net = find(&texts, &fmt::dollars(Decimal::new(-100_000, 2)));
-        assert_eq!(net.color, p.negative);
-        find(&texts, "Runway");
-        find(&texts, "7 months");
-        find(&texts, "May 2027");
+        let Runway::Burning { net, out, .. } = runway_of(&books) else {
+            panic!("{:?}", runway_of(&books));
+        };
+        assert_eq!(net, Decimal::new(-100_000, 2));
+        let out = out.expect("a date");
+        assert_eq!((out.year(), out.month()), (2027, 5));
+        let Runway::Burning {
+            months_left: Some(left),
+            ..
+        } = runway_of(&books)
+        else {
+            panic!("months left");
+        };
+        assert_eq!(left.trunc(), Decimal::new(7, 0));
         // Zero on average: growing (July out, August in, September quiet).
         let mut b = Build::new("runway-flat");
         let (cash, capital, rent) = (b.cash, b.capital, b.rent);
@@ -778,21 +456,12 @@ mod tests {
         b.post(d(2026, 7, 10), rent, cash, 100_000);
         b.post(d(2026, 8, 10), cash, capital, 100_000);
         let (_dir, books) = b.books();
-        let (texts, p) = render(books, Route::Cash, |_| {});
-        assert_eq!(find(&texts, "Cash is growing").color, p.positive);
-        assert!(!crate::test_support::has(
-            &texts,
-            "beyond any calendar date"
-        ));
+        assert!(matches!(runway_of(&books), Runway::Growing { .. }));
     }
 
-    /// "Coming up" lists recurring cash (its cash lines' sign: rent paid
-    /// out is negative, a recurring entry moving no cash zero, never
-    /// "+0.00"), open invoices (overdue only when due before today) and
-    /// open bills (negative), sorted by date, with the expected in and out.
     #[test]
     fn coming_up_is_what_cash_expects() {
-        use crate::test_support::{Build, cents, find, has, render};
+        use crate::test_support::{Build, cents};
         use ledger_core::arap::DocumentLine;
         use ledger_core::{AccountType, Currency, Frequency, Money, NewRecurring, Side};
         let mut b = Build::new("coming-up");
@@ -832,31 +501,36 @@ mod tests {
         b.s.create_bill(supplier, d(2026, 10, 1), d(2026, 11, 5), line(30_000))
             .unwrap();
         let (_dir, books) = b.books();
-        let (texts, p) = render(books, Route::Cash, |_| {});
-        find(&texts, "Coming up");
-        find(&texts, "Invoice 1 from Acme \u{2014} overdue");
-        find(&texts, "Invoice 2 from Beta");
-        find(&texts, "Bill 1 to Supplier");
-        find(
-            &texts,
-            "Expected in $1,400.00 \u{b7} expected out $1,300.00",
+        let up = upcoming(&books);
+        let amount = |label: &str| {
+            up.iter()
+                .find(|u| u.label == label)
+                .unwrap_or_else(|| {
+                    panic!(
+                        "{label}: {up:?}",
+                        up = up.iter().map(|u| &u.label).collect::<Vec<_>>()
+                    )
+                })
+                .amount
+        };
+        assert_eq!(
+            amount("Invoice 1 from Acme \u{2014} overdue"),
+            Some(cents(120_000))
         );
-        let plus = |c: i64| format!("+{}", fmt::money(cents(c)));
-        assert_eq!(find(&texts, &plus(120_000)).color, p.positive);
-        assert_eq!(find(&texts, &plus(20_000)).color, p.positive);
-        assert_eq!(find(&texts, &fmt::money(cents(-50_000))).color, p.text);
-        assert_eq!(find(&texts, &fmt::money(cents(-30_000))).color, p.text);
-        assert_eq!(find(&texts, &fmt::money(Decimal::ZERO)).color, p.text);
-        assert!(!has(&texts, &plus(0)));
-        assert!(!has(&texts, &plus(50_000)));
-        assert!(!has(&texts, &plus(30_000)));
+        assert_eq!(amount("Invoice 2 from Beta"), Some(cents(20_000)));
+        assert_eq!(amount("Bill 1 to Supplier"), Some(cents(-30_000)));
+        assert_eq!(amount("Rent (recurring)"), Some(cents(-50_000)));
+        assert_eq!(amount("Accrual (recurring)"), Some(Decimal::ZERO));
+        assert!(up.windows(2).all(|w| w[0].date <= w[1].date));
+        assert_eq!(
+            upcoming_totals(&up),
+            (Some(cents(140_000)), Some(cents(130_000)))
+        );
     }
 
-    /// "Biggest payments": posted entries of the last 30 days that took
-    /// cash out, never older ones, deposits, or drafts.
     #[test]
     fn biggest_payments_are_recent_posted_outflows() {
-        use crate::test_support::{Build, find, has, render};
+        use crate::test_support::Build;
         let mut b = Build::new("outflows");
         let (cash, capital, rent) = (b.cash, b.capital, b.rent);
         b.post_as("Opening", d(2026, 1, 2), cash, capital, 1_000_000);
@@ -869,9 +543,11 @@ mod tests {
         // An expense the owner paid: no cash out.
         b.post_as("Owner paid", d(2026, 10, 12), rent, capital, 4_000);
         let (_dir, books) = b.books();
-        let (texts, _) = render(books, Route::Cash, |_| {});
-        find(&texts, "Biggest payments, last 30 days");
-        find(&texts, "October rent");
+        let names: Vec<&str> = biggest_outflows_of(&books)
+            .iter()
+            .map(|e| e.description.as_str())
+            .collect();
+        assert!(names.contains(&"October rent"), "{names:?}");
         for gone in [
             "Old rent",
             "Deposit",
@@ -879,7 +555,7 @@ mod tests {
             "Edge payment",
             "Owner paid",
         ] {
-            assert!(!has(&texts, gone), "{gone}");
+            assert!(!names.contains(&gone), "{gone}");
         }
     }
 }

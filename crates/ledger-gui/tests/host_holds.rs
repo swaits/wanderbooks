@@ -177,13 +177,23 @@ fn a_start_refused_for_another_reason_offers_no_button() {
     assert_eq!(owner.said(), ["start"]);
 }
 
+#[cfg(feature = "gpui-tests")]
+#[path = "support/gpui_owner.rs"]
+mod gpui_owner;
 /// The window itself: the notice shows the button, pressing it asks the
 /// host to close, and the notice goes once the server has started.
-#[test]
-fn the_notice_in_the_window_has_the_button_and_it_goes_when_the_server_starts() {
-    use egui_kittest::Harness;
-    use egui_kittest::kittest::Queryable;
-    use ledger_gui::{App, Start};
+#[cfg(feature = "gpui-tests")]
+#[path = "support/gpui.rs"]
+mod gpui_support;
+
+#[cfg(feature = "gpui-tests")]
+#[gpui::test]
+fn the_notice_in_the_window_has_the_button_and_it_goes_when_the_server_starts(
+    cx: &mut gpui::TestAppContext,
+) {
+    use gpui::{px, size};
+    use ledger_gui::Start;
+    use ledger_gui::ui::Launch;
     use ledger_store::root::{BookId, Root};
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path().join("home");
@@ -202,40 +212,33 @@ fn the_notice_in_the_window_has_the_button_and_it_goes_when_the_server_starts() 
     };
     let owner = Held::new(true);
     let for_app: Arc<dyn Owner> = owner.clone();
-    let mut h = Harness::builder()
-        .with_size(egui::vec2(1000.0, 700.0))
-        .build_eframe(move |cc| {
-            App::start_with_owner(
-                &cc.egui_ctx,
-                &|_| None,
-                Start::Restore { root, fallback },
-                Some(for_app),
-            )
-        });
-    until("the start was refused", || {
-        h.run_steps(2);
-        h.query_all_by_label_contains("`wanderbooks close`")
-            .next()
-            .is_some()
+    let (view, cx) = gpui_owner::open_launch(
+        cx,
+        Launch::Start(Start::Restore { root, fallback }),
+        Some(for_app),
+        size(px(1000.0), px(700.0)),
+    );
+    gpui_owner::pump_until(&view, cx, "the start was refused", |app| {
+        app.serving().host_blocks() && !app.server_notices().is_empty()
     });
-    h.query_all_by_label("Close it")
-        .next()
-        .expect("the button")
-        .click();
-    until("the host was asked to close and the server started", || {
-        h.run_steps(2);
-        {
-            // (A tab opening after the refused start tried it again once.)
+    gpui_support::require_bounds(cx, "server-close-host-0");
+    let tree = gpui_support::a11y_tree(cx);
+    assert!(tree.has_label_containing("`wanderbooks close`"));
+    assert!(tree.has_label_containing("Close it"));
+    gpui_support::click(cx, "server-close-host-0");
+    gpui_owner::pump_until(
+        &view,
+        cx,
+        "the host was asked to close and the server started",
+        |app| {
             let said = owner.said();
-            said.iter().filter(|s| *s == "close host").count() == 1
+            app.serving().is_up()
+                && said.iter().filter(|s| *s == "close host").count() == 1
                 && said.last().is_some_and(|s| s == "start")
-        }
-    });
-    until("the notice goes", || {
-        h.run_steps(2);
-        h.query_all_by_label_contains("`wanderbooks close`")
-            .next()
-            .is_none()
-            && h.query_all_by_label("Close it").next().is_none()
-    });
+        },
+    );
+    assert!(gpui_support::bounds(cx, "server-close-host-0").is_none());
+    let tree = gpui_support::a11y_tree(cx);
+    assert!(!tree.has_label_containing("`wanderbooks close`"));
+    assert!(!tree.has_label_containing("Close it"));
 }

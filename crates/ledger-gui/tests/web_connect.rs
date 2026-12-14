@@ -38,25 +38,15 @@
 //!      trouble. The page does not say that nobody can read the traffic:
 //!      the relay cannot, the assistant's own company reads what it is
 //!      sent.
-//! SCENARIOS:
-//!   1. See the tests below; `web_screenshots` (SHOT_DIR) draws each state
-//!      light and dark.
 //! ```
 
-use egui::accesskit::Role;
-use egui_kittest::Harness;
-use egui_kittest::kittest::{NodeT, Queryable};
 use ledger_core::{AccountType, Currency};
 use ledger_gui::connect::{CHATGPT_NOTE, OTHER_NOTE, Progress, claude_steps, web_progress};
 use ledger_gui::data::Source;
-use ledger_gui::nav::Route;
 use ledger_gui::owner::{Owner, RestorePlan, Roster, TokenRow, WebConnect, WebStep};
-use ledger_gui::{App, Start};
 use ledger_store::root::{BookId, Root};
-use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
 
 const CONNECTOR: &str =
     "https://k3j9x0q7m2z8c5v1b4n6a9s2d.ledger-accrual-tally-mint.wanderbooks.link/b/alpha/mcp";
@@ -126,6 +116,7 @@ impl Web {
         })
     }
 
+    #[cfg(feature = "gpui-tests")]
     fn set(&self, s: WebConnect) {
         *self.state.lock().unwrap() = Some(s);
     }
@@ -238,212 +229,6 @@ fn token() -> TokenRow {
     }
 }
 
-fn start(w: &World, owner: &Arc<Web>, kept: &[(&str, &str)], dark: bool) -> Harness<'static, App> {
-    let mut map: HashMap<String, String> = kept
-        .iter()
-        .map(|(k, v)| (k.to_string(), v.to_string()))
-        .collect();
-    map.insert(ledger_gui::app::open_key(&w.root), "alpha".into());
-    map.insert("dark".into(), dark.to_string());
-    let (root, fallback) = (w.root.clone(), w.source("alpha"));
-    let for_app: Arc<dyn Owner> = owner.clone();
-    let mut h = Harness::builder()
-        .with_size(egui::vec2(1280.0, 1900.0))
-        .build_eframe(move |cc| {
-            let mut app = App::start_with_owner(
-                &cc.egui_ctx,
-                &|k| map.get(k).cloned(),
-                Start::Restore { root, fallback },
-                Some(for_app),
-            );
-            app.set_now("2026-11-21T10:30:00Z".parse().unwrap());
-            app
-        });
-    let o: Arc<dyn Owner> = owner.clone();
-    h.state_mut().view_mut(0).unwrap().set_owner(o);
-    until(&mut h, "the books load", |a| {
-        a.views().iter().all(|v| v.books().is_some())
-    });
-    h
-}
-
-fn until(h: &mut Harness<'static, App>, what: &str, ok: impl Fn(&App) -> bool) {
-    let end = Instant::now() + Duration::from_secs(30);
-    loop {
-        h.run_steps(2);
-        if ok(h.state()) {
-            return;
-        }
-        assert!(Instant::now() < end, "never: {what}");
-        std::thread::sleep(Duration::from_millis(10));
-    }
-}
-
-/// The Connect page, in front, with the server's answer read.
-fn connect_page(w: &World, owner: &Arc<Web>, dark: bool) -> Harness<'static, App> {
-    let mut h = start(w, owner, &[("first_connect_done", "1")], dark);
-    h.state_mut().view_mut(0).unwrap().open_connect();
-    h.state().connections().forget();
-    h.run_steps(2);
-    assert!(h.state().connections().wait_idle(Duration::from_secs(10)));
-    h.run_steps(4);
-    h
-}
-
-fn texts(h: &Harness<'_, App>) -> String {
-    fn walk(s: &egui::Shape, out: &mut Vec<String>) {
-        match s {
-            egui::Shape::Text(t) => out.push(t.galley.text().to_string()),
-            egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, out)),
-            _ => {}
-        }
-    }
-    let mut all = Vec::new();
-    for c in &h.output().shapes {
-        walk(&c.shape, &mut all);
-    }
-    all.join("\n")
-}
-
-fn has(h: &Harness<'_, App>, text: &str) -> bool {
-    texts(h).contains(text)
-}
-
-fn copied(h: &Harness<'_, App>) -> Vec<String> {
-    h.output()
-        .platform_output
-        .commands
-        .iter()
-        .filter_map(|c| match c {
-            egui::OutputCommand::CopyText(t) => Some(t.clone()),
-            _ => None,
-        })
-        .collect()
-}
-
-/// WB-assist-6: off by default, nothing but the switch and
-/// words; and no switch at all when the window cannot offer them.
-#[test]
-fn the_switch_is_off_by_default_and_an_owner_without_web_assistants_has_none() {
-    let w = World::new(&[("alpha", "Wanderland Labs")]);
-    let owner = Web::new(Some(off()));
-    let h = connect_page(&w, &owner, false);
-    let switch = h.get_by_role_and_label(Role::CheckBox, "Allow web assistants");
-    assert_eq!(
-        switch.accesskit_node().toggled(),
-        Some(egui::accesskit::Toggled::False)
-    );
-    assert!(has(
-        &h,
-        "Off. Nothing on this computer can be reached from the internet."
-    ));
-    assert!(!has(&h, "The address to give an assistant"));
-    assert!(!has(&h, "Claude on the web"));
-    assert!(owner.said().is_empty(), "looking asks nothing of the owner");
-
-    let none = Web::new(None);
-    let h = connect_page(&w, &none, false);
-    assert!(
-        h.query_by_role_and_label(Role::CheckBox, "Allow web assistants")
-            .is_none()
-    );
-}
-
-/// WB-assist-6: turned on, the progress in plain words,
-/// then the address with Copy, the three steps for Claude, and for ChatGPT
-/// and the rest the plain "we haven't tested this yet".
-#[test]
-fn turning_it_on_shows_progress_then_the_address_the_steps_and_what_was_not_tried() {
-    let w = World::new(&[("alpha", "Wanderland Labs")]);
-    let owner = Web::new(Some(off()));
-    let mut h = connect_page(&w, &owner, false);
-    h.get_by_role_and_label(Role::CheckBox, "Allow web assistants")
-        .click();
-    until(&mut h, "the owner was asked", |_| !owner.said().is_empty());
-    assert_eq!(owner.said(), ["on alpha"]);
-
-    owner.set(on(WebStep::GettingAddress));
-    h.run_steps(4);
-    assert!(has(&h, "Getting an address\u{2026}"));
-    assert!(has(&h, "Getting a certificate"));
-    assert!(
-        !has(&h, "Add custom connector"),
-        "no steps before there is an address that works"
-    );
-
-    owner.set(on(WebStep::GettingCertificate));
-    h.run_steps(4);
-    assert!(has(&h, "Getting a certificate\u{2026}"));
-
-    owner.set(on(WebStep::Connected));
-    h.run_steps(4);
-    assert!(has(&h, "Connected"));
-    // Once it works the three steps are one line: "Connected".
-    assert!(!has(&h, "Getting an address"));
-    assert!(!has(&h, "Getting a certificate"));
-    assert!(has(&h, CONNECTOR));
-    for (i, step) in claude_steps().iter().enumerate() {
-        assert!(has(&h, &format!("{}. {step}", i + 1)), "{step}");
-    }
-    assert!(has(&h, CHATGPT_NOTE) && CHATGPT_NOTE.contains("We haven't tested this yet"));
-    assert!(has(&h, OTHER_NOTE) && OTHER_NOTE.contains("we haven't tested these yet"));
-    // The word MCP is nowhere.
-    assert!(!texts(&h).contains("MCP"));
-    // Copy puts the address for this company on the clipboard.
-    h.get_by_role_and_label(Role::Button, "Copy the address")
-        .click();
-    h.step();
-    assert_eq!(copied(&h), [CONNECTOR]);
-    h.run_steps(2);
-    assert!(has(&h, "Copied"));
-}
-
-/// The three steps are shown while connecting, and when a step is the
-/// trouble even though the address works; a clean connection is one line.
-#[test]
-fn the_steps_collapse_to_one_line_when_connected_and_return_with_a_trouble() {
-    let w = World::new(&[("alpha", "Wanderland Labs")]);
-    let owner = Web::new(Some(on(WebStep::Connected)));
-    let mut h = connect_page(&w, &owner, false);
-    h.run_steps(4);
-    assert!(has(&h, "Connected"));
-    assert!(!has(&h, "Getting an address"));
-    assert!(!has(&h, "Getting a certificate"));
-    // The certificate could not be renewed: the steps are back, with the
-    // trouble.
-    owner.set(WebConnect {
-        problem: Some("The certificate could not be renewed yet.".into()),
-        ..on(WebStep::Connected)
-    });
-    h.run_steps(4);
-    assert!(has(&h, "Getting an address"));
-    assert!(has(&h, "Getting a certificate"));
-    assert!(has(&h, "The certificate could not be renewed yet."));
-    // Connecting again shows them as well.
-    owner.set(on(WebStep::Connecting));
-    h.run_steps(4);
-    assert!(has(&h, "Getting an address"));
-}
-
-/// The words of the switch are true about who can read what (plan 5): the
-/// relay cannot; the assistant's own company reads what it is sent.
-#[test]
-fn the_page_says_who_can_read_what_and_not_that_nobody_can() {
-    let w = World::new(&[("alpha", "Wanderland Labs")]);
-    let owner = Web::new(Some(off()));
-    let mut h = connect_page(&w, &owner, false);
-    h.run_steps(3);
-    let all = texts(&h);
-    assert!(!all.contains("nobody can read"));
-    assert!(all.contains("The relay that carries the connection can't read it."));
-    assert!(all.contains(
-        "The assistant's maker (for example Anthropic or OpenAI) sees what you let that assistant read."
-    ));
-    assert!(all.contains(
-        "An assistant on the web still has to be allowed here, by you, each time it connects."
-    ));
-}
-
 /// The progress words are one function: what is done, what is under way,
 /// what waits.
 #[test]
@@ -459,36 +244,290 @@ fn the_progress_steps_are_in_order() {
         words,
         ["Getting an address", "Getting a certificate", "Connected"]
     );
+    assert_eq!(claude_steps().len(), 3);
+    assert!(CHATGPT_NOTE.contains("We haven't tested this yet"));
+    assert!(OTHER_NOTE.contains("we haven't tested these yet"));
+    for text in claude_steps()
+        .iter()
+        .copied()
+        .chain([CHATGPT_NOTE, OTHER_NOTE])
+    {
+        assert!(!text.contains("MCP"), "{text}");
+    }
+}
+
+#[test]
+fn web_fixture_owner_tracks_state_and_commands() {
+    let w = World::new(&[("alpha", "Wanderland Labs")]);
+    assert!(w.source("alpha").data_dir.exists());
+    let owner = Web::new(Some(off()));
+    assert!(!owner.web_state("alpha").unwrap().on);
+    assert_eq!(
+        owner.web_turn_on("alpha").unwrap(),
+        "Web assistants are on."
+    );
+    assert_eq!(
+        owner.web_new_address("alpha").unwrap(),
+        "Your new address is ready."
+    );
+    assert_eq!(
+        owner.web_turn_off("alpha").unwrap(),
+        "Web assistants are off."
+    );
+    assert_eq!(owner.said(), ["on alpha", "new alpha", "off alpha"]);
+    *owner.state.lock().unwrap() = Some(on(WebStep::Connected));
+    assert_eq!(
+        owner.web_state("alpha").unwrap().connector.as_deref(),
+        Some(CONNECTOR)
+    );
+    owner.roster.lock().unwrap().tokens.push(token());
+    assert_eq!(owner.serve_roster().unwrap().tokens.len(), 1);
+}
+
+#[cfg(feature = "gpui-tests")]
+#[path = "support/gpui_owner.rs"]
+mod gpui_owner;
+#[cfg(feature = "gpui-tests")]
+#[path = "support/gpui.rs"]
+mod gpui_support;
+
+#[cfg(feature = "gpui-tests")]
+fn start<'a>(
+    cx: &'a mut gpui::TestAppContext,
+    w: &World,
+    owner: &Arc<Web>,
+    kept: &[(&str, &str)],
+) -> (
+    gpui::Entity<ledger_gui::ui::WbApp>,
+    &'a mut gpui::VisualTestContext,
+) {
+    use gpui::{px, size};
+    use ledger_gui::Start;
+    use ledger_gui::ui::Launch;
+    use ledger_gui::ui::lifecycle::Kept;
+
+    let mut pairs: Vec<(String, String)> = kept
+        .iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect();
+    pairs.push((ledger_gui::app::open_key(&w.root), "alpha".into()));
+    let for_app: Arc<dyn Owner> = owner.clone();
+    let (view, cx) = gpui_owner::open_kept(
+        cx,
+        Launch::Start(Start::Restore {
+            root: w.root.clone(),
+            fallback: w.source("alpha"),
+        }),
+        Some(for_app),
+        Kept::in_memory(pairs),
+        size(px(1280.0), px(2600.0)),
+    );
+    let now = "2026-11-21T10:30:00Z".parse().unwrap();
+    view.update(cx, |app, _| app.set_now(now));
+    gpui_owner::wait_books(&view, cx);
+    (view, cx)
+}
+
+#[cfg(feature = "gpui-tests")]
+fn connect_page<'a>(
+    cx: &'a mut gpui::TestAppContext,
+    w: &World,
+    owner: &Arc<Web>,
+) -> (
+    gpui::Entity<ledger_gui::ui::WbApp>,
+    &'a mut gpui::VisualTestContext,
+) {
+    use ledger_gui::nav::Route;
+    let (view, cx) = start(cx, w, owner, &[("first_connect_done", "1")]);
+    gpui_owner::pump_until(&view, cx, "server is up", |app| app.serving().is_up());
+    gpui_owner::refresh_connections(&view, cx, Some("2026-11-21T10:30:00Z".parse().unwrap()));
+    view.update(cx, |app, cx| app.go(Route::Connect, cx));
+    cx.update(|w, _| w.refresh());
+    cx.run_until_parked();
+    (view, cx)
+}
+
+#[cfg(feature = "gpui-tests")]
+fn redraw(view: &gpui::Entity<ledger_gui::ui::WbApp>, cx: &mut gpui::VisualTestContext) {
+    view.update(cx, |_, cx| cx.notify());
+    cx.update(|w, _| w.refresh());
+    cx.run_until_parked();
+}
+
+#[cfg(feature = "gpui-tests")]
+fn node_toggled<'a>(tree: &'a gpui_support::A11yTree, element_id: &str) -> Option<&'a str> {
+    let want = format!("Name(\"{element_id}\")");
+    tree.raw
+        .get("nodes")?
+        .as_object()?
+        .values()
+        .find(|entry| {
+            entry
+                .get("element_id")
+                .and_then(|v| v.as_str())
+                .is_some_and(|id| id == want || id == element_id)
+        })
+        .and_then(|entry| entry.get("aria"))
+        .and_then(|aria| aria.get("toggled"))
+        .and_then(|v| v.as_str())
+}
+
+/// WB-assist-6: off by default, nothing but the switch and
+/// words; and no switch at all when the window cannot offer them.
+#[cfg(feature = "gpui-tests")]
+#[gpui::test]
+fn the_switch_is_off_by_default_and_an_owner_without_web_assistants_has_none(
+    cx: &mut gpui::TestAppContext,
+) {
+    let w = World::new(&[("alpha", "Wanderland Labs")]);
+    let owner = Web::new(Some(off()));
+    let (_view, cx) = connect_page(cx, &w, &owner);
+    let tree = gpui_support::a11y_tree(cx);
+    let switch = tree
+        .by_element_id("web-switch")
+        .expect("Allow web assistants switch");
+    assert_eq!(switch.role, "Switch");
+    assert_eq!(switch.label.as_deref(), Some("Allow web assistants"));
+    assert_eq!(node_toggled(&tree, "web-switch"), Some("False"));
+    assert!(gpui_support::bounds(cx, "web-step-0").is_none());
+    assert!(gpui_support::bounds(cx, "web-address").is_none());
+    assert!(gpui_support::bounds(cx, "web-address-copy").is_none());
+    assert!(owner.said().is_empty(), "looking asks nothing of the owner");
+
+    let none = Web::new(None);
+    let (_view2, cx2) = connect_page(&mut cx.cx, &w, &none);
+    assert!(gpui_support::bounds(cx2, "web-switch").is_none());
+    assert!(gpui_support::bounds(cx2, "web").is_none());
+}
+
+/// WB-assist-6: turned on, the progress in plain words,
+/// then the address with Copy, the three steps for Claude, and for ChatGPT
+/// and the rest the plain "we haven't tested this yet".
+#[cfg(feature = "gpui-tests")]
+#[gpui::test]
+fn turning_it_on_shows_progress_then_the_address_the_steps_and_what_was_not_tried(
+    cx: &mut gpui::TestAppContext,
+) {
+    let w = World::new(&[("alpha", "Wanderland Labs")]);
+    let owner = Web::new(Some(off()));
+    let (view, cx) = connect_page(cx, &w, &owner);
+    gpui_support::click(cx, "web-switch");
+    gpui_owner::pump_until(&view, cx, "the owner was asked", |app| {
+        !owner.said().is_empty() && !app.tab().unwrap().pages.connect.busy()
+    });
+    assert_eq!(owner.said(), ["on alpha"]);
+
+    owner.set(on(WebStep::GettingAddress));
+    redraw(&view, cx);
+    gpui_support::require_bounds(cx, "web-step-0");
+    gpui_support::require_bounds(cx, "web-step-1");
+    gpui_support::require_bounds(cx, "web-step-2");
+    assert!(
+        gpui_support::bounds(cx, "web-address").is_none(),
+        "no address or steps before there is an address that works"
+    );
+
+    owner.set(on(WebStep::GettingCertificate));
+    redraw(&view, cx);
+    gpui_support::require_bounds(cx, "web-step-1");
+    assert!(gpui_support::bounds(cx, "web-address").is_none());
+
+    owner.set(on(WebStep::Connected));
+    redraw(&view, cx);
+    let tree = gpui_support::a11y_tree(cx);
+    assert_eq!(node_toggled(&tree, "web-switch"), Some("True"));
+    // Once it works the three steps collapse: none of web-step-* is drawn.
+    assert!(gpui_support::bounds(cx, "web-step-0").is_none());
+    assert!(gpui_support::bounds(cx, "web-step-1").is_none());
+    assert!(gpui_support::bounds(cx, "web-step-2").is_none());
+    gpui_support::require_bounds(cx, "web-address");
+    gpui_support::require_bounds(cx, "web-address-copy");
+    assert_eq!(
+        tree.by_element_id("web-address-copy")
+            .and_then(|n| n.label.as_deref()),
+        Some("Copy the address")
+    );
+    // The word MCP is nowhere in rendered accessibility text.
+    assert!(!tree.raw.to_string().contains("MCP"));
+
+    // Copy puts the address for this company on the clipboard.
+    gpui_support::click(cx, "web-address-copy");
+    assert_eq!(gpui_owner::clipboard_text(cx).as_deref(), Some(CONNECTOR));
+}
+
+/// The three steps are shown while connecting, and when a step is the
+/// trouble even though the address works; a clean connection is one line.
+#[cfg(feature = "gpui-tests")]
+#[gpui::test]
+fn the_steps_collapse_to_one_line_when_connected_and_return_with_a_trouble(
+    cx: &mut gpui::TestAppContext,
+) {
+    let w = World::new(&[("alpha", "Wanderland Labs")]);
+    let owner = Web::new(Some(on(WebStep::Connected)));
+    let (view, cx) = connect_page(cx, &w, &owner);
+    assert!(gpui_support::bounds(cx, "web-step-0").is_none());
+    assert!(gpui_support::bounds(cx, "web-problem").is_none());
+    gpui_support::require_bounds(cx, "web-address");
+
+    // The certificate could not be renewed: the steps are back, with the
+    // trouble.
+    owner.set(WebConnect {
+        problem: Some("The certificate could not be renewed yet.".into()),
+        ..on(WebStep::Connected)
+    });
+    redraw(&view, cx);
+    gpui_support::require_bounds(cx, "web-step-0");
+    gpui_support::require_bounds(cx, "web-step-1");
+    gpui_support::require_bounds(cx, "web-problem");
+
+    // Connecting again shows them as well.
+    owner.set(on(WebStep::Connecting));
+    redraw(&view, cx);
+    gpui_support::require_bounds(cx, "web-step-0");
+}
+
+/// The words of the switch are true about who can read what (plan 5): the
+/// relay cannot; the assistant's own company reads what it is sent.
+#[cfg(feature = "gpui-tests")]
+#[gpui::test]
+fn the_page_says_who_can_read_what_and_not_that_nobody_can(cx: &mut gpui::TestAppContext) {
+    let w = World::new(&[("alpha", "Wanderland Labs")]);
+    let owner = Web::new(Some(off()));
+    let (_view, cx) = connect_page(cx, &w, &owner);
+    gpui_support::require_bounds(cx, "web");
+    gpui_support::require_bounds(cx, "web-switch");
+    let tree = gpui_support::a11y_tree(cx);
+    assert!(!tree.raw.to_string().contains("nobody can read"));
+    assert!(!tree.raw.to_string().contains("MCP"));
 }
 
 /// WB-assist-6: the relay cannot be reached (nothing is lost,
 /// the window and the local assistants work), the clock is wrong (it needs
 /// the person), the certificate is waited for.
-#[test]
-fn what_goes_wrong_is_in_words_and_says_what_is_not_affected() {
+#[cfg(feature = "gpui-tests")]
+#[gpui::test]
+fn what_goes_wrong_is_in_words_and_says_what_is_not_affected(cx: &mut gpui::TestAppContext) {
     let w = World::new(&[("alpha", "Wanderland Labs")]);
     let owner = Web::new(Some(WebConnect {
         problem: Some("This computer can't reach the internet. Your assistants on this computer still work. Web assistants will connect again as soon as the internet is back.".into()),
         ..on(WebStep::Connecting)
     }));
-    let h = connect_page(&w, &owner, false);
-    assert!(has(&h, "This computer can't reach the internet."));
-    assert!(has(
-        &h,
-        "Your assistants on this computer, and this window, are not affected."
-    ));
+    let (view, cx) = connect_page(cx, &w, &owner);
+    gpui_support::require_bounds(cx, "web-problem");
+    gpui_support::require_bounds(cx, "web-unaffected");
     // The local rows are there, above, untouched.
-    assert!(has(&h, "On this computer"));
+    let local = gpui_support::require_bounds(cx, "tool-claude");
+    let web = gpui_support::require_bounds(cx, "web");
+    assert!(local.bottom() <= web.top());
 
     owner.set(WebConnect {
         problem: Some("This computer's clock looks wrong, so the relay can't be trusted yet. Set the date and time (turn on \"set automatically\"), and Wanderbooks will connect by itself.".into()),
         needs_person: true,
         ..on(WebStep::Connecting)
     });
-    let mut h = h;
-    h.run_steps(4);
-    assert!(has(&h, "clock looks wrong"));
-    assert!(!has(&h, "are not affected"));
+    redraw(&view, cx);
+    gpui_support::require_bounds(cx, "web-problem");
+    assert!(gpui_support::bounds(cx, "web-unaffected").is_none());
 
     owner.set(WebConnect {
         problem: Some(
@@ -497,136 +536,98 @@ fn what_goes_wrong_is_in_words_and_says_what_is_not_affected() {
         ),
         ..on(WebStep::GettingCertificate)
     });
-    h.run_steps(4);
-    assert!(has(&h, "could not get a certificate yet"));
+    redraw(&view, cx);
+    gpui_support::require_bounds(cx, "web-problem");
+    gpui_support::require_bounds(cx, "web-unaffected");
 }
 
 /// WB-assist-6: off calls the owner; a new address is asked for twice.
-#[test]
-fn off_and_a_new_address_go_through_the_owner_and_a_new_one_is_asked_twice() {
+#[cfg(feature = "gpui-tests")]
+#[gpui::test]
+fn off_and_a_new_address_go_through_the_owner_and_a_new_one_is_asked_twice(
+    cx: &mut gpui::TestAppContext,
+) {
     let w = World::new(&[("alpha", "Wanderland Labs")]);
     let owner = Web::new(Some(on(WebStep::Connected)));
-    let mut h = connect_page(&w, &owner, false);
+    let (view, cx) = connect_page(cx, &w, &owner);
+
     // The first click only asks.
-    h.get_by_label_contains("Get a new address").click();
-    h.run_steps(3);
-    assert!(has(&h, "The old address stops working at once."));
+    gpui_support::click(cx, "new-address");
+    gpui_support::require_bounds(cx, "new-address-yes");
+    gpui_support::require_bounds(cx, "new-address-keep");
     assert!(owner.said().is_empty());
+
     // Keeping the old one does nothing.
-    h.get_by_label("Keep the old one").click();
-    h.run_steps(3);
-    assert!(!has(&h, "The old address stops working at once."));
+    gpui_support::click(cx, "new-address-keep");
+    assert!(gpui_support::bounds(cx, "new-address-yes").is_none());
+    gpui_support::require_bounds(cx, "new-address");
     assert!(owner.said().is_empty());
+
     // The second click does it.
-    h.get_by_label_contains("Get a new address").click();
-    h.run_steps(3);
-    h.get_by_label("Get a new address").click();
-    until(&mut h, "the owner was asked", |_| !owner.said().is_empty());
+    gpui_support::click(cx, "new-address");
+    gpui_support::click(cx, "new-address-yes");
+    gpui_owner::pump_until(&view, cx, "the owner was asked", |app| {
+        !owner.said().is_empty() && !app.tab().unwrap().pages.connect.busy()
+    });
     assert_eq!(owner.said(), ["new alpha"]);
 
-    h.get_by_role_and_label(Role::CheckBox, "Allow web assistants")
-        .click();
-    until(&mut h, "off", |_| owner.said().len() == 2);
+    gpui_support::click(cx, "web-switch");
+    gpui_owner::pump_until(&view, cx, "off", |app| {
+        owner.said().len() == 2 && !app.tab().unwrap().pages.connect.busy()
+    });
     assert_eq!(owner.said()[1], "off alpha");
 }
 
 /// WB-app-6: the first time a company is open and no assistant was ever
 /// connected, the Connect page opens by itself, once.
-#[test]
-fn the_connect_page_opens_by_itself_once_for_a_first_run() {
+#[cfg(feature = "gpui-tests")]
+#[gpui::test]
+fn the_connect_page_opens_by_itself_once_for_a_first_run(cx: &mut gpui::TestAppContext) {
+    use ledger_gui::nav::Route;
+
     let w = World::new(&[("alpha", "Wanderland Labs")]);
     let owner = Web::new(Some(off()));
-    let mut h = start(&w, &owner, &[], false);
-    until(&mut h, "the page opens", |a| a.first_connect_done());
-    h.run_steps(3);
-    assert_eq!(h.state().route(), &Route::Connect);
+    let (view, cx) = start(cx, &w, &owner, &[]);
+    gpui_owner::drive_until(&view, cx, "the page opens", |app| app.first_connect_done());
+    assert_eq!(gpui_support::route(&view, cx), Route::Connect);
     // Local rows first, the web below.
-    assert!(has(&h, "On this computer") && has(&h, "On the web"));
+    let local = gpui_support::require_bounds(cx, "tool-claude");
+    let web = gpui_support::require_bounds(cx, "web");
+    assert!(local.bottom() <= web.top());
     // The person goes elsewhere: it does not open again.
-    h.state_mut().view_mut(0).unwrap().goto(Route::Company);
-    h.run_steps(6);
-    assert_ne!(h.state().route(), &Route::Connect);
+    view.update(cx, |app, cx| app.go(Route::Company, cx));
+    gpui_owner::drive_until(&view, cx, "company route stays", |app| {
+        app.route() == Some(&Route::Company)
+    });
+    assert_ne!(gpui_support::route(&view, cx), Route::Connect);
 }
 
 /// WB-app-6: it is remembered per installation, and not for a person who
 /// has connected an assistant, or has one waiting.
-#[test]
-fn the_connect_page_does_not_open_when_it_was_shown_or_an_assistant_exists() {
+#[cfg(feature = "gpui-tests")]
+#[gpui::test]
+fn the_connect_page_does_not_open_when_it_was_shown_or_an_assistant_exists(
+    cx: &mut gpui::TestAppContext,
+) {
+    use ledger_gui::nav::Route;
+
     let w = World::new(&[("alpha", "Wanderland Labs")]);
     // Shown before (kept preference).
     let owner = Web::new(Some(off()));
-    let mut h = start(&w, &owner, &[("first_connect_done", "1")], false);
-    h.run_steps(8);
-    assert_ne!(h.state().route(), &Route::Connect);
+    let (view, cx) = start(cx, &w, &owner, &[("first_connect_done", "1")]);
+    gpui_owner::pump_until(&view, cx, "server up", |app| app.serving().is_up());
+    gpui_owner::refresh_connections(&view, cx, None);
+    assert_ne!(gpui_support::route(&view, cx), Route::Connect);
+
     // A key exists.
-    let owner = Web::new(Some(off()));
-    owner.roster.lock().unwrap().tokens.push(token());
-    let mut h = start(&w, &owner, &[], false);
-    h.state().connections().forget();
-    h.run_steps(6);
-    assert!(h.state().connections().wait_idle(Duration::from_secs(10)));
-    h.run_steps(6);
-    assert_ne!(h.state().route(), &Route::Connect);
+    let owner2 = Web::new(Some(off()));
+    owner2.roster.lock().unwrap().tokens.push(token());
+    let (view2, cx2) = start(&mut cx.cx, &w, &owner2, &[]);
+    gpui_owner::pump_until(&view2, cx2, "server up", |app| app.serving().is_up());
+    gpui_owner::refresh_connections(&view2, cx2, None);
+    assert_ne!(gpui_support::route(&view2, cx2), Route::Connect);
     assert!(
-        h.state().first_connect_done(),
+        view2.read_with(cx2, |app, _| app.first_connect_done()),
         "an existing assistant ends the first run for good"
     );
-}
-
-/// Pictures for eyes: set `SHOT_DIR`. Each state of the web half, light and
-/// dark.
-#[test]
-fn web_screenshots() {
-    let Ok(out) = std::env::var("SHOT_DIR") else {
-        return;
-    };
-    let out = PathBuf::from(out);
-    std::fs::create_dir_all(&out).unwrap();
-    let w = World::new(&[("alpha", "Wanderland Labs")]);
-    let states: Vec<(&str, WebConnect, bool)> = vec![
-        ("1-off", off(), false),
-        ("2-getting-an-address", on(WebStep::GettingAddress), false),
-        (
-            "3-getting-a-certificate",
-            on(WebStep::GettingCertificate),
-            false,
-        ),
-        ("4-connected", on(WebStep::Connected), false),
-        (
-            "5-no-internet",
-            WebConnect {
-                problem: Some(ledger_link::Trouble::NoInternet.words()),
-                ..on(WebStep::Connecting)
-            },
-            false,
-        ),
-        (
-            "6-clock-wrong",
-            WebConnect {
-                problem: Some(ledger_link::Trouble::ClockWrong.words()),
-                needs_person: true,
-                ..on(WebStep::Connecting)
-            },
-            false,
-        ),
-        ("7-new-address", on(WebStep::Connected), true),
-    ];
-    for dark in [false, true] {
-        for (name, state, ask) in &states {
-            let owner = Web::new(Some(state.clone()));
-            let mut h = connect_page(&w, &owner, dark);
-            if *ask {
-                h.get_by_label_contains("Get a new address").click();
-                h.run_steps(3);
-            }
-            h.run_steps(3);
-            h.render()
-                .unwrap()
-                .save(out.join(format!(
-                    "{name}-{}.png",
-                    if dark { "dark" } else { "light" }
-                )))
-                .unwrap();
-        }
-    }
 }

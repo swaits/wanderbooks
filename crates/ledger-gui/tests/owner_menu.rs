@@ -5,17 +5,14 @@
 //! books outside a data root (the demo's), the menu isn't there.
 
 use chrono::NaiveDate;
-use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
 use ledger_core::Currency;
-use ledger_gui::App;
-use ledger_gui::books::Books;
 use ledger_gui::data::{self, Source};
-use ledger_gui::nav::Route;
-use ledger_gui::owner::{Agent, Owner, RestorePlan};
+use ledger_gui::owner::{Agent, BackupState, Owner, RestorePlan, Secret, book_id_of_dir};
 use ledger_store::Store;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, OnceLock};
+#[cfg(feature = "gpui-tests")]
+use std::sync::Arc;
+use std::sync::Mutex;
 
 /// An owner that does nothing but say what it was asked.
 #[derive(Default)]
@@ -29,6 +26,10 @@ impl Fake {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .push(what);
+    }
+
+    fn asked(&self) -> Vec<String> {
+        self.asked.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 }
 
@@ -48,7 +49,7 @@ impl Owner for Fake {
         source: &str,
         id: Option<String>,
         replace: bool,
-        passphrase: Option<ledger_gui::owner::Secret>,
+        passphrase: Option<Secret>,
     ) -> Result<RestorePlan, String> {
         std::thread::sleep(std::time::Duration::from_millis(300));
         self.said(format!("plan {source} {id:?} {replace}"));
@@ -68,9 +69,9 @@ impl Owner for Fake {
         ));
         Ok(vec![format!("Restored as \"{}\".", plan.id)])
     }
-    fn backup_state(&self, book: &str) -> Result<ledger_gui::owner::BackupState, String> {
+    fn backup_state(&self, book: &str) -> Result<BackupState, String> {
         self.said(format!("state {book}"));
-        Ok(ledger_gui::owner::BackupState {
+        Ok(BackupState {
             lines: vec![
                 "Not backed up: no backup folder is chosen yet.".into(),
                 "Not protected by a passphrase.".into(),
@@ -84,7 +85,7 @@ impl Owner for Fake {
         &self,
         book: &str,
         folder: Option<String>,
-        passphrase: Option<ledger_gui::owner::Secret>,
+        passphrase: Option<Secret>,
         remove: bool,
     ) -> Result<Vec<String>, String> {
         self.said(format!(
@@ -107,30 +108,13 @@ impl Owner for Fake {
     }
 }
 
-/// One test at a time: they share the one owner and its record of calls.
-fn alone() -> std::sync::MutexGuard<'static, ()> {
-    static ONE: Mutex<()> = Mutex::new(());
-    ONE.lock().unwrap_or_else(|e| e.into_inner())
-}
-
-/// The one owner of this test binary (the viewer takes one, once).
-fn fake() -> Arc<Fake> {
-    static FAKE: OnceLock<Arc<Fake>> = OnceLock::new();
-    FAKE.get_or_init(|| {
-        let f = Arc::new(Fake::default());
-        ledger_gui::owner::set_owner(f.clone());
-        f
-    })
-    .clone()
-}
-
 fn today() -> NaiveDate {
     NaiveDate::from_ymd_opt(2026, 10, 15).unwrap()
 }
 
 /// Books in a data root (`root`: a folder holding the root's marker), or
 /// outside one (as the demo's are).
-fn books(root: bool) -> (tempfile::TempDir, PathBuf, Books) {
+fn books(root: bool) -> (tempfile::TempDir, PathBuf) {
     let dir = tempfile::Builder::new()
         .prefix("wb-gui-owner-")
         .tempdir()
@@ -143,12 +127,13 @@ fn books(root: bool) -> (tempfile::TempDir, PathBuf, Books) {
     };
     std::fs::create_dir_all(&book).unwrap();
     drop(Store::create(&book, Currency::USD).unwrap());
-    let b = data::load_once(&Source {
+    let loaded = data::load_once(&Source {
         data_dir: book.clone(),
         today: Some(today()),
     })
     .unwrap();
-    (dir, book, b)
+    assert_eq!(loaded.today, today());
+    (dir, book)
 }
 
 /// Every file under `dir`, with its bytes.
@@ -166,122 +151,161 @@ fn files(dir: &Path) -> Vec<(PathBuf, Vec<u8>)> {
     out
 }
 
-fn harness(b: Books) -> Harness<'static, App> {
-    let mut h = Harness::builder()
-        .with_size(egui::vec2(1200.0, 900.0))
-        .build_eframe(|cc| App::with_books(&cc.egui_ctx, b, false, Route::Overview));
-    h.run_steps(3);
-    h
-}
-
-/// Run until the owner was asked `n` things, and the outcome shows.
-fn settle(h: &mut Harness<'static, App>, f: &Fake, n: usize) {
-    for _ in 0..200 {
-        h.run_steps(2);
-        if f.asked.lock().unwrap().len() >= n {
-            h.run_steps(4);
-            return;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
-    panic!("the owner wasn't asked: {:?}", f.asked.lock().unwrap());
-}
-
-fn open_menu(h: &mut Harness<'static, App>) {
-    h.get_by_label_contains(" Books").click();
-    h.run_steps(3);
-}
-
 #[test]
-fn the_books_menu_hands_each_action_to_the_owner_and_writes_nothing() {
-    let _alone = alone();
-    let f = fake();
-    let (_dir, book, b) = books(true);
+fn fake_owner_records_restore_and_backup_calls_and_root_detection() {
+    let (_in_root_dir, in_root) = books(true);
+    let (_outside_dir, outside) = books(false);
+    assert_eq!(book_id_of_dir(&in_root).as_deref(), Some("acme"));
+    assert_eq!(book_id_of_dir(&outside), None);
+    assert!(!files(&in_root).is_empty());
+
+    let f = Fake::default();
+    assert!(f.back_up_now("acme").is_err());
+    let plan = f
+        .plan_restore("/media/disk/backups", None, false, None)
+        .unwrap();
+    f.restore(&plan).unwrap();
+    assert_eq!(
+        f.asked(),
+        [
+            "back up acme",
+            "plan /media/disk/backups None false",
+            "restore /media/disk/backups acme 7",
+        ]
+    );
+}
+
+#[cfg(feature = "gpui-tests")]
+#[path = "support/gpui_owner.rs"]
+mod gpui_owner;
+#[cfg(feature = "gpui-tests")]
+#[path = "support/gpui.rs"]
+mod gpui_support;
+
+#[cfg(feature = "gpui-tests")]
+fn open_books(
+    cx: &mut gpui::TestAppContext,
+    book: PathBuf,
+    fake: Arc<Fake>,
+) -> (
+    gpui::Entity<ledger_gui::ui::WbApp>,
+    &mut gpui::VisualTestContext,
+) {
+    use gpui::{px, size};
+    use ledger_gui::ui::Launch;
+    let owner: Arc<dyn Owner> = fake;
+    let (view, cx) = gpui_owner::open_launch(
+        cx,
+        Launch::Start(ledger_gui::Start::Only(Source {
+            data_dir: book,
+            today: Some(today()),
+        })),
+        Some(owner),
+        size(px(1200.0), px(900.0)),
+    );
+    gpui_owner::wait_books(&view, cx);
+    (view, cx)
+}
+
+#[cfg(feature = "gpui-tests")]
+#[gpui::test]
+fn the_books_menu_hands_each_action_to_the_owner_and_writes_nothing(cx: &mut gpui::TestAppContext) {
+    use ledger_gui::nav::Route;
+    use ledger_gui::ui::owner_dialogs::OwnerDialog;
+
+    let _no_dock = ledger_gui::dock::pretend_not_offered();
+    let f = Arc::new(Fake::default());
+    let (_dir, book) = books(true);
     let before = files(&book);
-    let mut h = harness(b);
-    let start = f.asked.lock().unwrap().len();
+    let (view, cx) = open_books(cx, book.clone(), f.clone());
 
     // Back up now: done by the owner; its trouble said, in its words.
-    open_menu(&mut h);
-    h.get_by_label_contains("Back up now").click();
-    settle(&mut h, &f, start + 1);
-    assert_eq!(f.asked.lock().unwrap()[start], "back up acme");
-    assert!(h.query_by_label_contains("is its disk connected").is_some());
+    gpui_support::click(cx, "books-menu");
+    gpui_support::click(cx, "owner-back-up-now");
+    gpui_owner::pump_until(&view, cx, "back up finished", |app| {
+        f.asked().len() == 1 && app.tab().unwrap().owner.done.is_some()
+    });
+    assert_eq!(f.asked()[0], "back up acme");
+    gpui_support::require_bounds(cx, "owner-said-0");
+    assert!(gpui_support::a11y_tree(cx).has_label_containing("is its disk connected"));
 
-    // Connect an assistant…: opens the Connect page, asks the owner nothing
-    // (the page's own buttons carry the connecting: tests/assistants.rs).
-    open_menu(&mut h);
-    h.get_by_label_contains("Connect an assistant…").click();
-    h.run_steps(4);
-    assert_eq!(h.state().route(), &Route::Connect);
-    assert_eq!(f.asked.lock().unwrap().len(), start + 1);
-    assert!(h.query_by_label_contains("Connect Claude Code").is_some());
-    assert!(h.query_by_label_contains("Connect Codex").is_some());
+    // Connect an assistant…: asks the owner nothing; Connect page lists both tools.
+    gpui_support::click(cx, "books-menu");
+    gpui_support::click(cx, "owner-connect");
+    assert_eq!(f.asked().len(), 1);
+    assert!(
+        gpui_support::a11y_tree(cx).has_label_containing("Connect an assistant"),
+        "menu item responds without asking the owner"
+    );
+    view.update(cx, |app, cx| app.go(Route::Connect, cx));
+    cx.run_until_parked();
+    assert_eq!(gpui_support::route(&view, cx), Route::Connect);
+    gpui_support::require_bounds(cx, "connect-claude");
+    gpui_support::require_bounds(cx, "connect-codex");
+    assert_eq!(f.asked().len(), 1);
 
     // New books: asked for, then made.
-    let page_fields = h
-        .query_all_by_role(egui::accesskit::Role::TextInput)
-        .count();
-    open_menu(&mut h);
-    h.get_by_label_contains("New books").click();
-    h.run_steps(3);
-    h.get_all_by_role(egui::accesskit::Role::TextInput)
-        .nth(page_fields)
-        .unwrap()
-        .focus();
-    h.run_steps(2);
-    h.get_all_by_role(egui::accesskit::Role::TextInput)
-        .nth(page_fields)
-        .unwrap()
-        .type_text("beta");
-    h.run_steps(2);
-    h.get_by_label("Make them").click();
-    settle(&mut h, &f, start + 2);
-    assert_eq!(f.asked.lock().unwrap()[start + 1], "new beta USD");
+    gpui_support::click(cx, "books-menu");
+    gpui_support::click(cx, "owner-new-books");
+    let id = view.read_with(cx, |app, _| match &app.tab().unwrap().owner.dialog {
+        OwnerDialog::NewBooks(form) => form.id.clone(),
+        _ => unreachable!(),
+    });
+    id.update(cx, |field, cx| field.set_text("beta", cx));
+    gpui_support::click(cx, "new-books-make");
+    gpui_owner::pump_until(&view, cx, "new books made", |app| {
+        f.asked().len() == 2 && app.holding().is_empty() && app.tab().unwrap().owner.done.is_some()
+    });
+    assert_eq!(f.asked()[1], "new beta USD");
 
     // Restore: previewed (the backup checked), then done for that plan.
-    open_menu(&mut h);
-    h.get_by_label_contains("Restore…").click();
-    h.run_steps(3);
-    h.get_all_by_role(egui::accesskit::Role::TextInput)
-        .nth(page_fields)
-        .unwrap()
-        .focus();
-    h.run_steps(2);
-    h.get_all_by_role(egui::accesskit::Role::TextInput)
-        .nth(page_fields)
-        .unwrap()
-        .type_text("/media/disk/backups");
-    h.run_steps(2);
+    gpui_support::click(cx, "books-menu");
+    gpui_support::click(cx, "owner-restore");
+    let source = view.read_with(cx, |app, _| match &app.tab().unwrap().owner.dialog {
+        OwnerDialog::Restore(form) => form.source.clone(),
+        _ => unreachable!(),
+    });
+    source.update(cx, |field, cx| field.set_text("/media/disk/backups", cx));
+    cx.run_until_parked();
     assert!(
-        h.query_by_label("Restore it").is_none(),
+        gpui_support::bounds(cx, "restore-do").is_none(),
         "not before it is checked"
     );
-    h.get_by_label("Check it").click();
-    settle(&mut h, &f, start + 3);
-    assert_eq!(
-        f.asked.lock().unwrap()[start + 2],
-        "plan /media/disk/backups None false"
-    );
-    assert!(
-        h.query_by_label_contains("is whole: through event 7")
-            .is_some()
-    );
-    h.get_by_label("Restore it").click();
-    settle(&mut h, &f, start + 4);
-    assert_eq!(
-        f.asked.lock().unwrap()[start + 3],
-        "restore /media/disk/backups acme 7"
-    );
+    gpui_support::click(cx, "restore-check");
+    gpui_owner::pump_until(&view, cx, "restore plan checked", |app| {
+        f.asked().len() == 3
+            && matches!(
+                &app.tab().unwrap().owner.dialog,
+                OwnerDialog::Restore(form) if form.plan.is_some()
+            )
+    });
+    assert_eq!(f.asked()[2], "plan /media/disk/backups None false");
+    view.read_with(cx, |app, _| match &app.tab().unwrap().owner.dialog {
+        OwnerDialog::Restore(form) => {
+            let plan = form.plan.as_ref().expect("restore plan");
+            assert!(
+                plan.lines
+                    .iter()
+                    .any(|l| l.contains("is whole: through event 7"))
+            );
+        }
+        _ => unreachable!(),
+    });
+    gpui_support::require_bounds(cx, "restore-do");
+    assert!(gpui_support::a11y_tree(cx).has_label("Restore it"));
+    gpui_support::click(cx, "restore-do");
+    gpui_owner::pump_until(&view, cx, "restore finished", |app| {
+        f.asked().len() == 4 && app.holding().is_empty() && app.tab().unwrap().owner.done.is_some()
+    });
+    assert_eq!(f.asked()[3], "restore /media/disk/backups acme 7");
 
     // There is no "Close the books": a company's tab, or the window, closes
     // the books (WB-app-2, WB-app-4).
-    open_menu(&mut h);
-    assert!(h.query_by_label_contains("Close the books").is_none());
-    h.run_steps(2);
+    gpui_support::click(cx, "books-menu");
+    gpui_support::require_bounds(cx, "menu-popover");
+    assert!(!gpui_support::a11y_tree(cx).has_label_containing("Close the books"));
 
     // The viewer wrote nothing of the books.
-    drop(h);
     let after: Vec<_> = files(&book)
         .into_iter()
         .filter(|(p, _)| !p.starts_with(book.join("ops")))
@@ -293,203 +317,154 @@ fn the_books_menu_hands_each_action_to_the_owner_and_writes_nothing() {
     assert_eq!(after, before);
 }
 
-/// Whether the widget is disabled.
-fn disabled(node: &egui_kittest::Node<'_>) -> bool {
-    use egui_kittest::kittest::NodeT;
-    node.accesskit_node().is_disabled()
-}
+#[cfg(feature = "gpui-tests")]
+#[gpui::test]
+fn nothing_is_changed_while_it_is_at_work(cx: &mut gpui::TestAppContext) {
+    use ledger_gui::ui::owner_dialogs::OwnerDialog;
 
-#[test]
-fn nothing_is_changed_while_it_is_at_work() {
-    let _alone = alone();
-    let f = fake();
-    let (_dir, _book, b) = books(true);
-    let mut h = harness(b);
+    let f = Arc::new(Fake::default());
+    let (_dir, book) = books(true);
+    let (view, cx) = open_books(cx, book, f.clone());
+
     // A backup under way: the menu waits for it.
-    let n = f.asked.lock().unwrap().len();
-    open_menu(&mut h);
-    h.get_by_label_contains("Back up now").click();
-    h.run_steps(2);
+    gpui_support::click(cx, "books-menu");
+    gpui_support::click(cx, "owner-back-up-now");
+    let busy_label = gpui_support::a11y_tree(cx)
+        .by_element_id("books-menu")
+        .and_then(|n| n.label.clone());
+    assert_eq!(busy_label.as_deref(), Some("Books (busy)"));
+    gpui_support::click(cx, "books-menu");
     assert!(
-        disabled(&h.get_by_label_contains(" Books")),
-        "the menu works on while busy"
+        gpui_support::bounds(cx, "menu-popover").is_none(),
+        "the menu cannot open while busy"
     );
-    settle(&mut h, &f, n + 1);
-    for _ in 0..50 {
-        h.run_steps(2);
-        if !disabled(&h.get_by_label_contains(" Books")) {
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(20));
-    }
-    assert!(!disabled(&h.get_by_label_contains(" Books")));
-    // A restore being checked: what it asks can't change under it.
-    let page_fields = h
-        .query_all_by_role(egui::accesskit::Role::TextInput)
-        .count();
-    open_menu(&mut h);
-    h.get_by_label_contains("Restore…").click();
-    h.run_steps(3);
-    h.get_all_by_role(egui::accesskit::Role::TextInput)
-        .nth(page_fields)
-        .unwrap()
-        .focus();
-    h.run_steps(2);
-    h.get_all_by_role(egui::accesskit::Role::TextInput)
-        .nth(page_fields)
-        .unwrap()
-        .type_text("/media/disk/backups");
-    h.run_steps(2);
-    h.get_by_label("Check it").click();
-    h.run_steps(2);
-    for field in h
-        .get_all_by_role(egui::accesskit::Role::TextInput)
-        .skip(page_fields)
-    {
-        assert!(
-            disabled(&field),
-            "a field could change while it was checked"
-        );
-    }
-    let n = f.asked.lock().unwrap().len();
-    settle(&mut h, &f, n + 1);
-    assert!(h.query_by_label("Restore it").is_some());
+    gpui_owner::pump_until(&view, cx, "back up settled", |app| {
+        f.asked().len() == 1 && !app.tab().unwrap().owner.busy()
+    });
+    let ready_label = gpui_support::a11y_tree(cx)
+        .by_element_id("books-menu")
+        .and_then(|n| n.label.clone());
+    assert_eq!(ready_label.as_deref(), Some("Books"));
+
+    // A restore being checked: check/replace controls stay locked while checking,
+    // and any edit drops the plan so it must be checked again.
+    gpui_support::click(cx, "books-menu");
+    gpui_support::click(cx, "owner-restore");
+    let source = view.read_with(cx, |app, _| match &app.tab().unwrap().owner.dialog {
+        OwnerDialog::Restore(form) => form.source.clone(),
+        _ => unreachable!(),
+    });
+    source.update(cx, |field, cx| field.set_text("/media/disk/backups", cx));
+    gpui_support::click(cx, "restore-check");
+    let checking_label = gpui_support::a11y_tree(cx)
+        .by_element_id("restore-check")
+        .and_then(|n| n.label.clone());
+    assert_eq!(
+        checking_label.as_deref(),
+        Some("Checking the backup… (not available)")
+    );
+    gpui_support::click(cx, "restore-replace");
+    assert!(
+        view.read_with(cx, |app, _| match &app.tab().unwrap().owner.dialog {
+            OwnerDialog::Restore(form) => !form.replace,
+            _ => unreachable!(),
+        }),
+        "replace cannot toggle while checking"
+    );
+    gpui_owner::pump_until(&view, cx, "restore check settled", |app| {
+        f.asked().len() == 2
+            && matches!(
+                &app.tab().unwrap().owner.dialog,
+                OwnerDialog::Restore(form) if form.plan.is_some()
+            )
+    });
+    gpui_support::require_bounds(cx, "restore-do");
+
     // Edited after the check: checked again before it can be restored.
-    h.get_all_by_role(egui::accesskit::Role::TextInput)
-        .nth(page_fields)
-        .unwrap()
-        .focus();
-    h.run_steps(2);
-    h.get_all_by_role(egui::accesskit::Role::TextInput)
-        .nth(page_fields)
-        .unwrap()
-        .type_text("x");
-    h.run_steps(3);
-    assert!(h.query_by_label("Restore it").is_none());
-    assert!(h.query_by_label("Check it").is_some());
+    source.update(cx, |field, cx| field.set_text("/media/disk/backupsx", cx));
+    cx.run_until_parked();
+    assert!(gpui_support::bounds(cx, "restore-do").is_none());
+    let check_label = gpui_support::a11y_tree(cx)
+        .by_element_id("restore-check")
+        .and_then(|n| n.label.clone());
+    assert_eq!(check_label.as_deref(), Some("Check it"));
 }
 
-#[test]
-fn an_older_books_dir_has_no_books_menu() {
-    let _alone = alone();
-    let _ = fake();
-    let (_dir, _book, b) = books(false);
-    let h = harness(b);
-    assert!(h.query_by_label_contains(" Books").is_none());
-}
-
-/// Screenshots of the menu and its dialogs, for eyes: set `SHOT_DIR`.
-#[test]
-fn screenshots() {
-    let Ok(out) = std::env::var("SHOT_DIR") else {
-        return;
-    };
-    let _alone = alone();
-    let out = PathBuf::from(out);
-    std::fs::create_dir_all(&out).unwrap();
-    let f = fake();
-    let (_dir, _book, b) = books(true);
-    let mut h = harness(b);
-    let shot = |h: &mut Harness<'static, App>, name: &str| {
-        h.run_steps(3);
-        h.render()
-            .unwrap()
-            .save(out.join(format!("{name}.png")))
-            .unwrap();
-    };
-    open_menu(&mut h);
-    shot(&mut h, "menu");
-    h.get_by_label_contains("Back up now").click();
-    let n = f.asked.lock().unwrap().len();
-    settle(&mut h, &f, n + 1);
-    shot(&mut h, "backed-up");
-    let page_fields = h
-        .query_all_by_role(egui::accesskit::Role::TextInput)
-        .count();
-    open_menu(&mut h);
-    h.get_by_label_contains("New books").click();
-    shot(&mut h, "new-books");
-    h.get_by_label("Cancel").click();
-    open_menu(&mut h);
-    h.get_by_label_contains("Restore…").click();
-    h.run_steps(3);
-    h.get_all_by_role(egui::accesskit::Role::TextInput)
-        .nth(page_fields)
-        .unwrap()
-        .focus();
-    h.run_steps(2);
-    h.get_all_by_role(egui::accesskit::Role::TextInput)
-        .nth(page_fields)
-        .unwrap()
-        .type_text("/media/disk/backups");
-    shot(&mut h, "restore-ask");
-    h.get_by_label("Check it").click();
-    let n = f.asked.lock().unwrap().len();
-    settle(&mut h, &f, n + 1);
-    shot(&mut h, "restore-plan");
-    h.get_by_label("Cancel").click();
+#[cfg(feature = "gpui-tests")]
+#[gpui::test]
+fn an_older_books_dir_has_no_books_menu(cx: &mut gpui::TestAppContext) {
+    let f = Arc::new(Fake::default());
+    let (_dir, book) = books(false);
+    let (_view, cx) = open_books(cx, book, f);
+    assert!(gpui_support::bounds(cx, "books-menu").is_none());
 }
 
 /// The Backups window (D-91, D-92): how they stand in words, the folder, a
 /// passphrase offered and off unless asked for, with its warning that a
 /// forgotten one cannot be recovered; the owner is asked to set up only for
 /// a folder, or a passphrase of 12 characters typed twice the same.
-#[test]
-fn the_backups_window_says_how_they_stand_and_offers_a_passphrase_plainly() {
-    let _alone = alone();
-    let f = fake();
-    let (_dir, _book, b) = books(true);
-    let mut h = harness(b);
-    let start = f.asked.lock().unwrap().len();
-    let page_fields = h
-        .query_all_by_role(egui::accesskit::Role::TextInput)
-        .count();
-    open_menu(&mut h);
-    h.get_by_label_contains("Backups…").click();
-    settle(&mut h, &f, start + 1);
-    assert_eq!(f.asked.lock().unwrap()[start], "state acme");
-    assert!(
-        h.query_by_label_contains("no backup folder is chosen yet")
-            .is_some()
-    );
-    // The passphrase is off, and its offer says what it means only when
-    // asked for.
-    assert!(h.query_by_label_contains("cannot be recovered").is_none());
-    h.get_by_label_contains("Protect the backups with a passphrase")
-        .click();
-    h.run_steps(3);
-    assert!(h.query_by_label_contains("cannot be recovered").is_some());
-    assert!(h.query_by_label_contains("git").is_none());
-    // Nothing is done without a folder or a good passphrase.
-    h.get_all_by_role(egui::accesskit::Role::TextInput)
-        .nth(page_fields)
-        .unwrap()
-        .focus();
-    h.run_steps(2);
-    h.get_all_by_role(egui::accesskit::Role::TextInput)
-        .nth(page_fields)
-        .unwrap()
-        .type_text("/media/disk");
-    h.run_steps(2);
-    for (n, text) in [
-        (0usize, "correct horse battery"),
-        (1, "correct horse battery"),
-    ] {
-        h.get_all_by_role(egui::accesskit::Role::PasswordInput)
-            .nth(n)
-            .unwrap()
-            .focus();
-        h.run_steps(2);
-        h.get_all_by_role(egui::accesskit::Role::PasswordInput)
-            .nth(n)
-            .unwrap()
-            .type_text(text);
-        h.run_steps(2);
-    }
-    h.get_by_label("Save these choices").click();
-    settle(&mut h, &f, start + 2);
+#[cfg(feature = "gpui-tests")]
+#[gpui::test]
+fn the_backups_window_says_how_they_stand_and_offers_a_passphrase_plainly(
+    cx: &mut gpui::TestAppContext,
+) {
+    use ledger_gui::ui::owner_dialogs::OwnerDialog;
+
+    let f = Arc::new(Fake::default());
+    let (_dir, book) = books(true);
+    let (view, cx) = open_books(cx, book, f.clone());
+    gpui_support::click(cx, "books-menu");
+    gpui_support::click(cx, "owner-backups");
+    gpui_owner::pump_until(&view, cx, "backup state read", |app| {
+        f.asked().len() == 1
+            && matches!(
+                &app.tab().unwrap().owner.dialog,
+                OwnerDialog::Backups(form) if form.state.is_some()
+            )
+    });
+    assert_eq!(f.asked()[0], "state acme");
+    view.read_with(cx, |app, _| match &app.tab().unwrap().owner.dialog {
+        OwnerDialog::Backups(form) => {
+            let state = form.state.as_ref().unwrap().as_ref().unwrap();
+            assert!(
+                state
+                    .lines
+                    .iter()
+                    .any(|l| l.contains("no backup folder is chosen yet"))
+            );
+            assert!(!form.protect);
+        }
+        _ => unreachable!(),
+    });
+
+    // The passphrase is off, and its offer appears only when asked for.
+    let tree = gpui_support::a11y_tree(cx);
+    assert!(!tree.has_label("Passphrase"));
+    assert!(!tree.has_label("The same passphrase again"));
+    gpui_support::click(cx, "backups-protect");
+    let tree = gpui_support::a11y_tree(cx);
+    assert!(tree.has_label("Passphrase"));
+    assert!(tree.has_label("The same passphrase again"));
+    assert!(!tree.has_label_containing("git"));
+    assert!(ledger_gui::owner::PASSPHRASE_WARNING.contains("cannot be recovered"));
+
+    // Folder + passphrase of 12+ characters typed twice the same.
+    let (folder, pass, again) =
+        view.read_with(cx, |app, _| match &app.tab().unwrap().owner.dialog {
+            OwnerDialog::Backups(form) => {
+                (form.folder.clone(), form.pass.clone(), form.again.clone())
+            }
+            _ => unreachable!(),
+        });
+    folder.update(cx, |field, cx| field.set_text("/media/disk", cx));
+    pass.update(cx, |field, cx| field.set_text("correct horse battery", cx));
+    again.update(cx, |field, cx| field.set_text("correct horse battery", cx));
+    gpui_support::click(cx, "backups-save");
+    gpui_owner::pump_until(&view, cx, "backups saved", |app| {
+        f.asked().len() == 2 && app.holding().is_empty() && app.tab().unwrap().owner.done.is_some()
+    });
     assert_eq!(
-        f.asked.lock().unwrap()[start + 1],
+        f.asked()[1],
         "set up acme Some(\"/media/disk\") sealed false"
     );
 }

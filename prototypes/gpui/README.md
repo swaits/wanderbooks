@@ -35,11 +35,14 @@ workspace completely untouched.
     shortcuts (`t` theme, `d` dock, `r` home) run only when Overview is focused; clicking the
     terminal routes typing, `Enter`, `Backspace`, `Up`/`Down`, `Ctrl-C`, and `Ctrl-L` exclusively
     to the terminal; `Esc` releases focus.
-- **Headless tests, AccessKit semantics, and offscreen control screenshots (`tests/prototype.rs`)**:
+- **Headless tests, AccessKit semantics, and offscreen control screenshots (`tests/prototype.rs`, `tests/screenshot.rs`)**:
   - Deterministic headless interaction, drilldown, terminal focus, responsive bounds (`360×400`
     vs `1440×920`), and AccessKit JSON tree verification (`window.debug_a11y_tree_json()`).
-  - True offscreen WGPU rendering via `HeadlessAppContext::with_platform` +
-    `gpui_platform::current_headless_renderer()` (no visible desktop window).
+  - True offscreen rendering (Metal on macOS, WGPU on Linux) via `HeadlessAppContext::with_platform` +
+    `gpui_platform::current_headless_renderer()` (no visible desktop window). The screenshot
+    target has its own `main` (`harness = false`) because macOS creates its platform only on
+    the OS main thread; libtest runs tests on worker threads. Keep that shape for any test that
+    needs the real platform or renderer.
 
 ## Key Technical Findings & Blockers
 
@@ -50,7 +53,10 @@ workspace completely untouched.
    enable `wayland` or `x11`. Without them, `gpui_platform_linux` silently falls back to
    `NoopTextSystem`, rendering boxes without glyphs. `Cargo.toml` explicitly enables
    `features = ["wayland", "x11"]` so `CosmicTextSystem` shapes and rasterizes bundled fonts.
-3. **Dependency & license gate (`deny.toml`)**: Passes `cargo deny` against the repo's exact
+3. **macOS text feature**: without `gpui_platform`'s `font-kit` feature, macOS likewise uses
+   `NoopTextSystem` and draws no text. `Cargo.toml` enables it, and the screenshot test fails
+   if the bundled font families are not listed by the text system.
+4. **Dependency & license gate (`deny.toml`)**: Passes `cargo deny` against the repo's exact
    `deny.toml` (`advisories ok, bans ok, licenses ok, sources ok`, 0 errors).
 
 ## Commands
@@ -58,13 +64,13 @@ workspace completely untouched.
 Run from `prototypes/gpui/` (uses its own `Cargo.lock` and `prototypes/gpui/target/`):
 
 ```bash
-# Headless verification of the integration tests (no visible window):
-prlimit --core=1:1 -- rustup run 1.100.1 cargo test --locked --test prototype
+# Every test, including the offscreen screenshot (no visible window):
+prlimit --core=1:1 -- rustup run 1.100.1 cargo test --locked
 
 # Optional: save offscreen 360x400 and 1440x920 control PNGs to a temporary directory:
 shots=$(mktemp -d)
 prlimit --core=1:1 -- env WB_GPUI_SCREENSHOT_DIR="$shots" \
-  rustup run 1.100.1 cargo test --locked --test prototype headless_offscreen_fonts_and_phone_width_screenshot
+  rustup run 1.100.1 cargo test --locked --test screenshot
 
 # Headless CLI summary check (no window opened):
 prlimit --core=1:1 -- rustup run 1.100.1 cargo run --locked -- --headless-check
@@ -81,5 +87,5 @@ prlimit --core=1:1 -- rustup run 1.100.1 cargo run --locked
 ```
 
 The manual GPUI workflow builds and tests on Linux, Windows and macOS, and
-cross-builds Intel macOS. GPUI 0.3 has no Windows headless renderer, so that
-job skips the screenshot test. Hosted runners have not yet been verified.
+cross-builds Intel macOS. GPUI 0.3 has no Windows headless renderer, so on
+Windows the screenshot target prints `SKIPPED` and renders nothing.

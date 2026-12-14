@@ -3868,7 +3868,7 @@ packager's PKGBUILD), makes books as an ordinary user, holds them open,
 adds 0.1.1 to the repository and upgrades; then checks the host restarted
 onto the new file, `wanderbooks books list` is unchanged, and
 `wanderbooks update` refuses and names the package manager. The programs
-are built in a `rust:1.99-trixie` container (`just release-trixie`):
+are built in a `rust:1.100.1-trixie` container (`just release-trixie`):
 see `docs/packaging.md` for why the build machine's own binary is not used.
 
 **For P12 (mutation targets, none run, D-33):** `update.rs`'s `verify`

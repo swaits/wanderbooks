@@ -135,7 +135,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Rust (the version mise.toml pins)
-        run: rustup toolchain install 1.99 --profile minimal && rustup default 1.99
+        run: rustup toolchain install 1.100.1 --profile minimal && rustup default 1.100.1
       - name: Tests (the same ones the portable-windows workflow runs)
         if: ${{ github.event_name != 'workflow_dispatch' || inputs.run_tests }}
         run: |
@@ -231,7 +231,7 @@ jobs:
       - uses: actions/checkout@v4
       - name: Rust (the version mise.toml pins), for both Macs
         run: |
-          rustup toolchain install 1.99 --profile minimal && rustup default 1.99
+          rustup toolchain install 1.100.1 --profile minimal && rustup default 1.100.1
           rustup target add aarch64-apple-darwin x86_64-apple-darwin
       - name: Tests (the same ones the portable-macos workflow runs)
         if: ${{ github.event_name != 'workflow_dispatch' || inputs.run_tests }}

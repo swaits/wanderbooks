@@ -43,9 +43,9 @@ workspace completely untouched.
 
 ## Key Technical Findings & Blockers
 
-1. **Rust MSRV blocker (`1.99` -> `1.100+`)**: `gpui-macros 0.3.0` calls `str::trim_prefix`,
-   which fails with `E0658` on the repository's pinned Rust `1.99` (`mise.toml`). This
-   workspace includes `rust-toolchain.toml` pinned to `1.100.1`. Use `rustup run 1.100.1` to bypass the parent mise pin.
+1. **Rust MSRV (`1.100+`)**: `gpui-macros 0.3.0` calls `str::trim_prefix`, which fails
+   with `E0658` on Rust `1.99`. The repository (`mise.toml`) and this workspace
+   (`rust-toolchain.toml`) both pin `1.100.1`. `rustup run 1.100.1` selects it without mise.
 2. **Linux `gpui_platform` feature trap**: `gpui_platform = "0.3.0"` default features do **not**
    enable `wayland` or `x11`. Without them, `gpui_platform_linux` silently falls back to
    `NoopTextSystem`, rendering boxes without glyphs. `Cargo.toml` explicitly enables

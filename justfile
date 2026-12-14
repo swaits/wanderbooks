@@ -616,11 +616,11 @@ local-release file version dir:
     deploy/packaging/local-release.sh {{file}} {{version}} {{dir}}
 
 # A program linked here does not start on Debian (docs/packaging.md); this
-# builds it in rust:1.99-trixie, into target/container. Needs docker.
+# builds it in rust:1.100.1-trixie, into target/container. Needs docker.
 # Build the release program in a Debian trixie container
 release-trixie:
     mkdir -p target/container
-    docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -e CARGO_HOME=/tmp/cargo-home -e CARGO_TARGET_DIR=/target -v "$PWD:/src:ro" -v "$PWD/target/container:/target" -w /src rust:1.99-trixie cargo build --release --locked -p ledger-cli
+    docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -e CARGO_HOME=/tmp/cargo-home -e CARGO_TARGET_DIR=/target -v "$PWD:/src:ro" -v "$PWD/target/container:/target" -w /src rust:1.100.1-trixie cargo build --release --locked -p ledger-cli
 
 # Install each Linux package in a clean Arch, Debian and Fedora container,
 # open the books, upgrade to the next release, and check the books' head is

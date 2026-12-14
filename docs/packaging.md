@@ -31,7 +31,7 @@ What the trial found, each of which is built around now:
    glibc is 2.44; the binary asks for `GLIBC_2.43` and Debian 13 (trixie)
    has 2.41. A package must be built on the oldest system it claims.
    `.github/workflows/release.yml` builds on `ubuntu-24.04` (glibc 2.39);
-   `just release-trixie` builds in `rust:1.99-trixie` for the local test. The
+   `just release-trixie` builds in `rust:1.100.1-trixie` for the local test. The
    claim is therefore "Debian 13, Ubuntu 24.04 and newer, current Fedora and
    Arch"; Debian 12 and Ubuntu 22.04 are not claimed (they would need a
    build container of their own).

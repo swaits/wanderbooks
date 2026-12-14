@@ -4,7 +4,7 @@
 [tools]
 # Workspace toolchain (clippy and rustfmt for `just check`).
 rust = [
-  { version = "1.99", components = "clippy,rustfmt", targets = "x86_64-pc-windows-msvc" },
+  { version = "1.100.1", components = "clippy,rustfmt", targets = "x86_64-pc-windows-msvc" },
   # Fuzzing (cargo-fuzz), Miri and branch coverage need nightly; pinned so
   # runs repeat. `llvm-tools` is what cargo-llvm-cov reads profiles with.
   { version = "nightly-2026-10-01", components = "miri,rust-src,llvm-tools" },

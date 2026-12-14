@@ -506,3 +506,426 @@ fn the_directory_pages_fit_phone_and_desktop(cx: &mut TestAppContext) {
         }
     }
 }
+
+/// Books with one of everything the Party and Project pages list: invoices
+/// (one late, one paid), a bill, a payroll run, a shared entry, linked
+/// documents, a W-9 in a throwaway vault, and a project with revenue,
+/// costs and a decision. All in a temp folder.
+struct Full {
+    _dir: crate::test_support::TempDir,
+    books: Arc<Books>,
+    data: std::path::PathBuf,
+    acme: ledger_core::PartyId,
+    jo: ledger_core::PartyId,
+    pat: ledger_core::PartyId,
+    supply: ledger_core::PartyId,
+    project: ledger_core::ClassId,
+}
+
+const W9_BYTES: &[u8] = b"%PDF-1.4 synthetic W-9";
+
+fn full_books(tag: &str) -> Full {
+    use crate::test_support::{Build, cents, d};
+    use ledger_core::arap::DocumentLine;
+    use ledger_core::{AccountType, PartyShare, ProjectFacts, ProjectStatus};
+    let mut b = Build::new(tag);
+    let (cash, capital, rent) = (b.cash, b.capital, b.rent);
+    b.post(d(2026, 1, 2), cash, capital, 1_000_000);
+    let project = b.s.add_class("Lighthouse").unwrap();
+    let line = |c: i64| {
+        vec![DocumentLine {
+            description: "work".into(),
+            amount: cents(c),
+            class_id: Some(project),
+            account: None,
+            quantity: None,
+            unit_price: None,
+        }]
+    };
+    let customer = b.s.add_customer("Acme").unwrap();
+    let late =
+        b.s.create_invoice(customer, d(2026, 9, 1), d(2026, 9, 30), line(30_000))
+            .unwrap();
+    let paid =
+        b.s.create_invoice(customer, d(2026, 8, 1), d(2026, 8, 31), line(20_000))
+            .unwrap();
+    b.s.receive_payment(paid, d(2026, 8, 20), cents(20_000), cash)
+        .unwrap();
+    let vendor = b.s.add_vendor("Supply Co").unwrap();
+    b.s.create_bill(vendor, d(2026, 10, 1), d(2026, 11, 30), line(4_000))
+        .unwrap();
+    let pat = b.s.add_party("Pat", &[Role::Employee]).unwrap();
+    b.s.run_payroll(
+        d(2026, 3, 31),
+        vec![ledger_core::PayrollLine {
+            employee_name: "Pat".into(),
+            employee: Some(pat),
+            gross_pay: cents(100_000),
+            federal_withholding: cents(10_000),
+            state_withholding: rust_decimal::Decimal::ZERO,
+            ss_employee: rust_decimal::Decimal::ZERO,
+            medicare_employee: rust_decimal::Decimal::ZERO,
+            ss_employer: rust_decimal::Decimal::ZERO,
+            medicare_employer: rust_decimal::Decimal::ZERO,
+            other_deductions: rust_decimal::Decimal::ZERO,
+        }],
+        cash,
+    )
+    .unwrap();
+    let jo = b.s.add_party("Jo", &[Role::Contractor]).unwrap();
+    let shared = b.post(d(2026, 4, 1), rent, cash, 10_000);
+    b.s.set_entry_parties(shared, &[PartyShare::whole(jo), PartyShare::whole(pat)])
+        .unwrap();
+    // The vault and its key, the book's own.
+    let data = b.dir.0.join("books-data");
+    let key = data
+        .join(ledger_store::root::KEYS_DIR)
+        .join(ledger_store::root::LEGACY_KEY_FILE);
+    std::fs::create_dir_all(key.parent().unwrap()).unwrap();
+    let vault =
+        ledger_vault::Vault::open(&data.join(ledger_store::root::VAULT_DIR), &key, true).unwrap();
+    let hash = vault
+        .put_w9(
+            jo,
+            &ledger_vault::W9File {
+                file_name: "jo-w9.pdf".into(),
+                mime_type: "application/pdf".into(),
+                bytes: W9_BYTES.to_vec(),
+            },
+        )
+        .unwrap();
+    b.s.set_party_w9(
+        jo,
+        Some(ledger_core::W9Facts {
+            received: d(2026, 1, 3),
+            entity_type: "individual/sole proprietor".into(),
+            exempt_payee_code: None,
+            fatca_code: None,
+            tin_last4: "2222".into(),
+            kept_at: "wanderbooks vault".into(),
+            vault_record: Some(hash),
+        }),
+    )
+    .unwrap();
+    let tin = vault
+        .put_tin(
+            jo,
+            &ledger_vault::Tin::new("123-45-2222", ledger_vault::TinType::Ssn).unwrap(),
+        )
+        .unwrap();
+    b.s.set_party_tin(
+        jo,
+        Some(ledger_core::TinFacts {
+            tin_type: ledger_core::TinType::Ssn,
+            last4: "2222".into(),
+            vault_record: Some(tin),
+            purged: None,
+        }),
+    )
+    .unwrap();
+    b.s.add_account("4900", "Other income", AccountType::Revenue, None, false)
+        .unwrap();
+    b.s.set_project(
+        project,
+        "Lighthouse",
+        &ProjectFacts {
+            description: Some("A synthetic project".into()),
+            status: ProjectStatus::Active,
+            started_on: Some(d(2026, 8, 1)),
+            links: vec!["https://example.invalid/spec".into()],
+            notes: Some("Synthetic notes".into()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    b.s.record_decision(&ledger_core::conventions::NewDecision {
+        subject: "Scope".into(),
+        decision_md: "Build the lamp first.".into(),
+        decided_by: vec!["Test".into()],
+        decided_on: d(2026, 8, 2),
+        evidence_attachment: None,
+        supersedes: None,
+        citation: None,
+        projects: vec![project],
+    })
+    .unwrap();
+    let (on_party, _, _) =
+        b.s.file_document("legal", "contract.pdf", "application/pdf", b"%PDF c", None)
+            .unwrap();
+    let (on_project, _, _) =
+        b.s.file_document("legal", "spec.pdf", "application/pdf", b"%PDF s", None)
+            .unwrap();
+    b.s.link_attachment(on_party, ledger_store::Subject::Invoice(late))
+        .unwrap();
+    b.s.link_attachment(
+        on_project,
+        ledger_store::Subject::Project(u64::from(project)),
+    )
+    .unwrap();
+    let (dir, books) = b.books();
+    let acme = books.ledger.party_of_customer(customer).unwrap();
+    let supply = books.ledger.party_of_vendor(vendor).unwrap();
+    Full {
+        _dir: dir,
+        books: Arc::new(books),
+        data,
+        acme,
+        jo,
+        pat,
+        supply,
+        project,
+    }
+}
+
+fn right_click(cx: &mut VisualTestContext, s: &str) {
+    cx.run_until_parked();
+    let b = cx
+        .debug_bounds(sel(s))
+        .unwrap_or_else(|| panic!("nothing drawn as `{s}`"));
+    cx.simulate_mouse_down(b.center(), MouseButton::Right, Modifiers::none());
+    cx.simulate_mouse_up(b.center(), MouseButton::Right, Modifiers::none());
+    cx.run_until_parked();
+}
+
+fn clipboard(cx: &mut VisualTestContext) -> Option<String> {
+    cx.read_from_clipboard().and_then(|c| c.text())
+}
+
+#[gpui::test]
+fn a_party_lists_documents_payroll_shares_and_copies(cx: &mut TestAppContext) {
+    use crate::test_support::{cents, d};
+    let f = full_books("dd-party");
+    let b = f.books.clone();
+    let docs = pm::party_documents(&b, b.party(f.acme).unwrap());
+    let got: Vec<_> = docs
+        .iter()
+        .map(|x| (x.due, x.status, x.late, x.total, x.owed))
+        .collect();
+    assert_eq!(docs.len(), 2);
+    assert_eq!(
+        (got[0].0, got[0].2, got[0].3, got[0].4),
+        (
+            d(2026, 9, 30),
+            true,
+            Some(cents(30_000)),
+            Some(cents(30_000))
+        )
+    );
+    assert_eq!(
+        (got[1].0, got[1].2, got[1].3, got[1].4),
+        (d(2026, 8, 31), false, Some(cents(20_000)), Some(cents(0)))
+    );
+    assert_ne!(got[0].1, got[1].1);
+    assert_eq!(
+        pm::party_documents(&b, b.party(f.supply).unwrap())[0].owed,
+        Some(cents(4_000))
+    );
+    let pay = pm::payroll_rows(
+        &b,
+        b.ledger.get_party(f.pat).unwrap(),
+        b.party(f.pat).unwrap(),
+    );
+    assert_eq!(
+        (pay.len(), pay[0].gross, pay[0].net),
+        (1, cents(100_000), Some(cents(90_000)))
+    );
+    let shared = pm::entry_rows(&b, b.party(f.jo).unwrap());
+    assert!(
+        shared[0].sub.starts_with("Their share, "),
+        "{}",
+        shared[0].sub
+    );
+    assert!(shared[0].sub.ends_with("Rent → Cash"), "{}", shared[0].sub);
+    assert_eq!(shared[0].amount, Some(cents(10_000)));
+
+    let (view, cx) = open(cx, b.clone(), 1440.0, 5000.0);
+    go(&view, cx, Route::Party(f.acme));
+    assert!(drawn(cx, "party-docs") && drawn(cx, "party-documents"));
+    assert_eq!(rows(cx, "party-doc-list"), 2);
+    click(cx, "party-doc-list-row-0");
+    assert_eq!(route(&view, cx), Route::Entry(docs[0].entry));
+    mouse_back(cx);
+    // The document on its invoice is listed, and opens.
+    click(cx, "party-documents-0");
+    assert!(matches!(route(&view, cx), Route::Document(_)));
+    mouse_back(cx);
+    assert_eq!(route(&view, cx), Route::Party(f.acme));
+    assert!(drawn(cx, "party-month-figures"));
+    click(cx, "party-month-0");
+    click(cx, "party-copy-name");
+    assert_eq!(clipboard(cx).as_deref(), Some("Acme"));
+    go(&view, cx, Route::Party(f.pat));
+    assert_eq!(rows(cx, "party-payroll-list"), 1);
+    click(cx, "party-payroll-list-row-0");
+    assert_eq!(route(&view, cx), Route::Entry(pay[0].entry));
+    mouse_back(cx);
+    assert!(drawn(cx, "party-entries-sub-0"));
+    right_click(cx, "party-entries-row-0");
+    click(cx, "copy-party-entries-0-0");
+    let first = pm::entry_rows(&b, b.party(f.pat).unwrap())[0].id;
+    assert_eq!(clipboard(cx), Some(format!("#{first}")));
+    // The directory: a right-click offers its copies and opens nothing.
+    go(&view, cx, Route::Parties);
+    right_click(cx, "party-list-row-0");
+    assert_eq!(route(&view, cx), Route::Parties);
+    click(cx, "copy-party-list-0-0");
+    assert_eq!(clipboard(cx).as_deref(), Some("Acme"));
+}
+
+#[gpui::test]
+fn the_w9_form_leaves_the_vault_only_on_a_click(cx: &mut TestAppContext) {
+    let f = full_books("dd-w9");
+    let out = tempfile::tempdir().unwrap();
+    let files = || {
+        let mut n: Vec<String> = std::fs::read_dir(out.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        n.sort();
+        n
+    };
+    let (view, cx) = open(cx, f.books.clone(), 1440.0, 5000.0);
+    view.update(cx, |v, _| {
+        v.tab_mut().unwrap().pages.documents.downloads = Some(out.path().to_path_buf());
+    });
+    go(&view, cx, Route::Party(f.jo));
+    assert!(drawn(cx, "party-w9-save"));
+    assert!(files().is_empty(), "opening the page saves nothing");
+    assert!(!drawn(cx, "party-w9-saved"));
+    assert_eq!(clipboard(cx), None, "opening the page copies no TIN");
+    click(cx, "party-w9-save");
+    assert_eq!(files(), ["jo-w9.pdf"]);
+    assert_eq!(
+        std::fs::read(out.path().join("jo-w9.pdf")).unwrap(),
+        W9_BYTES
+    );
+    assert!(drawn(cx, "party-w9-saved"));
+    assert_eq!(clipboard(cx), None, "nothing goes to the clipboard");
+    // A right-click on the masked TIN copies its digits alone; a click,
+    // the formatted number.
+    right_click(cx, "party-tin");
+    assert_eq!(clipboard(cx).as_deref(), Some("123452222"));
+    click(cx, "party-tin-copy");
+    assert_eq!(clipboard(cx).as_deref(), Some("123-45-2222"));
+    // Never over a file already there.
+    click(cx, "party-w9-save");
+    assert_eq!(files(), ["jo-w9 (1).pdf", "jo-w9.pdf"]);
+    // With its key gone the vault is locked: an error, and no file.
+    std::fs::remove_file(
+        f.data
+            .join(ledger_store::root::KEYS_DIR)
+            .join(ledger_store::root::LEGACY_KEY_FILE),
+    )
+    .unwrap();
+    click(cx, "party-w9-save");
+    assert!(drawn(cx, "party-w9-save-error"));
+    assert_eq!(files().len(), 2);
+}
+
+#[gpui::test]
+fn a_project_shows_months_costs_accounts_decisions_and_documents(cx: &mut TestAppContext) {
+    use crate::test_support::cents;
+    let f = full_books("dd-project");
+    let b = f.books.clone();
+    let state = jm::State::default();
+    let figs = state.figures(&b, f.project, None);
+    assert!(
+        Arc::ptr_eq(&figs, &state.figures(&b, f.project, None)),
+        "kept"
+    );
+    let t = figs.to_date.as_ref().unwrap();
+    assert_eq!(
+        (t.revenue, t.expenses, t.net()),
+        (cents(50_000), cents(4_000), cents(46_000))
+    );
+    let costs = jm::costs_by_category(Some(t));
+    assert_eq!((costs.len(), costs[0].amount), (1, cents(4_000)));
+    let lines = jm::account_lines(t);
+    assert_eq!(lines.len(), 2);
+    assert_eq!(lines[1].2, cents(-4_000));
+    let (_, fig) = figs.months.as_ref().unwrap();
+    assert_eq!(fig.months_net_to_date.last(), Some(&cents(46_000)));
+
+    let (view, cx) = open(cx, b.clone(), 1440.0, 5000.0);
+    go(&view, cx, Route::Project(f.project));
+    for s in [
+        "project-months",
+        "project-month-figures",
+        "project-costs-card",
+        "project-accounts-card",
+        "project-decisions",
+        "project-documents",
+        "project-entries-sub-0",
+    ] {
+        assert!(drawn(cx, s), "{s}");
+    }
+    click(cx, "project-month-0");
+    assert_eq!(pages(&view, cx, |s| s.projects.month), Some((f.project, 0)));
+    // Two accounts and the contribution under them.
+    assert_eq!(rows(cx, "project-accounts"), 3);
+    let cost = b.ledger.chart().find_by_code(&costs[0].code).unwrap().id;
+    click(cx, "project-cost-0");
+    assert_eq!(route(&view, cx), Route::Account(cost));
+    mouse_back(cx);
+    click(cx, "project-decision-0");
+    assert!(matches!(route(&view, cx), Route::JournalEvent(_)));
+    mouse_back(cx);
+    click(cx, "project-documents-0");
+    assert!(matches!(route(&view, cx), Route::Document(_)));
+    mouse_back(cx);
+    assert_eq!(route(&view, cx), Route::Project(f.project));
+    click(cx, "project-copy-link-0");
+    assert_eq!(
+        clipboard(cx).as_deref(),
+        Some("https://example.invalid/spec")
+    );
+    right_click(cx, "project-revenue");
+    click(cx, "copy-project-tile-0-0");
+    assert_eq!(clipboard(cx), Some(cents(50_000).to_string()));
+}
+
+#[gpui::test]
+fn every_new_card_fits_a_phone(cx: &mut TestAppContext) {
+    let f = full_books("dd-fit");
+    let (view, cx) = open(cx, f.books.clone(), 360.0, 400.0);
+    for (r, cards) in [
+        (Route::Parties, vec!["party-list"]),
+        (
+            Route::Party(f.acme),
+            vec![
+                "party-what-for-card",
+                "party-months-card",
+                "party-entries",
+                "party-doc-list",
+                "party-documents",
+                "party-history",
+            ],
+        ),
+        (Route::Party(f.pat), vec!["party-payroll-list"]),
+        (Route::Party(f.jo), vec!["party-w9", "party-w9-save"]),
+        (
+            Route::Project(f.project),
+            vec![
+                "project-months",
+                "project-costs-card",
+                "project-facts",
+                "project-accounts",
+                "project-decisions",
+                "project-entries",
+                "project-documents",
+            ],
+        ),
+    ] {
+        go(&view, cx, r.clone());
+        for s in cards {
+            cx.run_until_parked();
+            let at = cx
+                .debug_bounds(sel(s))
+                .unwrap_or_else(|| panic!("{s} on {r:?}"));
+            assert!(
+                at.origin.x >= px(0.0) && at.origin.x + at.size.width <= px(360.5),
+                "{s} fits: {at:?}"
+            );
+        }
+    }
+}

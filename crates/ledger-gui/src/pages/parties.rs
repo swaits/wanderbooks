@@ -305,6 +305,236 @@ fn paid_cell(paid: Decimal, p: &theme::Palette) -> (String, egui::Color32) {
     }
 }
 
+/// The line under a party's name in the directory: legal name when a
+/// display name stands for it, website, "archived"; else its id.
+pub fn listed_sub(x: &Party) -> String {
+    let mut sub = Vec::new();
+    if x.display_name.is_some() {
+        sub.push(x.name.clone());
+    }
+    if let Some(site) = &x.website {
+        sub.push(site.clone());
+    }
+    if x.archived {
+        sub.push("archived".into());
+    }
+    if sub.is_empty() {
+        sub.push(format!("Party {}", x.id));
+    }
+    sub.join(" · ")
+}
+
+/// One entry tagged with a party, as their page lists it.
+pub struct EntryRow {
+    pub id: u64,
+    pub date: NaiveDate,
+    pub description: String,
+    pub draft: bool,
+    /// Its origin in words, "· draft" added for a draft.
+    pub kind: String,
+    /// The accounts it touches, after their share when shared.
+    pub sub: String,
+    /// Their share when shared, else the entry's amount.
+    pub amount: Option<Decimal>,
+}
+
+/// Every entry tagged with the party, newest first.
+pub fn entry_rows(b: &Books, info: &PartyInfo) -> Vec<EntryRow> {
+    info.entries
+        .iter()
+        .filter_map(|id| b.entry(*id))
+        .map(|e| {
+            let draft = e.status != ledger_core::EntryStatus::Posted;
+            let accounts: Vec<String> = e.accounts.iter().map(|a| b.account_name(*a)).collect();
+            let mut sub = accounts.join(" → ");
+            let kind = if draft {
+                format!("{} · draft", e.origin)
+            } else {
+                e.origin.to_string()
+            };
+            // Shared with other parties: show their part.
+            let mut amount = e.amount;
+            if e.parties.len() > 1
+                && let Some(mine) = e.parties.iter().find(|x| x.id == info.id)
+            {
+                let others: Vec<&str> = e
+                    .parties
+                    .iter()
+                    .filter(|x| x.id != info.id)
+                    .map(|x| x.label.as_str())
+                    .collect();
+                sub = format!(
+                    "Their share, {} of {}, with {} · {sub}",
+                    super::entry::share_text(mine, true, e.reversal_of),
+                    fmt::dollars_or(e.amount),
+                    others.join(" & ")
+                );
+                amount = mine.resolved.map(|v| v.abs()).or(e.amount);
+            }
+            EntryRow {
+                id: e.id,
+                date: e.date,
+                description: e.description.clone(),
+                draft,
+                kind,
+                sub,
+                amount,
+            }
+        })
+        .collect()
+}
+
+/// One of a party's invoices or bills.
+pub struct DocRow {
+    pub name: String,
+    pub date: NaiveDate,
+    pub due: NaiveDate,
+    /// Its status as of today, from the ledger lines tagged with it.
+    pub status: &'static str,
+    /// Still owed after its due date.
+    pub late: bool,
+    pub total: Option<Decimal>,
+    pub owed: Option<Decimal>,
+    pub entry: u64,
+}
+
+/// The party's invoices and bills, newest first.
+pub fn party_documents(b: &Books, info: &PartyInfo) -> Vec<DocRow> {
+    let row = |name: String,
+               date: NaiveDate,
+               due: NaiveDate,
+               doc: ledger_core::DocRef,
+               total: Option<Decimal>,
+               entry: u64| {
+        let state = b.doc_today(doc);
+        DocRow {
+            // BS-arap-2: a reversed payment makes it owed again, a void
+            // never late.
+            late: matches!(state, Ok(Some(st)) if st.overdue_days > 0),
+            status: match state {
+                // Read as of its own date (Books::doc_today).
+                Ok(Some(_)) if date > b.today => "Dated ahead",
+                Ok(Some(st)) => st.status.label(),
+                Ok(None) => "Unknown",
+                Err(_) => "Can't compute",
+            },
+            owed: crate::books::owed_of(&state),
+            name,
+            date,
+            due,
+            total,
+            entry,
+        }
+    };
+    let invoices = info
+        .invoices
+        .iter()
+        .filter_map(|i| b.ledger.get_invoice(*i))
+        .map(|i| {
+            row(
+                format!("Invoice {}", i.id),
+                i.date,
+                i.due_date,
+                ledger_core::DocRef::Invoice(i.id),
+                i.total().ok(),
+                i.entry_id,
+            )
+        });
+    let bills = info
+        .bills
+        .iter()
+        .filter_map(|i| b.ledger.get_bill(*i))
+        .map(|i| {
+            row(
+                format!("Bill {}", i.id),
+                i.date,
+                i.due_date,
+                ledger_core::DocRef::Bill(i.id),
+                i.total().ok(),
+                i.entry_id,
+            )
+        });
+    let mut docs: Vec<DocRow> = invoices.chain(bills).collect();
+    docs.sort_by(|a, b| b.date.cmp(&a.date).then(a.name.cmp(&b.name)));
+    docs
+}
+
+/// A party's line of one payroll run.
+pub struct PayRow {
+    pub date: NaiveDate,
+    pub run: u64,
+    pub employee: String,
+    pub gross: Decimal,
+    pub net: Option<Decimal>,
+    pub entry: u64,
+}
+
+/// The payroll runs that name them, with their line of each.
+pub fn payroll_rows(b: &Books, party: &Party, info: &PartyInfo) -> Vec<PayRow> {
+    let key = ledger_core::parties::name_key(&party.name);
+    let mut out = Vec::new();
+    for run in b
+        .ledger
+        .list_payroll_runs()
+        .into_iter()
+        .filter(|r| info.payroll_runs.contains(&r.id))
+    {
+        for l in run.lines.iter().filter(|l| match l.employee {
+            Some(e) => e == party.id,
+            None => ledger_core::parties::name_key(&l.employee_name) == key,
+        }) {
+            out.push(PayRow {
+                date: run.date,
+                run: run.id,
+                employee: l.employee_name.clone(),
+                gross: l.gross_pay,
+                net: l.net_pay().ok(),
+                entry: run.entry_id,
+            });
+        }
+    }
+    out
+}
+
+/// What the Documents card lists: files linked to the party, and to their
+/// invoices and bills.
+pub fn document_subjects(info: &PartyInfo) -> Vec<ledger_store::Subject> {
+    let mut subjects = vec![ledger_store::Subject::Party(info.id)];
+    subjects.extend(
+        info.invoices
+            .iter()
+            .map(|i| ledger_store::Subject::Invoice(*i)),
+    );
+    subjects.extend(info.bills.iter().map(|i| ledger_store::Subject::Bill(*i)));
+    subjects
+}
+
+/// The Documents card's words when nothing is linked.
+pub const NO_DOCUMENTS: &str =
+    "No documents linked to them (contracts, a W-9 is kept in the vault, correspondence).";
+
+/// Why an account can stand on the other side without money having moved.
+pub fn what_for_note(b: &Books, account: u64) -> Option<&'static str> {
+    [
+        (ledger_core::PAYABLES, "billed, not yet paid"),
+        (ledger_core::RECEIVABLES, "invoiced, not yet collected"),
+    ]
+    .into_iter()
+    .find(|(r, _)| b.ledger.role_account(r) == Some(account))
+    .map(|(_, n)| n)
+}
+
+/// Under "What for".
+pub const WHAT_FOR_NOTE: &str = "Each entry's other side: what the money paid for, or (with a plus) where money received came from. Sums to the net exactly.";
+
+/// Save the signed W-9 from the vault as a new file in `dir` (D-29: the
+/// viewer hands out what the agent can), never over one there.
+pub fn save_w9_in(b: &Books, party: PartyId, dir: &std::path::Path) -> Result<String, String> {
+    let f = b.w9_file(party)?;
+    let (stem, ext) = crate::export::split_name(&f.file_name);
+    crate::export::save_in(dir, stem, ext, &f.bytes).map(|p| p.display().to_string())
+}
+
 /// A filter chip.
 pub(crate) fn chip(ui: &mut Ui, text: &str, on: bool) -> bool {
     let p = pal(ui.ctx());
@@ -492,20 +722,7 @@ pub fn show_list(ui: &mut Ui, b: &Books, shell: &mut Shell<'_>) {
                         W9Status::MarkedOnFile => p.muted,
                         _ => text,
                     };
-                    let mut sub = Vec::new();
-                    if x.display_name.is_some() {
-                        sub.push(x.name.clone());
-                    }
-                    if let Some(site) = &x.website {
-                        sub.push(site.clone());
-                    }
-                    if x.archived {
-                        sub.push("archived".into());
-                    }
-                    if sub.is_empty() {
-                        sub.push(format!("Party {}", x.id));
-                    }
-                    let sub = sub.join(" · ");
+                    let sub = listed_sub(x);
                     let money = |d: Decimal, c| {
                         if d.is_zero() {
                             ("—".to_string(), p.faint)
@@ -841,20 +1058,14 @@ pub fn show_party(ui: &mut Ui, b: &Books, id: PartyId, shell: &mut Shell<'_>) {
             payroll_card(ui, b, party, &info, &mut go);
             ui.add_space(14.0);
         }
-        let mut subjects = vec![ledger_store::Subject::Party(id)];
-        subjects.extend(
-            info.invoices
-                .iter()
-                .map(|i| ledger_store::Subject::Invoice(*i)),
-        );
-        subjects.extend(info.bills.iter().map(|i| ledger_store::Subject::Bill(*i)));
+        let subjects = document_subjects(&info);
         super::documents::documents_card_with(
             ui,
             b,
             "Documents",
             &subjects,
             &[ledger_store::Subject::Party(id)],
-            "No documents linked to them (contracts, a W-9 is kept in the vault, correspondence).",
+            NO_DOCUMENTS,
             &mut go,
         );
         ui.add_space(14.0);
@@ -1288,39 +1499,8 @@ fn entries_card(ui: &mut Ui, b: &Books, info: &PartyInfo, go: &mut Option<Route>
                     false,
                 );
                 widgets::rule(ui);
-                for id in &info.entries {
-                    let Some(e) = b.entry(*id) else {
-                        continue;
-                    };
-                    let draft = e.status != ledger_core::EntryStatus::Posted;
-                    let text = if draft { p.muted } else { p.text };
-                    let accounts: Vec<String> =
-                        e.accounts.iter().map(|a| b.account_name(*a)).collect();
-                    let mut sub = accounts.join(" → ");
-                    let kind = if draft {
-                        format!("{} · draft", e.origin)
-                    } else {
-                        e.origin.to_string()
-                    };
-                    // Shared with other parties: show their part.
-                    let mut amount = e.amount;
-                    if e.parties.len() > 1
-                        && let Some(mine) = e.parties.iter().find(|x| x.id == info.id)
-                    {
-                        let others: Vec<&str> = e
-                            .parties
-                            .iter()
-                            .filter(|x| x.id != info.id)
-                            .map(|x| x.label.as_str())
-                            .collect();
-                        sub = format!(
-                            "Their share, {} of {}, with {} · {sub}",
-                            super::entry::share_text(mine, true, e.reversal_of),
-                            fmt::dollars_or(e.amount),
-                            others.join(" & ")
-                        );
-                        amount = mine.resolved.map(|v| v.abs()).or(e.amount);
-                    }
+                for e in entry_rows(b, info) {
+                    let text = if e.draft { p.muted } else { p.text };
                     let resp = row(
                         ui,
                         w,
@@ -1328,10 +1508,15 @@ fn entries_card(ui: &mut Ui, b: &Books, info: &PartyInfo, go: &mut Option<Route>
                             (fmt::date(e.date), 104.0, false, text),
                             (format!("#{}", e.id), 64.0, false, p.muted),
                             (e.description.clone(), 0.0, false, text),
-                            (kind, 150.0, false, if draft { p.warning } else { p.muted }),
-                            (fmt::money_or(amount), amt, true, text),
+                            (
+                                e.kind.clone(),
+                                150.0,
+                                false,
+                                if e.draft { p.warning } else { p.muted },
+                            ),
+                            (fmt::money_or(e.amount), amt, true, text),
                         ],
-                        Some((sub.as_str(), p.faint)),
+                        Some((e.sub.as_str(), p.faint)),
                         false,
                         true,
                     );
@@ -1380,77 +1565,29 @@ fn documents_card(ui: &mut Ui, b: &Books, info: &PartyInfo, go: &mut Option<Rout
                     false,
                 );
                 widgets::rule(ui);
-                let invoices = info
-                    .invoices
-                    .iter()
-                    .filter_map(|i| b.ledger.get_invoice(*i))
-                    .map(|i| {
-                        let state = b.doc_today(ledger_core::DocRef::Invoice(i.id));
-                        let owed = crate::books::owed_of(&state);
-                        (
-                            format!("Invoice {}", i.id),
-                            i.date,
-                            i.due_date,
-                            state,
-                            i.total().ok(),
-                            owed,
-                            i.entry_id,
-                        )
-                    });
-                let bills = info
-                    .bills
-                    .iter()
-                    .filter_map(|i| b.ledger.get_bill(*i))
-                    .map(|i| {
-                        let state = b.doc_today(ledger_core::DocRef::Bill(i.id));
-                        let owed = crate::books::owed_of(&state);
-                        (
-                            format!("Bill {}", i.id),
-                            i.date,
-                            i.due_date,
-                            state,
-                            i.total().ok(),
-                            owed,
-                            i.entry_id,
-                        )
-                    });
-                let mut docs: Vec<_> = invoices.chain(bills).collect();
-                docs.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
-                for (name, date, due, state, total, balance, entry) in docs {
-                    // Late and its status as of today, from the ledger
-                    // lines tagged with it (BS-arap-2; P4b.2 gap 10):
-                    // a reversed payment makes it owed again, a void
-                    // never late.
-                    let late = matches!(state, Ok(Some(st)) if st.overdue_days > 0);
-                    let status = match state {
-                        // Read as of its own date (Books::doc_today).
-                        Ok(Some(_)) if date > b.today => "Dated ahead",
-                        Ok(Some(st)) => st.status.label(),
-                        Ok(None) => "Unknown",
-                        Err(_) => "Can't compute",
-                    };
+                for d in party_documents(b, info) {
                     let resp = row(
                         ui,
                         w,
                         &[
-                            (name, 0.0, false, p.text),
-                            (fmt::date(date), 104.0, false, p.text),
+                            (d.name.clone(), 0.0, false, p.text),
+                            (fmt::date(d.date), 104.0, false, p.text),
                             (
-                                fmt::date(due),
+                                fmt::date(d.due),
                                 104.0,
                                 false,
-                                if late { p.warning } else { p.text },
+                                if d.late { p.warning } else { p.text },
                             ),
-                            (status.to_string(), 90.0, false, p.muted),
-                            (fmt::money_or(total), amt, true, p.text),
-                            (fmt::money_or(balance), amt, true, p.text),
+                            (d.status.to_string(), 90.0, false, p.muted),
+                            (fmt::money_or(d.total), amt, true, p.text),
+                            (fmt::money_or(d.owed), amt, true, p.text),
                         ],
                         None,
                         false,
                         true,
                     );
                     if resp.on_hover_text("Open its entry").clicked() {
-                        *go = Some(Route::Entry(entry));
+                        *go = Some(Route::Entry(d.entry));
                     }
                 }
             });
@@ -1485,34 +1622,23 @@ fn payroll_card(ui: &mut Ui, b: &Books, party: &Party, info: &PartyInfo, go: &mu
                     false,
                 );
                 widgets::rule(ui);
-                let key = ledger_core::parties::name_key(&party.name);
-                for run in b
-                    .ledger
-                    .list_payroll_runs()
-                    .into_iter()
-                    .filter(|r| info.payroll_runs.contains(&r.id))
-                {
-                    for l in run.lines.iter().filter(|l| match l.employee {
-                        Some(e) => e == party.id,
-                        None => ledger_core::parties::name_key(&l.employee_name) == key,
-                    }) {
-                        let resp = row(
-                            ui,
-                            w,
-                            &[
-                                (fmt::date(run.date), 104.0, false, p.text),
-                                (format!("Run {}", run.id), 80.0, false, p.muted),
-                                (l.employee_name.clone(), 0.0, false, p.text),
-                                (fmt::money(l.gross_pay), amt, true, p.text),
-                                (fmt::money_or(l.net_pay().ok()), amt, true, p.text),
-                            ],
-                            None,
-                            false,
-                            true,
-                        );
-                        if resp.on_hover_text("Open the payroll entry").clicked() {
-                            *go = Some(Route::Entry(run.entry_id));
-                        }
+                for l in payroll_rows(b, party, info) {
+                    let resp = row(
+                        ui,
+                        w,
+                        &[
+                            (fmt::date(l.date), 104.0, false, p.text),
+                            (format!("Run {}", l.run), 80.0, false, p.muted),
+                            (l.employee.clone(), 0.0, false, p.text),
+                            (fmt::money(l.gross), amt, true, p.text),
+                            (fmt::money_or(l.net), amt, true, p.text),
+                        ],
+                        None,
+                        false,
+                        true,
+                    );
+                    if resp.on_hover_text("Open the payroll entry").clicked() {
+                        *go = Some(Route::Entry(l.entry));
                     }
                 }
             });
@@ -1543,16 +1669,9 @@ fn what_for_card(ui: &mut Ui, b: &Books, flow: &PartyFlow, label: &str, go: &mut
             }
             let amt = widgets::AMOUNT_MIN + 16.0;
             let w = ui.available_width().max(200.0 + amt);
-            let roles = [
-                (ledger_core::PAYABLES, "billed, not yet paid"),
-                (ledger_core::RECEIVABLES, "invoiced, not yet collected"),
-            ];
             widgets::min_width(ui, "what_for", w, |ui| {
                 for (account, amount) in &flow.what_for {
-                    let note = roles
-                        .iter()
-                        .find(|(r, _)| b.ledger.role_account(r) == Some(*account))
-                        .map(|(_, n)| *n);
+                    let note = what_for_note(b, *account);
                     let (text, color) = if *amount < Decimal::ZERO {
                         (format!("+{}", fmt::money(neg(*amount))), p.positive)
                     } else {
@@ -1603,7 +1722,7 @@ fn what_for_card(ui: &mut Ui, b: &Books, flow: &PartyFlow, label: &str, go: &mut
             ui.add_space(4.0);
             ui.add(
                 egui::Label::new(
-                    RichText::new("Each entry's other side: what the money paid for, or (with a plus) where money received came from. Sums to the net exactly.")
+                    RichText::new(WHAT_FOR_NOTE)
                         .font(theme::regular(11.5))
                         .color(p.faint),
                 )
@@ -1676,10 +1795,7 @@ fn w9_save(ui: &mut Ui, b: &Books, party: PartyId) {
             .on_hover_text("A copy of the signed form in your Downloads folder")
             .clicked()
         {
-            let result = b.w9_file(party).and_then(|f| {
-                let (stem, ext) = crate::export::split_name(&f.file_name);
-                crate::export::save(stem, ext, &f.bytes).map(|path| path.display().to_string())
-            });
+            let result = save_w9_in(b, party, &crate::export::downloads_dir());
             ui.data_mut(|d| d.insert_temp(said, result));
         }
         if let Some(result) = ui.data(|d| d.get_temp::<Result<String, String>>(said)) {

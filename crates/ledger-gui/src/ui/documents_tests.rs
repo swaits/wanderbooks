@@ -408,3 +408,597 @@ fn a_late_render_of_a_changed_file_is_dropped(_: &mut TestAppContext) {
     receipts.pump();
     assert!(matches!(ask(&receipts), Shown::Failed(_)));
 }
+
+#[gpui::test]
+fn wide_shows_list_and_document_side_by_side_and_narrow_shows_detail(cx: &mut TestAppContext) {
+    let f = books();
+    let (view, cx) = open(cx, f.books.clone(), 1440.0, 920.0);
+    go(&view, cx, Route::Documents);
+    go(&view, cx, Route::Document(f.picture));
+    settle(&view, cx);
+    // Wide: list and document detail sit side by side.
+    assert!(drawn(cx, "documents-split"));
+    let list = cx.debug_bounds("documents").expect("list beside detail");
+    let detail = cx.debug_bounds("document").expect("detail beside list");
+    assert!(
+        list.origin.x + list.size.width <= detail.origin.x + px(0.5),
+        "list {list:?} should sit to the left of detail {detail:?}"
+    );
+    assert!(drawn(cx, &format!("doc-tile-{}", f.notes)));
+    assert!(drawn(cx, "document-pages"));
+
+    // Clicking another tile in the split list updates the detail pane.
+    click(cx, &format!("doc-tile-{}", f.notes));
+    settle(&view, cx);
+    assert_eq!(route(&view, cx), Route::Document(f.notes));
+    assert!(drawn(cx, "documents-split"));
+    assert!(drawn(cx, "document-text"));
+
+    // Mouse Back returns to the previous document, then to the list.
+    let at = cx.debug_bounds("crumb").expect("top bar").center();
+    let back_btn = MouseButton::Navigate(NavigationDirection::Back);
+    cx.simulate_mouse_down(at, back_btn, Modifiers::none());
+    cx.simulate_mouse_up(at, back_btn, Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(route(&view, cx), Route::Document(f.picture));
+
+    cx.simulate_mouse_down(at, back_btn, Modifiers::none());
+    cx.simulate_mouse_up(at, back_btn, Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(route(&view, cx), Route::Documents);
+    assert!(!drawn(cx, "documents-split"));
+
+    // Narrow: detail only (no list beside it), fits 360x400, back returns.
+    cx.simulate_resize(size(px(360.0), px(400.0)));
+    go(&view, cx, Route::Document(f.picture));
+    settle(&view, cx);
+    assert!(!drawn(cx, "documents-split"));
+    assert!(!drawn(cx, "documents"));
+    let page = cx.debug_bounds("document").expect("narrow document");
+    assert!(page.origin.x + page.size.width <= px(360.5));
+    click(cx, "document-back");
+    assert_eq!(route(&view, cx), Route::Documents);
+}
+
+#[gpui::test]
+fn filename_and_sha_copy_to_clipboard_and_fit_narrow(cx: &mut TestAppContext) {
+    let mut b = Build::new("gpui-doc-copy");
+    let long_name = "very-long-operating-agreement-and-amendments-2026-final-signed.pdf";
+    let (id, sha, _) =
+        b.s.file_document(
+            "legal",
+            long_name,
+            "application/pdf",
+            &crate::demo::receipt_pdf("Agreement", &["Signed".into()]),
+            None,
+        )
+        .unwrap();
+    let (_dir, books) = b.books();
+    let books = Arc::new(books);
+    for (w, h) in [(360.0, 400.0), (1440.0, 920.0)] {
+        let (view, cx) = open(cx, books.clone(), w, h);
+        go(&view, cx, Route::Document(id));
+        settle(&view, cx);
+
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string(String::new()));
+        let name_bounds = cx.debug_bounds("document-name").expect("document-name");
+        assert!(
+            name_bounds.origin.x + name_bounds.size.width <= px(w) + px(0.5),
+            "name fits {w} px: {name_bounds:?}"
+        );
+        click(cx, "document-name");
+        assert_eq!(
+            cx.read_from_clipboard().and_then(|c| c.text()).as_deref(),
+            Some(long_name)
+        );
+
+        let sha_bounds = cx.debug_bounds("document-sha").expect("document-sha");
+        assert!(
+            sha_bounds.origin.x + sha_bounds.size.width <= px(w) + px(0.5),
+            "sha fits {w} px: {sha_bounds:?}"
+        );
+        if sha_bounds.origin.y + sha_bounds.size.height > px(h) {
+            let delta = sha_bounds.origin.y + sha_bounds.size.height - px(h) + px(24.0);
+            let page = cx.debug_bounds("page-scroll").expect("page-scroll");
+            cx.simulate_event(gpui::ScrollEvent {
+                position: page.center(),
+                delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.0), -delta)),
+                modifiers: Modifiers::none(),
+                touch_phase: gpui::TouchPhase::Moved,
+                source: gpui::ScrollSource::Pointer,
+            });
+            cx.run_until_parked();
+        }
+        click(cx, "document-sha");
+        assert_eq!(
+            cx.read_from_clipboard().and_then(|c| c.text()).as_deref(),
+            Some(sha.as_str())
+        );
+    }
+}
+
+#[gpui::test]
+fn markdown_renders_inline_styles_tables_and_safe_links(cx: &mut TestAppContext) {
+    let src = "\u{feff}# Studio plan\n\n\
+        The **goal** is *ten* ~~zero~~ `apps` and [a link](https://example.com/nope).\n\n\
+        ![Remote pic](https://example.com/pixel.png)\n\n\
+        > Quoted principle\n\n\
+        1. First step\n\
+        2. Second step\n\n\
+        - [x] Done task\n\
+        - [ ] Open task\n\n\
+        ---\n\n\
+        ```rust\nlet x = 42;\n```\n\n\
+        | Account | Amount |\n\
+        | :--- | ---: |\n\
+        | Cash | $1,000.00 |\n\
+        | **Total** | `$1,000.00` |\n";
+    let mut b = Build::new("gpui-md");
+    let (md, _, _) =
+        b.s.file_document("plans", "plan.md", "text/markdown", src.as_bytes(), None)
+            .unwrap();
+    let (txt, _, _) =
+        b.s.file_document(
+            "notes",
+            "notes.txt",
+            "text/plain; charset=utf-8",
+            b"Meeting notes\nall agreed",
+            None,
+        )
+        .unwrap();
+    let (bad, _, _) =
+        b.s.file_document("notes", "bad.md", "text/markdown", b"caf\xe9", None)
+            .unwrap();
+    let (xmd, _, _) =
+        b.s.file_document(
+            "notes",
+            "legacy.md",
+            "text/x-markdown",
+            b"Legacy *md*",
+            None,
+        )
+        .unwrap();
+    let oversized = vec![b'a'; crate::receipts::MAX_TEXT_BYTES + 1];
+    let (big_txt, _, _) =
+        b.s.file_document("notes", "huge.txt", "text/plain", &oversized, None)
+            .unwrap();
+    let (_dir, books) = b.books();
+
+    let (view, cx) = open(cx, Arc::new(books), 360.0, 400.0);
+    go(&view, cx, Route::Document(md));
+    settle(&view, cx);
+    assert!(drawn(cx, "document-text"));
+    assert!(!drawn(cx, "document-error"));
+    assert!(!drawn(cx, "document-pages"));
+    let table_bounds = cx
+        .debug_bounds("document-md-table-0")
+        .expect("markdown table rendered");
+    assert!(
+        table_bounds.origin.x + table_bounds.size.width <= px(360.5),
+        "table fits phone width: {table_bounds:?}"
+    );
+    // Clicking the rendered paragraph does not navigate away or open external links.
+    click(cx, "document-md-1");
+    assert_eq!(route(&view, cx), Route::Document(md));
+
+    // Text tiles appear on the Documents list.
+    go(&view, cx, Route::Documents);
+    settle(&view, cx);
+    assert!(drawn(cx, &format!("doc-thumb-text-{md}")));
+    assert!(drawn(cx, &format!("doc-thumb-text-{txt}")));
+    assert!(drawn(cx, &format!("doc-thumb-failed-{bad}")));
+
+    // Plain text renders, invalid UTF-8 says why.
+    go(&view, cx, Route::Document(txt));
+    settle(&view, cx);
+    assert!(drawn(cx, "document-plain-text"));
+    assert!(!drawn(cx, "document-error"));
+
+    go(&view, cx, Route::Document(bad));
+    settle(&view, cx);
+    assert!(drawn(cx, "document-error"));
+    assert!(!drawn(cx, "document-text"));
+
+    go(&view, cx, Route::Document(xmd));
+    settle(&view, cx);
+    assert!(drawn(cx, "document-text"));
+    assert!(!drawn(cx, "document-error"));
+
+    go(&view, cx, Route::Document(big_txt));
+    settle(&view, cx);
+    assert!(drawn(cx, "document-error"));
+    assert!(!drawn(cx, "document-text"));
+
+    // Verify parsed Markdown inline styles and table structure directly.
+    let blocks = super::documents::parse_markdown(src);
+    assert!(matches!(
+        &blocks[0],
+        super::documents::MdBlock::Heading { level: 1, content, .. }
+            if content.text == "Studio plan"
+    ));
+    let para = blocks
+        .iter()
+        .find_map(|b| match b {
+            super::documents::MdBlock::Paragraph { content, .. }
+                if content.text.contains("goal") =>
+            {
+                Some(content)
+            }
+            _ => None,
+        })
+        .expect("styled paragraph");
+    let has = |needle: &str, pred: fn(&super::documents::InlineStyle) -> bool| {
+        para.spans
+            .iter()
+            .any(|s| &para.text[s.range.clone()] == needle && pred(&s.style))
+    };
+    assert!(has("goal", |s| s.bold), "{:?}", para.spans);
+    assert!(has("ten", |s| s.italic), "{:?}", para.spans);
+    assert!(has("zero", |s| s.strike), "{:?}", para.spans);
+    assert!(has("apps", |s| s.code), "{:?}", para.spans);
+    assert!(has("a link", |s| s.link), "{:?}", para.spans);
+
+    let table = blocks
+        .iter()
+        .find_map(|b| match b {
+            super::documents::MdBlock::Table {
+                alignments,
+                headers,
+                rows,
+                ..
+            } => Some((alignments, headers, rows)),
+            _ => None,
+        })
+        .expect("parsed table");
+    assert_eq!(table.0.len(), 2);
+    assert_eq!(
+        table.1.iter().map(|h| h.text.as_str()).collect::<Vec<_>>(),
+        vec!["Account", "Amount"]
+    );
+    assert_eq!(table.2.len(), 2);
+    assert!(table.2[1][0].spans.iter().any(|s| s.style.bold));
+    assert!(table.2[1][1].spans.iter().any(|s| s.style.code));
+}
+
+#[gpui::test]
+fn preview_text_is_selectable_and_copies_selection(cx: &mut TestAppContext) {
+    let mut b = Build::new("gpui-doc-select");
+    let (txt, _, _) =
+        b.s.file_document(
+            "notes",
+            "notes.txt",
+            "text/plain",
+            b"Alpha Bravo Charlie Delta",
+            None,
+        )
+        .unwrap();
+    let (_dir, books) = b.books();
+    let (view, cx) = open(cx, Arc::new(books), 1440.0, 920.0);
+    go(&view, cx, Route::Document(txt));
+    settle(&view, cx);
+
+    let bounds = cx
+        .debug_bounds("document-plain-text")
+        .expect("selectable plain text");
+    let start = gpui::point(bounds.origin.x + px(4.0), bounds.origin.y + px(8.0));
+    let end = gpui::point(bounds.origin.x + px(80.0), bounds.origin.y + px(8.0));
+    cx.write_to_clipboard(gpui::ClipboardItem::new_string(String::new()));
+    cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_move(end, MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_up(end, MouseButton::Left, Modifiers::none());
+    cx.run_until_parked();
+    cx.simulate_keystrokes("secondary-c");
+    cx.run_until_parked();
+    let copied = cx
+        .read_from_clipboard()
+        .and_then(|c| c.text())
+        .unwrap_or_default();
+    assert!(
+        !copied.is_empty() && "Alpha Bravo Charlie Delta".contains(&copied),
+        "expected selected substring, got {copied:?}"
+    );
+
+    // Select-all + copy copies the full text.
+    cx.simulate_keystrokes("secondary-a secondary-c");
+    cx.run_until_parked();
+    assert_eq!(
+        cx.read_from_clipboard().and_then(|c| c.text()).as_deref(),
+        Some("Alpha Bravo Charlie Delta")
+    );
+
+    // Mouse Back still navigates after selecting text.
+    let at = cx.debug_bounds("crumb").expect("top bar").center();
+    let back_btn = MouseButton::Navigate(NavigationDirection::Back);
+    cx.simulate_mouse_down(at, back_btn, Modifiers::none());
+    cx.simulate_mouse_up(at, back_btn, Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(route(&view, cx), Route::Overview);
+}
+
+#[gpui::test]
+fn markdown_blocks_are_selectable_and_copy_text(cx: &mut TestAppContext) {
+    let mut b = Build::new("gpui-md-select");
+    let (md, _, _) =
+        b.s.file_document(
+            "plans",
+            "notes.md",
+            "text/markdown",
+            b"# Plan\n\nSecond **paragraph** line.\n",
+            None,
+        )
+        .unwrap();
+    let (_dir, books) = b.books();
+    let (view, cx) = open(cx, Arc::new(books), 1440.0, 920.0);
+    go(&view, cx, Route::Document(md));
+    settle(&view, cx);
+
+    let bounds = cx
+        .debug_bounds("document-md-1")
+        .expect("markdown paragraph");
+    let click_pt = gpui::point(bounds.origin.x + px(8.0), bounds.origin.y + px(8.0));
+    cx.write_to_clipboard(gpui::ClipboardItem::new_string(String::new()));
+    cx.simulate_mouse_down(click_pt, MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_up(click_pt, MouseButton::Left, Modifiers::none());
+    cx.run_until_parked();
+    cx.simulate_keystrokes("secondary-a secondary-c");
+    cx.run_until_parked();
+    assert_eq!(
+        cx.read_from_clipboard().and_then(|c| c.text()).as_deref(),
+        Some("Second paragraph line.")
+    );
+}
+
+fn two_page_pdf() -> Vec<u8> {
+    let p1 = b"BT /F1 18 Tf 56 740 Td (Page One) Tj ET\n";
+    let p2 = b"BT /F1 18 Tf 56 740 Td (Page Two) Tj ET\n";
+    let objects = [
+        "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+        "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>".to_string(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 5 0 R >> >> /Contents 6 0 R >>".to_string(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 5 0 R >> >> /Contents 7 0 R >>".to_string(),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_string(),
+        format!(
+            "<< /Length {} >>\nstream\n{}endstream",
+            p1.len(),
+            std::str::from_utf8(p1).unwrap()
+        ),
+        format!(
+            "<< /Length {} >>\nstream\n{}endstream",
+            p2.len(),
+            std::str::from_utf8(p2).unwrap()
+        ),
+    ];
+    let mut pdf = b"%PDF-1.4\n".to_vec();
+    let mut offsets = Vec::new();
+    for (i, o) in objects.iter().enumerate() {
+        offsets.push(pdf.len());
+        pdf.extend_from_slice(format!("{} 0 obj\n{o}\nendobj\n", i + 1).as_bytes());
+    }
+    let xref = pdf.len();
+    pdf.extend_from_slice(
+        format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1).as_bytes(),
+    );
+    for off in offsets {
+        pdf.extend_from_slice(format!("{off:010} 00000 n \n").as_bytes());
+    }
+    pdf.extend_from_slice(
+        format!(
+            "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n",
+            objects.len() + 1
+        )
+        .as_bytes(),
+    );
+    pdf
+}
+
+#[gpui::test]
+fn multipage_pdf_statement_and_reconciliation_links_render(cx: &mut TestAppContext) {
+    let mut b = Build::new("gpui-doc-stmt");
+    let (cash, capital) = (b.cash, b.capital);
+    let e = b.post(d(2026, 1, 2), cash, capital, 100_000);
+    b.s.mark_cleared(e, 0, true).unwrap();
+    let (stmt, _, _) =
+        b.s.file_document(
+            "statement",
+            "jan-2026.pdf",
+            "application/pdf",
+            &two_page_pdf(),
+            Some("January statement"),
+        )
+        .unwrap();
+    b.s.record_statement(ledger_store::Statement {
+        attachment_id: stmt,
+        account_id: cash,
+        period_start: d(2026, 1, 1),
+        period_end: d(2026, 1, 31),
+        opening_balance: rust_decimal::Decimal::ZERO,
+        closing_balance: rust_decimal::Decimal::new(100_000, 2),
+    })
+    .unwrap();
+    let rec = b.s.complete_reconciliation(stmt).unwrap();
+    b.s.void_reconciliation(rec.id, "Duplicate import").unwrap();
+    let (_dir, books) = b.books();
+    let books = Arc::new(books);
+    let (view, cx) = open(cx, books.clone(), 1440.0, 920.0);
+    go(&view, cx, Route::Document(stmt));
+    settle(&view, cx);
+    assert!(drawn(cx, "document-pages"));
+    let full = view.read_with(cx, |v, _| {
+        let t = v.tab().unwrap();
+        let a = books.attachments.iter().find(|a| a.id == stmt).unwrap();
+        t.pages
+            .receipts
+            .full(&a.blob_sha, &a.mime_type, books.blob_root())
+    });
+    assert!(matches!(full, Shown::Pages(pages) if pages.len() == 2));
+    // Statement is linked to both Account and Reconciliation; clicking Reconciliation opens it.
+    assert!(drawn(cx, "document-link-0"));
+    assert!(drawn(cx, "document-link-1"));
+    click(cx, "document-link-1");
+    assert!(matches!(
+        route(&view, cx),
+        Route::Account(_) | Route::Reconciliation(_)
+    ));
+}
+
+#[gpui::test]
+fn legacy_thumbnails_scaling_missing_blob_and_links(cx: &mut TestAppContext) {
+    fn png_sized(w: u32, h: u32) -> Vec<u8> {
+        let mut out = Vec::new();
+        image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(
+            w,
+            h,
+            image::Rgba([40, 90, 160, 255]),
+        ))
+        .write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png)
+        .unwrap();
+        out
+    }
+
+    let mut b = Build::new("gpui-legacy-parity");
+    let (cash, capital) = (b.cash, b.capital);
+    let _e = b.post(d(2026, 1, 2), cash, capital, 100_000);
+    let (wide, wide_sha, _) =
+        b.s.file_document(
+            "photo",
+            "wide.png",
+            "image/png",
+            &png_sized(1200, 600),
+            None,
+        )
+        .unwrap();
+    let (_small, small_sha, _) =
+        b.s.file_document(
+            "photo",
+            "small.png",
+            "image/png",
+            &png_sized(300, 200),
+            None,
+        )
+        .unwrap();
+    let (long, long_sha, _) =
+        b.s.file_document(
+            "photo",
+            "long.png",
+            "image/png",
+            &png_sized(400, 9000),
+            None,
+        )
+        .unwrap();
+    let (huge, huge_sha, _) =
+        b.s.file_document(
+            "photo",
+            "huge.png",
+            "image/png",
+            &png_sized(9000, 300),
+            None,
+        )
+        .unwrap();
+    let (bin, _, _) =
+        b.s.file_document(
+            "other",
+            "raw.bin",
+            "application/octet-stream",
+            b"\x00\x01\x02",
+            None,
+        )
+        .unwrap();
+    let (withdrawn_id, _, _) =
+        b.s.file_document("other", "old.png", "image/png", &png_sized(20, 20), None)
+            .unwrap();
+    b.s.withdraw_attachment(withdrawn_id, "Superseded").unwrap();
+    let (_dir, books) = b.books();
+    let books = Arc::new(books);
+    let cache = tempfile::tempdir().unwrap();
+
+    let (view, cx) = open(cx, books.clone(), 1440.0, 920.0);
+    view.read_with(cx, |v, _| {
+        let t = v.tab().unwrap();
+        t.pages
+            .receipts
+            .attach(t.jobs().spawner(), None, Some(cache.path().into()));
+    });
+    go(&view, cx, Route::Documents);
+    settle(&view, cx);
+
+    // Withdrawn file hidden by default, shown when toggled.
+    assert!(!drawn(cx, &format!("doc-tile-{withdrawn_id}")));
+    click(cx, "documents-withdrawn");
+    settle(&view, cx);
+    assert!(drawn(cx, &format!("doc-tile-{withdrawn_id}")));
+    click(cx, "documents-withdrawn");
+
+    // Unsupported MIME type shows thumbnail failure and error in detail.
+    assert!(drawn(cx, &format!("doc-thumb-failed-{bin}")));
+    go(&view, cx, Route::Document(bin));
+    settle(&view, cx);
+    assert!(drawn(cx, "document-error"));
+
+    // Thumbnails follow legacy dimensions and are cached on disk by hash.
+    let wide_img = image::open(cache.path().join(format!("{wide_sha}.png"))).unwrap();
+    assert_eq!((wide_img.width(), wide_img.height()), (560, 280));
+    let small_img = image::open(cache.path().join(format!("{small_sha}.png"))).unwrap();
+    assert_eq!((small_img.width(), small_img.height()), (300, 200));
+    let long_img = image::open(cache.path().join(format!("{long_sha}.png"))).unwrap();
+    assert_eq!((long_img.width(), long_img.height()), (400, 420));
+    let huge_img = image::open(cache.path().join(format!("{huge_sha}.png"))).unwrap();
+    assert_eq!((huge_img.width(), huge_img.height()), (560, 18));
+
+    // Huge image (> MAX_SIDE) scales down and renders without crashing.
+    go(&view, cx, Route::Document(huge));
+    settle(&view, cx);
+    assert!(drawn(cx, "document-pages"));
+    assert!(!drawn(cx, "document-error"));
+    let huge_full = view.read_with(cx, |v, _| {
+        v.tab()
+            .unwrap()
+            .pages
+            .receipts
+            .full(&huge_sha, "image/png", books.blob_root())
+    });
+    assert!(
+        matches!(huge_full, Shown::Pages(pages) if pages[0].size(0).width.0 <= 8192),
+        "huge image must scale to MAX_SIDE"
+    );
+    let _ = (wide, long);
+
+    // Cached thumbnail is used on next launch while blob exists, but refused if blob is deleted.
+    std::fs::write(
+        cache.path().join(format!("{wide_sha}.png")),
+        png_sized(7, 5),
+    )
+    .unwrap();
+    let (view2, cx2) = open(cx, books.clone(), 1440.0, 920.0);
+    view2.read_with(cx2, |v, _| {
+        let t = v.tab().unwrap();
+        t.pages
+            .receipts
+            .attach(t.jobs().spawner(), None, Some(cache.path().into()));
+    });
+    go(&view2, cx2, Route::Documents);
+    settle(&view2, cx2);
+    let cached = view2.read_with(cx2, |v, _| {
+        v.tab()
+            .unwrap()
+            .pages
+            .receipts
+            .thumb(&wide_sha, "image/png", books.blob_root())
+    });
+    assert!(
+        matches!(cached, Shown::Pages(pages) if pages[0].size(0).width.0 == 7 && pages[0].size(0).height.0 == 5)
+    );
+
+    // Delete long.png's blob from disk: even with its cached thumbnail, it must fail verification.
+    let long_blob = walk(&books.blob_root(), &long_sha).unwrap();
+    std::fs::remove_file(long_blob).unwrap();
+    let (view3, cx3) = open(cx, books, 1440.0, 920.0);
+    view3.read_with(cx3, |v, _| {
+        let t = v.tab().unwrap();
+        t.pages
+            .receipts
+            .attach(t.jobs().spawner(), None, Some(cache.path().into()));
+    });
+    go(&view3, cx3, Route::Documents);
+    settle(&view3, cx3);
+    assert!(drawn(cx3, &format!("doc-thumb-failed-{long}")));
+}

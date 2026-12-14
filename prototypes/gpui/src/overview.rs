@@ -1071,7 +1071,6 @@ impl Render for OverviewApp {
                     .bg(p.sidebar)
                     .border_t_1()
                     .border_color(p.border)
-                    .when(short_viewport, |d| d.max_h(px(110.0)).overflow_hidden())
                     .child(self.terminal.clone());
                 el.child(dock_wrap)
             })

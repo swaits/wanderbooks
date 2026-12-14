@@ -76,10 +76,8 @@ impl TerminalPane {
             model,
             palette,
         };
-        pane.feed(
-            "\x1b[36mWanderbooks Assistant Sandbox\x1b[0m \x1b[90m(alacritty_terminal · local fixed commands)\x1b[0m\r\n",
-        );
-        pane.feed("Type \x1b[32mhelp\x1b[0m, \x1b[32msummary\x1b[0m, \x1b[32maccounts\x1b[0m, \x1b[32mstatus\x1b[0m, or \x1b[32mecho <text>\x1b[0m. Press \x1b[33mEsc\x1b[0m to unfocus.\r\n");
+        pane.feed("\x1b[36mWanderbooks demo terminal\x1b[0m\r\n");
+        pane.feed("Try \x1b[32msummary\x1b[0m or \x1b[32mhelp\x1b[0m. Esc to unfocus.\r\n");
         pane.write_prompt();
         pane
     }
@@ -379,7 +377,20 @@ impl Focusable for TerminalPane {
 impl Render for TerminalPane {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let focused = self.focus_handle.is_focused(window);
-        let narrow = f32::from(window.viewport_size().width) < 560.0;
+        let width = f32::from(window.viewport_size().width);
+        let narrow = width < 810.0;
+        // Leave room for the outer gutters, border and padding. A Hack cell
+        // occupies just under 8 logical pixels at the dock's font size.
+        let gutters = if width < 560.0 { 20.0 } else { 40.0 };
+        let cols = ((width - gutters - 26.0) / 8.0).clamp(20.0, 76.0) as usize;
+        let rows = if window.viewport_size().height < px(520.0) {
+            3
+        } else {
+            9
+        };
+        if cols != self.term.columns() || rows != self.term.screen_lines() {
+            self.term.resize(GridSize { cols, rows });
+        }
         let p = self.palette;
         let rows = self.styled_rows();
         let border_color = if focused { p.accent } else { p.border };

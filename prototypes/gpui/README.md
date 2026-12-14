@@ -12,7 +12,7 @@ workspace completely untouched.
   no live books, no copied financial arithmetic). All figures come directly from
   `ledger-core` public APIs (`balance_sheet_as_of`, `profit_and_loss_for_period`,
   `balance_series`, `balance_history`, `pnl_by_interval`, `doc_state`, and `kernel` math).
-- **Overview parity (`src/overview.rs`, `src/charts.rs`, `src/theme.rs`)**:
+- **Overview prototype (`src/overview.rs`, `src/charts.rs`, `src/theme.rs`)**:
   - Wanderbooks Light and Dark palettes (exact hex colors from `crates/ledger-gui/src/theme.rs`)
     with live theme toggle (`Light` / `Dark`, or keyboard shortcut `t`).
   - Existing bundled fonts loaded directly from `crates/ledger-gui/assets/fonts/`
@@ -45,37 +45,41 @@ workspace completely untouched.
 
 1. **Rust MSRV blocker (`1.99` -> `1.100+`)**: `gpui-macros 0.3.0` calls `str::trim_prefix`,
    which fails with `E0658` on the repository's pinned Rust `1.99` (`mise.toml`). This
-   workspace includes `rust-toolchain.toml` pinned to `1.100.1`; inside a `mise`-activated
-   shell (`RUSTUP_TOOLCHAIN=1.99.1`), override via `RUSTUP_TOOLCHAIN=1.100.1`.
+   workspace includes `rust-toolchain.toml` pinned to `1.100.1`. Use `rustup run 1.100.1` to bypass the parent mise pin.
 2. **Linux `gpui_platform` feature trap**: `gpui_platform = "0.3.0"` default features do **not**
    enable `wayland` or `x11`. Without them, `gpui_platform_linux` silently falls back to
    `NoopTextSystem`, rendering boxes without glyphs. `Cargo.toml` explicitly enables
    `features = ["wayland", "x11"]` so `CosmicTextSystem` shapes and rasterizes bundled fonts.
 3. **Dependency & license gate (`deny.toml`)**: Passes `cargo deny` against the repo's exact
-   `deny.toml` (`advisories ok, bans ok, licenses ok, sources ok`, 608 crates checked, 0 errors).
+   `deny.toml` (`advisories ok, bans ok, licenses ok, sources ok`, 0 errors).
 
 ## Commands
 
 Run from `prototypes/gpui/` (uses its own `Cargo.lock` and `prototypes/gpui/target/`):
 
 ```bash
-# Headless verification of all 6 integration tests (no visible window):
-prlimit --core=1:1 -- env RUSTUP_TOOLCHAIN=1.100.1 cargo test --test prototype
+# Headless verification of the integration tests (no visible window):
+prlimit --core=1:1 -- rustup run 1.100.1 cargo test --locked --test prototype
 
 # Optional: save offscreen 360x400 and 1440x920 control PNGs to a temporary directory:
-prlimit --core=1:1 -- env RUSTUP_TOOLCHAIN=1.100.1 WB_GPUI_SCREENSHOT_DIR=/tmp/wb-gpui-shots \
-  cargo test --test prototype headless_offscreen_fonts_and_phone_width_screenshot
+shots=$(mktemp -d)
+prlimit --core=1:1 -- env WB_GPUI_SCREENSHOT_DIR="$shots" \
+  rustup run 1.100.1 cargo test --locked --test prototype headless_offscreen_fonts_and_phone_width_screenshot
 
 # Headless CLI summary check (no window opened):
-prlimit --core=1:1 -- env RUSTUP_TOOLCHAIN=1.100.1 cargo run -- --headless-check
+prlimit --core=1:1 -- rustup run 1.100.1 cargo run --locked -- --headless-check
 
 # Format & lint:
-prlimit --core=1:1 -- env RUSTUP_TOOLCHAIN=1.100.1 cargo fmt --check
-prlimit --core=1:1 -- env RUSTUP_TOOLCHAIN=1.100.1 cargo clippy --all-targets -- -D warnings
+prlimit --core=1:1 -- rustup run 1.100.1 cargo fmt --check
+prlimit --core=1:1 -- rustup run 1.100.1 cargo clippy --all-targets -- -D warnings
 
 # License/advisory/source gate against repository root deny.toml (run from repo root):
 prlimit --core=1:1 -- cargo deny --manifest-path prototypes/gpui/Cargo.toml --config deny.toml check
 
 # Interactive desktop window (human use only):
-env RUSTUP_TOOLCHAIN=1.100.1 cargo run
+prlimit --core=1:1 -- rustup run 1.100.1 cargo run --locked
 ```
+
+The manual GPUI workflow builds and tests on Linux, Windows and macOS, and
+cross-builds Intel macOS. GPUI 0.3 has no Windows headless renderer, so that
+job skips the screenshot test. Hosted runners have not yet been verified.

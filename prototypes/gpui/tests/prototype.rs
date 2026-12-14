@@ -282,6 +282,10 @@ fn headless_responsive_layout_narrow_360x400_and_wide_1440x920(cx: &mut TestAppC
     cx.simulate_resize(size(px(360.0), px(400.0)));
     cx.run_until_parked();
 
+    assert!(
+        cx.debug_bounds("terminal-dock").unwrap().bottom() <= px(400.0),
+        "terminal prompt must fit on screen"
+    );
     let narrow_root = cx.debug_bounds("page-root").expect("page-root narrow");
     let narrow_kpi = cx.debug_bounds("kpi-grid").expect("kpi-grid narrow");
     let narrow_income = cx

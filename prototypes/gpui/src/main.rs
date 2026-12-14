@@ -1,7 +1,7 @@
 //! Standalone runner for the isolated Wanderbooks GPUI prototype.
 //!
-//! Runs with `--headless-check` to build the in-memory demo ledger and verify
-//! font loading without opening any desktop window, or launches an interactive
+//! Runs with `--headless-check` to print the in-memory demo ledger summary
+//! without opening any desktop window, or launches an interactive
 //! demo window when invoked directly by a human.
 
 use gpui::{AppContext, Bounds, WindowBounds, WindowOptions, px, size};

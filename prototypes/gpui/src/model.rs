@@ -88,7 +88,7 @@ pub struct KpiTile {
     pub label: &'static str,
     pub value: String,
     pub sub: Option<(String, DeltaTone)>,
-    pub spark: Option<Vec<f64>>,
+    pub spark: Option<Vec<Decimal>>,
     pub how: &'static str,
     pub route: Route,
 }
@@ -200,10 +200,7 @@ impl OverviewModel {
             .into_iter()
             .map(|(_, end)| end)
             .collect();
-        let cash_spark: Vec<f64> = balance_series(l, cash_accounts, &month_ends)
-            .into_iter()
-            .map(|d| d.try_into().unwrap_or(0.0))
-            .collect();
+        let cash_spark: Vec<Decimal> = balance_series(l, cash_accounts, &month_ends);
 
         // Runway KPI.
         let runway = match monthly_burn {

@@ -16,48 +16,46 @@ use gpui::{
 use rust_decimal::Decimal;
 use std::sync::Arc;
 
-fn dec_to_f64(d: Decimal) -> f64 {
-    d.try_into().unwrap_or(0.0)
+use ledger_core::kernel::Amount;
+
+/// Only a dimensionless screen coordinate crosses the floating-point boundary.
+fn position(value: Decimal, lo: Decimal, hi: Decimal) -> f32 {
+    Amount::checked_sub(hi, lo)
+        .and_then(|span| Amount::checked_div(Amount::checked_sub(value, lo)?, span))
+        .map(|x| x.clamp(Decimal::ZERO, Decimal::ONE))
+        .and_then(|x| x.try_into().ok())
+        .unwrap_or(0.0)
 }
 
-/// Nice axis ticks covering `[lo, hi]`, matching `crates/ledger-gui/src/charts.rs::ticks`.
-pub fn nice_ticks(lo: f64, hi: f64, n: usize) -> Vec<f64> {
-    let n = n.max(1);
-    let fallback = || if lo == hi { vec![lo] } else { vec![lo, hi] };
-    let span = (hi - lo).max(f64::MIN_POSITIVE);
-    if !span.is_finite() {
-        return fallback();
-    }
-    let raw = span / n as f64;
-    let mut mag = 10f64.powf(raw.log10().floor());
-    for _ in 0..4 {
-        for m in [1.0, 2.0, 2.5, 5.0] {
-            let step = m * mag;
-            if !step.is_finite() || step <= 0.0 || span / step > n as f64 {
-                continue;
-            }
-            let (k0, k1) = ((lo / step).floor(), (hi / step).ceil());
-            if !(k0.is_finite() && k1.is_finite()) || k1 - k0 + 1.0 > (n + 2) as f64 {
-                continue;
-            }
-            let v: Vec<f64> = (0..=(k1 - k0) as i64)
-                .map(|k| (k0 + k as f64) * step)
-                .collect();
-            if v.iter().all(|x| x.is_finite())
-                && v.windows(2).all(|w| w[1] > w[0])
-                && v.first().is_some_and(|f| *f <= lo)
-                && v.last().is_some_and(|l| *l >= hi)
-            {
-                return v;
-            }
+/// Include zero and choose whole-dollar grid lines for the demo reports.
+fn axis(values: impl Iterator<Item = Decimal>) -> (Decimal, Decimal, Vec<Decimal>) {
+    let (min, max) = values.fold((Decimal::ZERO, Decimal::ZERO), |(lo, hi), x| {
+        (lo.min(x), hi.max(x))
+    });
+    let span = Amount::checked_sub(max, min).expect("demo report range");
+    let mut step = Decimal::ONE;
+    let mut magnitude = Decimal::ONE;
+    for factor in [2, 5, 10].into_iter().cycle() {
+        if Amount::checked_mul(step, Decimal::from(4)).is_none_or(|limit| limit >= span) {
+            break;
         }
-        mag *= 10.0;
+        step = Amount::checked_mul(magnitude, Decimal::from(factor)).expect("demo tick size");
+        if factor == 10 {
+            magnitude = step;
+        }
     }
-    fallback()
-}
-
-fn money_axis_label(v: f64) -> String {
-    fmt_compact(Decimal::from_f64_retain(v).unwrap_or_default())
+    let tick = |n| Amount::checked_mul(step, n).expect("demo axis bound");
+    let lo = tick(Amount::checked_div(min, step).unwrap().floor());
+    let hi = tick(Amount::checked_div(max, step).unwrap().ceil()).max(if min == max {
+        step
+    } else {
+        max
+    });
+    let mut ticks = vec![lo];
+    while *ticks.last().unwrap() < hi {
+        ticks.push(Amount::checked_add(*ticks.last().unwrap(), step).expect("demo grid line"));
+    }
+    (lo, hi, ticks)
 }
 
 struct LabelSpec {
@@ -93,22 +91,22 @@ fn paint_label(text: String, spec: LabelSpec, window: &mut Window, cx: &mut App)
 }
 
 /// Compact 12-month sparkline inside the Cash on hand KPI tile.
-pub fn sparkline(values: Vec<f64>, color: Hsla) -> impl IntoElement {
+pub fn sparkline(values: Vec<Decimal>, color: Hsla) -> impl IntoElement {
     canvas(
         move |_bounds, _window, _cx| (),
         move |bounds, (), window, _cx| {
             if values.len() < 2 || bounds.size.width <= px(2.0) || bounds.size.height <= px(2.0) {
                 return;
             }
-            let lo = values.iter().copied().fold(f64::MAX, f64::min);
-            let hi = values.iter().copied().fold(f64::MIN, f64::max);
-            let span = (hi - lo).max(1e-9);
+            let lo = values.iter().copied().fold(Decimal::MAX, Decimal::min);
+            let hi = values.iter().copied().fold(Decimal::MIN, Decimal::max);
+
             let n = (values.len() - 1) as f32;
 
             let mut pb = PathBuilder::stroke(px(1.5));
             for (i, v) in values.iter().enumerate() {
                 let x = bounds.origin.x + bounds.size.width * (i as f32 / n);
-                let frac = ((v - lo) / span) as f32;
+                let frac = position(*v, lo, hi);
                 let y = bounds.origin.y + bounds.size.height * (1.0 - frac);
                 if i == 0 {
                     pb.move_to(point(x, y));
@@ -142,16 +140,7 @@ pub fn cash_step_chart(
             let last = until.max(points[points.len() - 1].0);
             let days = (last - first).num_days().max(1) as f64;
 
-            let vals: Vec<f64> = points.iter().map(|(_, v)| dec_to_f64(*v)).collect();
-            let raw_lo = vals.iter().copied().fold(0.0f64, f64::min);
-            let raw_hi = vals
-                .iter()
-                .copied()
-                .fold(f64::MIN, f64::max)
-                .max(raw_lo + 1.0);
-            let ticks = nice_ticks(raw_lo, raw_hi, 4);
-            let lo = ticks[0].min(raw_lo);
-            let hi = ticks[ticks.len() - 1].max(raw_hi);
+            let (lo, hi, ticks) = axis(points.iter().map(|(_, v)| *v));
 
             let left_pad = px(54.0);
             let top_pad = px(6.0);
@@ -167,8 +156,8 @@ pub fn cash_step_chart(
                 let frac = ((d - first).num_days() as f64 / days).clamp(0.0, 1.0) as f32;
                 plot_left + plot_w * frac
             };
-            let y_of = |v: f64| -> Pixels {
-                let frac = ((v - lo) / (hi - lo)).clamp(0.0, 1.0) as f32;
+            let y_of = |v: Decimal| -> Pixels {
+                let frac = position(v, lo, hi);
                 plot_bottom - plot_h * frac
             };
 
@@ -180,7 +169,7 @@ pub fn cash_step_chart(
                     palette.border,
                 ));
                 paint_label(
-                    money_axis_label(t),
+                    fmt_compact(t),
                     LabelSpec {
                         origin: point(bounds.origin.x, yy - px(7.0)),
                         font_size: px(11.0),
@@ -232,13 +221,13 @@ pub fn cash_step_chart(
                 {
                     step_pts.push(point(px_x, prev.y));
                 }
-                step_pts.push(point(px_x, y_of(dec_to_f64(*v))));
+                step_pts.push(point(px_x, y_of(*v)));
             }
             if let Some(prev) = step_pts.last() {
                 step_pts.push(point(x_of(last), prev.y));
             }
 
-            let base_y = y_of(0.0f64.clamp(lo, hi));
+            let base_y = y_of(Decimal::ZERO);
             let mut soft = palette.accent;
             soft.a = 0.12;
             for w in step_pts.windows(2) {
@@ -284,25 +273,7 @@ pub fn grouped_bar_chart(
         ("Net", palette.series[0]),
     ];
 
-    let all: Vec<f64> = groups
-        .iter()
-        .flat_map(|g| {
-            [
-                dec_to_f64(g.revenue),
-                dec_to_f64(g.expenses),
-                dec_to_f64(g.net),
-            ]
-        })
-        .collect();
-    let raw_lo = all.iter().copied().fold(0.0f64, f64::min);
-    let raw_hi = all
-        .iter()
-        .copied()
-        .fold(f64::MIN, f64::max)
-        .max(raw_lo + 1.0);
-    let ticks = nice_ticks(raw_lo, raw_hi, 4);
-    let lo = ticks[0].min(raw_lo);
-    let hi = ticks[ticks.len() - 1].max(raw_hi);
+    let (lo, hi, ticks) = axis(groups.iter().flat_map(|g| [g.revenue, g.expenses, g.net]));
 
     let plot_height = 188.0f32;
     let y_axis_w = 50.0f32;
@@ -318,8 +289,8 @@ pub fn grouped_bar_chart(
             let plot_left = bounds.origin.x + px(y_axis_w);
             let plot_w = (bounds.size.width - px(y_axis_w)).max(px(16.0));
             let plot_h = bounds.size.height;
-            let y_of = |v: f64| -> Pixels {
-                let frac = ((v - lo) / (hi - lo)).clamp(0.0, 1.0) as f32;
+            let y_of = |v: Decimal| -> Pixels {
+                let frac = position(v, lo, hi);
                 bounds.origin.y + plot_h * (1.0 - frac)
             };
             for &t in &ticks_bg {
@@ -329,7 +300,7 @@ pub fn grouped_bar_chart(
                     palette.border,
                 ));
                 paint_label(
-                    money_axis_label(t),
+                    fmt_compact(t),
                     LabelSpec {
                         origin: point(bounds.origin.x, yy - px(7.0)),
                         font_size: px(11.0),
@@ -395,11 +366,7 @@ pub fn grouped_bar_chart(
                             let is_selected = selected_month == Some(gi);
                             let show_label = (total_groups - 1 - gi).is_multiple_of(label_every);
                             let on_select = on_select.clone();
-                            let vals = [
-                                dec_to_f64(g.revenue),
-                                dec_to_f64(g.expenses),
-                                dec_to_f64(g.net),
-                            ];
+                            let vals = [g.revenue, g.expenses, g.net];
                             let colors = [palette.series[1], palette.series[2], palette.series[0]];
                             let a11y_label = format!(
                                 "{}: Income {}, Spending {}, Net {}",
@@ -417,11 +384,11 @@ pub fn grouped_bar_chart(
                             let bars_canvas = canvas(
                                 move |_bounds, _window, _cx| (),
                                 move |bounds, (), window, _cx| {
-                                    let y_of = |v: f64| -> Pixels {
-                                        let frac = ((v - lo) / (hi - lo)).clamp(0.0, 1.0) as f32;
+                                    let y_of = |v: Decimal| -> Pixels {
+                                        let frac = position(v, lo, hi);
                                         bounds.origin.y + bounds.size.height * (1.0 - frac)
                                     };
-                                    let y0 = y_of(0.0);
+                                    let y0 = y_of(Decimal::ZERO);
                                     let n = 3.0f32;
                                     let gap = 2.0f32;
                                     let bw = ((f32::from(bounds.size.width) * 0.72
@@ -494,9 +461,9 @@ pub fn expense_hbars(
     let on_select = Arc::new(on_select);
     let max_val = rows
         .iter()
-        .map(|r| dec_to_f64(r.amount).abs())
-        .fold(0.0f64, f64::max)
-        .max(1e-9);
+        .map(|r| r.amount.abs())
+        .max()
+        .unwrap_or_default();
 
     div()
         .w_full()
@@ -505,7 +472,7 @@ pub fn expense_hbars(
         .gap(px(4.0))
         .children(rows.iter().enumerate().map(|(i, row)| {
             let on_select = on_select.clone();
-            let pct = (dec_to_f64(row.amount).abs() / max_val).clamp(0.02, 1.0) as f32;
+            let pct = position(row.amount.abs(), Decimal::ZERO, max_val);
             let amount_str = fmt_dollars(row.amount);
             let a11y_label = format!("{}: {}", row.name, amount_str);
             div()
@@ -559,4 +526,18 @@ pub fn expense_hbars(
                         .child(amount_str),
                 )
         }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn adjacent_cents_survive_until_pixel_projection() {
+        let cents = |n: i64| Decimal::new(9_000_000_000_000_000_000 + n, 2);
+        assert_eq!(position(cents(1), cents(0), cents(2)), 0.5);
+        let (lo, hi, ticks) = axis([Decimal::from(-17), Decimal::from(3)].into_iter());
+        assert_eq!((lo, hi), (Decimal::from(-20), Decimal::from(5)));
+        assert!(ticks.contains(&Decimal::ZERO));
+    }
 }

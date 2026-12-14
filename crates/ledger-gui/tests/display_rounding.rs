@@ -63,14 +63,6 @@ fn a_percent_of_a_zero_or_negative_base_is_none() {
 #[test]
 fn no_round_dp_or_float_conversion_in_money_display_paths() {
     for (krate, file) in [
-        ("ledger-gui", "fmt.rs"),
-        ("ledger-gui", "books.rs"),
-        ("ledger-gui", "demo.rs"),
-        ("ledger-gui", "pages/profit.rs"),
-        ("ledger-gui", "pages/reports.rs"),
-        ("ledger-gui", "pages/overview.rs"),
-        ("ledger-gui", "pages/cash.rs"),
-        ("ledger-gui", "pages/capital.rs"),
         ("ledger-import", "report.rs"),
         ("ledger-import", "pdf.rs"),
         ("ledger-import", "xlsx.rs"),
@@ -108,6 +100,13 @@ fn no_round_dp_or_float_conversion_in_money_display_paths() {
         all_rs(&root.join(krate).join("src"), &mut files);
         for f in files {
             let text = std::fs::read_to_string(&f).unwrap();
+            if krate == "ledger-gui" {
+                assert!(
+                    !text.contains("round_dp"),
+                    "{f:?} must use round_display / kernel rounding"
+                );
+                assert!(!text.contains("to_f32"), "decimal to f32 in {f:?}");
+            }
             if text.contains("to_f64") {
                 assert!(
                     f.ends_with("xlsx.rs"),

@@ -1,0 +1,59 @@
+//! The GPUI viewer (feature `gpui-ui`), replacing the egui viewer page by
+//! page. `ledger_gui::run` opens it when the feature is on; the egui
+//! viewer stays the default until the port is done.
+//!
+//! - `app`: the shell (tabs, sidebar, top bar, history, loading)
+//! - `page`: the page contract and the route match
+//! - `kit`: the shared pieces every page draws with
+//! - `charts`, `theme`: drawing and look
+//! - `overview`: the Overview page
+
+pub mod app;
+pub mod charts;
+pub mod kit;
+pub mod overview;
+pub mod page;
+pub mod theme;
+
+#[cfg(all(test, feature = "gpui-tests"))]
+mod tests;
+
+pub use app::{Launch, Tab, WbApp};
+
+use gpui::{AppContext, Bounds, WindowBounds, WindowOptions, px, size};
+
+/// Open the window and run until it closes.
+pub fn run(launch: Launch) -> Result<(), Box<dyn std::error::Error>> {
+    gpui_platform::application().run(move |cx| {
+        if let Err(e) = theme::install_fonts(cx) {
+            eprintln!("the bundled fonts could not be loaded: {e}");
+        }
+        let bounds = Bounds::centered(None, size(px(1440.0), px(920.0)), cx);
+        let options = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            // Small on purpose, as the egui viewer's: tiling window
+            // managers hand out small slots regardless.
+            window_min_size: Some(size(px(360.0), px(400.0))),
+            app_id: Some("wanderbooks".into()),
+            titlebar: Some(gpui::TitlebarOptions {
+                title: Some("Wanderbooks".into()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        cx.on_window_closed(|cx, _| cx.quit()).detach();
+        cx.spawn(async move |cx| {
+            let opened = cx.open_window(options, |window, cx| {
+                let view = cx.new(|cx| WbApp::new(launch, cx));
+                window.focus(&view.read(cx).focus_handle_ref().clone(), cx);
+                view
+            });
+            if let Err(e) = opened.await {
+                eprintln!("the window could not be opened: {e}");
+                cx.update(|cx| cx.quit());
+            }
+        })
+        .detach();
+    });
+    Ok(())
+}

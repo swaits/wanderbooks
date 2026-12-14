@@ -19,23 +19,52 @@
 //!      as such, never drawn as an empty page that looks finished.
 //!   4. Reload drops the tab's loader (letting go of the books) and starts
 //!      a new one over the same Source.
+//!   5. Each tab has its own agent dock (ui/dock.rs) over the tab's jobs,
+//!      when the viewer has an owner and the dock is offered; its height
+//!      is the app's, one for every tab. A dock opened later starts closed
+//!      (opening a company starts no agent nobody asked for); the dock
+//!      kept open is the front tab's at the next start.
+//!   6. Closing a tab or the window follows ui/lifecycle.rs: a job that
+//!      changes the books holds it, an assistant connected warns first,
+//!      the server is closed and its report shown before the window goes.
+//!      A closed tab's jobs are stopped and, at the window's end, waited
+//!      for (bounded: the agent's grace and a little more), so no agent
+//!      outlives the window.
+//!   7. A plain start opens the companies kept open last time, in order,
+//!      the same one in front; a start naming a company never writes that
+//!      list (crate::app INVARIANT 3). Every key the GPUI viewer does not
+//!      own is written back as read (lifecycle INVARIANT 1).
 //! ```
 
+use super::dock::{AgentDock, DockColors, DockEvent};
 use super::kit::{self, Tone};
+use super::lifecycle::{self, Dialog, Kept, TabClose, WindowClose};
 use super::page::{self, PageCx, PageState};
 use super::theme::{COMPACT_BELOW, Mode, Palette, RAIL_W, SIDEBAR_W, ui_font};
 use crate::books::Books;
 use crate::data::{Loader, Source, Update};
-use crate::jobs::{Jobs, Wake};
+use crate::jobs::{Jobs, Wake, Watch};
 use crate::nav::{Nav, Route, Section};
+use crate::owner::{Agent, Owner};
 use egui_phosphor::regular as icon;
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    AnyElement, Context, FocusHandle, Focusable, FontWeight, InteractiveElement, IntoElement,
-    KeyDownEvent, MouseButton, NavigationDirection, ParentElement, Render, Role, ScrollHandle,
-    SharedString, StatefulInteractiveElement, Styled, Window, div, px,
+    AnyElement, AppContext, Context, Entity, FocusHandle, Focusable, FontWeight,
+    InteractiveElement, IntoElement, KeyDownEvent, MouseButton, NavigationDirection, ParentElement,
+    Render, Role, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Subscription,
+    Window, div, px,
 };
+use std::path::PathBuf;
 use std::sync::Arc;
+
+/// Who is connected to a tab's company, in words.
+pub type AssistantOf = Box<dyn Fn(&Tab) -> Option<String>>;
+
+/// A dialog's buttons: (selector, words, whether it closes).
+type Buttons = Vec<(&'static str, &'static str, bool)>;
+
+/// The kept key of the dock's height (one for every tab).
+pub const DOCK_HEIGHT_KEY: &str = "dock_height";
 
 /// One open company.
 pub struct Tab {
@@ -55,6 +84,9 @@ pub struct Tab {
     pub pages: PageState,
     /// Updates taken from the loader, for "Live · N updates".
     pub updates: usize,
+    /// Its agent dock, when the viewer offers one (INVARIANT 5).
+    pub dock: Option<Entity<AgentDock>>,
+    _dock_events: Option<Subscription>,
 }
 
 impl Tab {
@@ -71,6 +103,8 @@ impl Tab {
             nav: Nav::new(Route::Overview),
             pages: PageState::default(),
             updates: 0,
+            dock: None,
+            _dock_events: None,
         }
     }
 
@@ -89,6 +123,8 @@ impl Tab {
             nav: Nav::new(Route::Overview),
             pages: PageState::default(),
             updates: 0,
+            dock: None,
+            _dock_events: None,
         }
     }
 
@@ -164,9 +200,30 @@ pub struct WbApp {
     scroll: ScrollHandle,
     wake: Wake,
     /// The books server the window runs, if it runs one (serving.rs).
-    serving: Option<crate::serving::Serving>,
+    serving: crate::serving::Serving,
     first_run: bool,
     _pump: Option<gpui::Task<()>>,
+    /// Who starts agents (the docks); none in tests that give none.
+    owner: Option<Arc<dyn Owner>>,
+    /// The preferences, as read and as they will be written (INVARIANT 7).
+    kept: Kept,
+    /// The data root the open list is kept for, and whether it is written.
+    root: Option<PathBuf>,
+    writes_open_list: bool,
+    /// The docks' height and the agent a new dock takes (INVARIANT 5).
+    dock_height: f32,
+    dock_agent: Agent,
+    /// The dialog up (lifecycle.rs), and whether the person confirmed a
+    /// window close the assistants were warned of.
+    dialog: Dialog,
+    assistants_ok: bool,
+    /// Who is connected to a tab's company, in words; none when no one
+    /// is. Given by the connections work (crate::connections); nobody, by
+    /// default.
+    assistant_of: AssistantOf,
+    /// The jobs of tabs closed, waited for at the window's end.
+    closed_jobs: Vec<Watch>,
+    _dialog_watch: Option<gpui::Task<()>>,
 }
 
 impl WbApp {
@@ -185,7 +242,8 @@ impl WbApp {
                 }
             }
         });
-        let mut app = Self::new_with(launch, crate::owner::current(), wake, cx);
+        let kept = Kept::load(crate::prefs::prepare());
+        let mut app = Self::new_kept(launch, crate::owner::current(), wake, kept, cx);
         app._pump = Some(pump);
         app
     }
@@ -200,18 +258,50 @@ impl WbApp {
         wake: Wake,
         cx: &mut Context<Self>,
     ) -> Self {
+        Self::new_kept(launch, owner, wake, Kept::default(), cx)
+    }
+
+    /// [`Self::new_with`] over the preferences `kept` (INVARIANT 7).
+    pub fn new_kept(
+        launch: Launch,
+        owner: Option<Arc<dyn Owner>>,
+        wake: Wake,
+        kept: Kept,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let mut app = Self::bare(wake, cx);
+        app.owner = owner.clone();
+        app.dock_height = kept
+            .get(DOCK_HEIGHT_KEY)
+            .and_then(|h| h.parse::<f32>().ok())
+            .filter(|h| h.is_finite())
+            .unwrap_or(super::dock::DEFAULT_HEIGHT)
+            .clamp(120.0, 2000.0);
+        app.dock_agent = kept
+            .get("dock_agent")
+            .and_then(|k| Agent::from_key(&k))
+            .unwrap_or(Agent::Claude);
+        let dock_open = kept.get("dock_open").is_some_and(|v| v == "true");
+        app.kept = kept;
         match launch {
             Launch::FirstRun => app.first_run = true,
             Launch::Start(start) => {
-                let sources = start_sources(start);
-                let ids: Vec<String> = sources
+                let plan = start_plan(start, &app.kept);
+                app.root = plan.root;
+                app.writes_open_list = plan.writes;
+                let ids: Vec<String> = plan
+                    .sources
                     .iter()
                     .filter_map(|s| crate::owner::book_id_of_dir(&s.data_dir))
                     .collect();
-                app.serving = Some(crate::serving::Serving::start(owner, ids));
-                for s in sources {
-                    app.open(s);
+                app.serving = crate::serving::Serving::start(owner, ids);
+                for s in plan.sources {
+                    app.open(s, cx);
+                }
+                app.active = plan.front.min(app.tabs.len().saturating_sub(1));
+                // The dock left open was the front tab's.
+                if dock_open && let Some(d) = app.tab().and_then(|t| t.dock.clone()) {
+                    d.update(cx, |d, cx| d.set_open(true, cx));
                 }
             }
         }
@@ -234,37 +324,317 @@ impl WbApp {
             focus: cx.focus_handle(),
             scroll: ScrollHandle::new(),
             wake,
-            serving: None,
+            serving: crate::serving::Serving::off(),
             first_run: false,
             _pump: None,
+            owner: None,
+            kept: Kept::default(),
+            root: None,
+            writes_open_list: false,
+            dock_height: super::dock::DEFAULT_HEIGHT,
+            dock_agent: Agent::Claude,
+            dialog: Dialog::Off,
+            assistants_ok: false,
+            assistant_of: Box::new(|_| None),
+            closed_jobs: Vec::new(),
+            _dialog_watch: None,
         }
     }
 
-    /// Open a tab over `source` and bring it to the front.
-    pub fn open(&mut self, source: Source) -> usize {
-        self.tabs.push(Tab::open(source, self.wake.clone()));
+    /// Open a tab over `source` and bring it to the front; a company open
+    /// already only comes to the front. Its dock starts closed, with the
+    /// front tab's agent (INVARIANT 5).
+    pub fn open(&mut self, source: Source, cx: &mut Context<Self>) -> usize {
+        if let Some(i) = self
+            .tabs
+            .iter()
+            .position(|t| t.source.data_dir == source.data_dir)
+        {
+            self.activate(i, cx);
+            return i;
+        }
+        let mut tab = Tab::open(source, self.wake.clone());
+        if let Some(owner) = self.owner.clone() {
+            let agent = self
+                .tab()
+                .and_then(|t| t.dock.as_ref())
+                .map_or(self.dock_agent, |d| d.read(cx).agent());
+            let (colors, height) = (dock_colors(self.mode), self.dock_height);
+            let (jobs, book) = (
+                tab.jobs.spawner(),
+                crate::owner::book_id_of_dir(&tab.source.data_dir),
+            );
+            let dock = cx.new(|cx| {
+                let mut d = AgentDock::new(owner, jobs, colors, cx);
+                d.set_book(book, cx);
+                d.set_agent(agent, cx);
+                d.set_height(height, cx);
+                d
+            });
+            tab._dock_events =
+                Some(cx.subscribe(&dock, |this, _, e: &DockEvent, cx| this.dock_event(*e, cx)));
+            tab.dock = Some(dock);
+        }
+        if let Some(id) = crate::owner::book_id_of_dir(&tab.source.data_dir) {
+            self.serving.open(&id);
+        }
+        self.tabs.push(tab);
         self.active = self.tabs.len() - 1;
+        cx.notify();
         self.active
     }
 
-    /// Close tab `i` (its loader lets go of the books).
+    /// What a dock said: its height is every dock's; the rest is read
+    /// from the front dock when kept.
+    fn dock_event(&mut self, e: DockEvent, cx: &mut Context<Self>) {
+        match e {
+            DockEvent::Resized(h) => {
+                self.dock_height = h;
+                for d in self.tabs.iter().filter_map(|t| t.dock.clone()) {
+                    d.update(cx, |d, cx| {
+                        if d.height() != h {
+                            d.set_height(h, cx);
+                        }
+                    });
+                }
+            }
+            DockEvent::AgentChosen(a) => self.dock_agent = a,
+            DockEvent::Opened(_) => {}
+        }
+        cx.notify();
+    }
+
+    /// Closing tab `i` was asked (its close control): held → nothing, an
+    /// assistant connected → the warning, else closed (INVARIANT 6).
+    pub fn ask_close(&mut self, i: usize, cx: &mut Context<Self>) {
+        let Some(t) = self.tabs.get(i) else { return };
+        let held = t.jobs.holding();
+        let key = t.source.data_dir.display().to_string();
+        match lifecycle::tab_close(
+            held.as_deref(),
+            &key,
+            &t.title(),
+            (self.assistant_of)(t).as_deref(),
+        ) {
+            TabClose::Held => {}
+            TabClose::Warn(d) => {
+                self.dialog = d;
+                cx.notify();
+            }
+            TabClose::Go => self.close(i, cx),
+        }
+    }
+
+    /// Close tab `i`: its loader lets go of the books, its jobs (its
+    /// dock's agent among them) are told to stop, and the company is
+    /// closed in the server. A tab whose jobs change the books is not
+    /// closed.
     pub fn close(&mut self, i: usize, cx: &mut Context<Self>) {
-        if i >= self.tabs.len() {
+        if i >= self.tabs.len() || self.tabs[i].jobs.holding().is_some() {
             return;
         }
         let tab = self.tabs.remove(i);
-        if let (Some(s), Some(id)) = (
-            &self.serving,
-            crate::owner::book_id_of_dir(&tab.source.data_dir),
-        ) {
-            s.close(&id);
+        if let Some(id) = crate::owner::book_id_of_dir(&tab.source.data_dir) {
+            self.serving.close(&id);
         }
+        tab.jobs.stop();
+        self.closed_jobs.push(tab.jobs.watch());
+        drop(tab);
         if self.active >= self.tabs.len() {
             self.active = self.tabs.len().saturating_sub(1);
         } else if i < self.active {
             self.active -= 1;
         }
+        self.save(cx);
         cx.notify();
+    }
+
+    /// Who is connected to a tab's company, in words (the connections
+    /// work gives it; nobody until then).
+    pub fn set_assistant_of(&mut self, f: impl Fn(&Tab) -> Option<String> + 'static) {
+        self.assistant_of = Box::new(f);
+    }
+
+    /// The dialog up (tests).
+    pub fn dialog(&self) -> &Dialog {
+        &self.dialog
+    }
+
+    /// The jobs that hold the window: (company, what).
+    pub fn holding(&self) -> Vec<(String, String)> {
+        self.tabs
+            .iter()
+            .filter_map(|t| Some((t.title(), t.jobs.holding()?)))
+            .collect()
+    }
+
+    /// The window was asked to close (INVARIANT 6): whether it may go now.
+    /// Otherwise a dialog is up, watched until it can go.
+    pub fn request_window_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let held = self.holding();
+        let assistants: Vec<(String, String)> = self
+            .tabs
+            .iter()
+            .filter_map(|t| Some((t.title(), (self.assistant_of)(t)?)))
+            .collect();
+        let server = lifecycle::Server {
+            on: self.serving.is_on(),
+            closed: self.serving.is_closed(),
+            closing: self.serving.is_closing(),
+        };
+        let report = self.serving.close_report();
+        let decided =
+            lifecycle::window_close(&held, &assistants, self.assistants_ok, server, &report);
+        cx.notify();
+        match decided {
+            WindowClose::Go => {
+                self.dialog = Dialog::Off;
+                self.shut_down(cx);
+                true
+            }
+            WindowClose::Hold(d) => {
+                self.dialog = d;
+                self.watch_dialog(window, cx);
+                false
+            }
+            WindowClose::StopServer => {
+                self.save(cx);
+                self.serving.begin_stop();
+                self.dialog = Dialog::Closing;
+                self.watch_dialog(window, cx);
+                false
+            }
+        }
+    }
+
+    /// The window is going: what is kept is written, and every tab's
+    /// jobs are told to stop; their docks go with the tabs.
+    fn shut_down(&mut self, cx: &gpui::App) {
+        self.save(cx);
+        for t in self.tabs.drain(..) {
+            t.jobs.stop();
+            self.closed_jobs.push(t.jobs.watch());
+        }
+    }
+
+    /// While a dialog that ends by itself is up (a held job, the server's
+    /// close), look again now and then.
+    fn watch_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self._dialog_watch.is_some() {
+            return;
+        }
+        let timer = cx.background_executor().clone();
+        self._dialog_watch = Some(cx.spawn_in(window, async move |this, cx| {
+            loop {
+                timer.timer(std::time::Duration::from_millis(100)).await;
+                let go_on = this.update_in(cx, |app, window, cx| app.look_again(window, cx));
+                if !matches!(go_on, Ok(true)) {
+                    break;
+                }
+            }
+        }));
+    }
+
+    /// One look at a dialog that ends by itself: whether to look again.
+    fn look_again(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let keep = match &self.dialog {
+            // The job ended: the dialog goes, the window stays.
+            Dialog::Held(_) if self.holding().is_empty() => {
+                self.dialog = Dialog::Off;
+                false
+            }
+            Dialog::Held(_) => true,
+            Dialog::Closing if self.serving.is_closed() => {
+                let report = self.serving.close_report();
+                if report.is_empty() {
+                    self.dialog = Dialog::Off;
+                    self.shut_down(cx);
+                    window.remove_window();
+                } else {
+                    self.dialog = Dialog::Report(report);
+                }
+                false
+            }
+            Dialog::Closing => true,
+            _ => false,
+        };
+        if !keep {
+            self._dialog_watch = None;
+        }
+        cx.notify();
+        keep
+    }
+
+    /// A dialog's button.
+    pub fn answer(&mut self, close: bool, window: &mut Window, cx: &mut Context<Self>) {
+        match std::mem::replace(&mut self.dialog, Dialog::Off) {
+            Dialog::WarnTab(key, ..) if close => {
+                if let Some(i) = self
+                    .tabs
+                    .iter()
+                    .position(|t| t.source.data_dir.display().to_string() == key)
+                {
+                    self.close(i, cx);
+                }
+            }
+            Dialog::WarnWindow(_) if close => {
+                self.assistants_ok = true;
+                if self.request_window_close(window, cx) {
+                    window.remove_window();
+                }
+            }
+            Dialog::Report(_) => {
+                self.serving.acknowledge_close();
+                self.shut_down(cx);
+                window.remove_window();
+            }
+            d @ Dialog::Closing => self.dialog = d,
+            _ => {}
+        }
+        cx.notify();
+    }
+
+    /// Write what is kept (INVARIANT 7): the dock as the front tab has it,
+    /// the docks' height, and, after a plain start, the open companies and
+    /// the one in front.
+    pub fn save(&mut self, cx: &gpui::App) {
+        if let Some(d) = self.tab().and_then(|t| t.dock.as_ref()) {
+            let open = d.read(cx).is_open();
+            self.kept.set("dock_open", open.to_string());
+        }
+        self.kept
+            .set(DOCK_HEIGHT_KEY, format!("{}", self.dock_height));
+        self.kept
+            .set("dock_agent", self.dock_agent.key().to_string());
+        if self.writes_open_list
+            && let Some(root) = self.root.clone()
+        {
+            let ids: Vec<String> = self
+                .tabs
+                .iter()
+                .filter_map(|t| crate::owner::book_id_of_dir(&t.source.data_dir))
+                .collect();
+            self.kept.set(&crate::app::open_key(&root), ids.join(","));
+            if let Some(id) = self
+                .tab()
+                .and_then(|t| crate::owner::book_id_of_dir(&t.source.data_dir))
+            {
+                self.kept.set(&crate::app::active_key(&root), id);
+            }
+        }
+        if let Err(e) = self.kept.save() {
+            eprintln!("wanderbooks: the preferences could not be written: {e}");
+        }
+    }
+
+    /// The preferences as they stand (tests).
+    pub fn kept(&self) -> &Kept {
+        &self.kept
+    }
+
+    /// The docks' height (tests).
+    pub fn dock_height(&self) -> f32 {
+        self.dock_height
     }
 
     /// Take every tab's loader updates (INVARIANT 1).
@@ -353,6 +723,10 @@ impl WbApp {
 
     pub fn set_mode(&mut self, mode: Mode, cx: &mut Context<Self>) {
         self.mode = mode;
+        let colors = dock_colors(mode);
+        for d in self.tabs.iter().filter_map(|t| t.dock.clone()) {
+            d.update(cx, |d, cx| d.set_colors(colors, cx));
+        }
         cx.notify();
     }
 
@@ -364,7 +738,15 @@ impl WbApp {
         }
     }
 
-    fn on_key(&mut self, ev: &KeyDownEvent, _w: &mut Window, cx: &mut Context<Self>) {
+    fn on_key(&mut self, ev: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
+        // The agent's keys are the agent's (dock INVARIANT 3).
+        if self
+            .tab()
+            .and_then(|t| t.dock.as_ref())
+            .is_some_and(|d| d.read(cx).has_keyboard(w))
+        {
+            return;
+        }
         let k = &ev.keystroke;
         let m = k.modifiers;
         match k.key.as_str() {
@@ -443,7 +825,7 @@ impl WbApp {
                         format!("Close {title}"),
                         true,
                         p,
-                        cx.listener(move |this, _, _, cx| this.close(i, cx)),
+                        cx.listener(move |this, _, _, cx| this.ask_close(i, cx)),
                     ))
             }))
             .into_any_element()
@@ -714,6 +1096,112 @@ impl WbApp {
     }
 }
 
+impl WbApp {
+    /// The dialog up, over the window (lifecycle.rs): its words are the
+    /// egui viewer's.
+    fn dialog_view(&self, p: &Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let (heading, lines, buttons): (String, Vec<String>, Buttons) =
+            match &self.dialog {
+                Dialog::Off => return None,
+                Dialog::Held(held) => (
+                    "The books are being changed".into(),
+                    std::iter::once(
+                        "The window stays open until this is done, so that nothing is cut off half way:"
+                            .to_string(),
+                    )
+                    .chain(held.iter().map(|(c, w)| format!("{c}: {w}")))
+                    .collect(),
+                    vec![("dialog-wait", "Wait for it to finish", false)],
+                ),
+                Dialog::WarnTab(_, company, word) => (
+                    format!("Close {company}?"),
+                    vec![
+                        format!("{word}."),
+                        "Closing the company ends the connection: the assistant can no longer reach these books until you open the company again. What it is in the middle of finishes first.".into(),
+                    ],
+                    vec![
+                        ("dialog-close", "Close the company", true),
+                        ("dialog-keep", "Keep it open", false),
+                    ],
+                ),
+                Dialog::WarnWindow(who) => (
+                    "Assistants are connected".into(),
+                    who.iter()
+                        .map(|(c, w)| format!("{c}: {w}"))
+                        .chain(std::iter::once(
+                            "Closing Wanderbooks ends their connection. What an assistant is in the middle of finishes first, and nothing is cut off half way. They can carry on once Wanderbooks is open again.".to_string(),
+                        ))
+                        .collect(),
+                    vec![
+                        ("dialog-close", "Close Wanderbooks", true),
+                        ("dialog-keep", "Keep it open", false),
+                    ],
+                ),
+                Dialog::Closing => (
+                    "Closing your books".into(),
+                    vec!["Finishing what is running and making each company's last backup. This can take a minute; the window closes by itself.".into()],
+                    vec![],
+                ),
+                Dialog::Report(report) => (
+                    "Your books did not close cleanly".into(),
+                    report.clone(),
+                    vec![("dialog-close", "Close anyway", true)],
+                ),
+            };
+        let row =
+            div()
+                .flex()
+                .flex_row()
+                .flex_wrap()
+                .gap(px(8.0))
+                .children(buttons.into_iter().map(|(id, label, close)| {
+                    kit::button(
+                        id,
+                        label,
+                        if close { Tone::Accent } else { Tone::Plain },
+                        p,
+                        cx.listener(move |this, _, window, cx| this.answer(close, window, cx)),
+                    )
+                }));
+        Some(
+            div()
+                .id("dialog-scrim")
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full()
+                .bg(gpui::black().opacity(0.35))
+                .flex()
+                .items_center()
+                .justify_center()
+                .p(px(16.0))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .child(
+                    kit::card(p)
+                        .id("dialog")
+                        .debug_selector(|| "dialog".to_string())
+                        .role(Role::AlertDialog)
+                        .aria_label(heading.clone())
+                        .max_w(px(480.0))
+                        .gap(px(8.0))
+                        .child(
+                            div()
+                                .text_size(px(16.0))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(heading),
+                        )
+                        .children(
+                            lines
+                                .into_iter()
+                                .map(|l| div().text_size(px(13.5)).text_color(p.muted).child(l)),
+                        )
+                        .child(row),
+                )
+                .into_any_element(),
+        )
+    }
+}
+
 /// The failed load, and Try again (INVARIANT 3, 4). `stale`: older books
 /// are still shown under it.
 fn error_card(e: &str, stale: bool, p: &Palette, cx: &mut Context<WbApp>) -> AnyElement {
@@ -805,14 +1293,92 @@ pub fn section_key(s: Section) -> &'static str {
     }
 }
 
-/// The sources a start opens. Restore opens the root's first company: the
-/// list kept from last time lives in eframe's storage, which the GPUI
-/// viewer does not read yet.
-fn start_sources(start: crate::app::Start) -> Vec<Source> {
+/// What a start opens (INVARIANT 7).
+struct StartPlan {
+    sources: Vec<Source>,
+    front: usize,
+    root: Option<PathBuf>,
+    writes: bool,
+}
+
+/// A start named a company: it alone, and the open list is not written.
+/// Else the companies kept open for the root, in order, skipping one gone
+/// or listed twice, the one in front as kept; none left: the fallback.
+fn start_plan(start: crate::app::Start, kept: &Kept) -> StartPlan {
     match start {
-        crate::app::Start::Only(s) => vec![s],
-        crate::app::Start::Restore { fallback, .. } => vec![fallback],
+        crate::app::Start::Only(s) => StartPlan {
+            root: ledger_store::root::root_of_book_dir(&s.data_dir).map(PathBuf::from),
+            sources: vec![s],
+            front: 0,
+            writes: false,
+        },
+        crate::app::Start::Restore { root, fallback } => {
+            let r = ledger_store::root::Root::find(Some(&root)).ok();
+            let there: Vec<String> = r
+                .as_ref()
+                .and_then(|r| r.list_books().ok())
+                .map(|ids| ids.iter().map(|i| i.as_str().to_string()).collect())
+                .unwrap_or_default();
+            let mut ids: Vec<String> = Vec::new();
+            let mut sources = Vec::new();
+            for id in kept
+                .get(&crate::app::open_key(&root))
+                .unwrap_or_default()
+                .split(',')
+            {
+                if !there.iter().any(|t| t == id) || ids.iter().any(|o| o == id) {
+                    continue;
+                }
+                let (Some(r), Ok(book)) = (&r, ledger_store::root::BookId::parse(id)) else {
+                    continue;
+                };
+                sources.push(Source {
+                    data_dir: r.book_dir(&book),
+                    today: fallback.today,
+                });
+                ids.push(id.to_string());
+            }
+            let front = kept
+                .get(&crate::app::active_key(&root))
+                .and_then(|f| ids.iter().position(|id| *id == f))
+                .unwrap_or(0);
+            if sources.is_empty() {
+                sources.push(fallback);
+            }
+            StartPlan {
+                sources,
+                front,
+                root: Some(root),
+                writes: true,
+            }
+        }
     }
+}
+
+/// The dock's colors in `mode` (the egui dock's palette names).
+pub fn dock_colors(mode: Mode) -> DockColors {
+    let p = mode.palette();
+    DockColors {
+        surface: p.surface,
+        border: p.border,
+        text: p.text,
+        muted: p.muted,
+        faint: p.faint,
+        accent: p.accent,
+        warning: p.warning,
+        selected: p.selected,
+        dark: mode == Mode::Dark,
+    }
+}
+
+/// Ask `view` before its window closes (INVARIANT 6): the live window and
+/// tests register it the same way.
+pub fn guard_close(view: &Entity<WbApp>, window: &mut Window, cx: &mut gpui::App) {
+    let view = view.downgrade();
+    window.on_window_should_close(cx, move |window, cx| {
+        view.update(cx, |app, cx| app.request_window_close(window, cx))
+            .unwrap_or(true)
+    });
 }
 
 impl Focusable for WbApp {
@@ -822,11 +1388,18 @@ impl Focusable for WbApp {
 }
 
 impl Drop for WbApp {
+    /// Loaders and docks first (they let go of the books and hang up on
+    /// their agents), then every tab's threads are waited for, bounded by
+    /// the agent's grace and a little more, so no agent outlives the
+    /// window; the server closes with `serving` (serving.rs Drop).
     fn drop(&mut self) {
-        // Loaders first (they let go of the books), then the server.
-        self.tabs.clear();
-        if let Some(s) = &self.serving {
-            s.close_host();
+        for t in self.tabs.drain(..) {
+            t.jobs.stop();
+            self.closed_jobs.push(t.jobs.watch());
+        }
+        let limit = crate::dock::AGENT_GRACE + std::time::Duration::from_secs(3);
+        for w in &self.closed_jobs {
+            w.wait_ended(limit);
         }
     }
 }
@@ -843,6 +1416,7 @@ impl Render for WbApp {
         let title = self.window_title();
         window.set_window_title(&title);
         let body = self.body(&p, width, cx);
+        let dialog = self.dialog_view(&p, cx);
         let tabs = if self.tabs.len() > 1 {
             Some(self.tab_bar(&p, cx))
         } else {
@@ -907,8 +1481,10 @@ impl Render for WbApp {
                                             .pb(px(32.0))
                                             .child(body),
                                     ),
-                            ),
+                            )
+                            .children(self.tab().and_then(|t| t.dock.clone())),
                     ),
             )
+            .children(dialog)
     }
 }

@@ -48,6 +48,19 @@ six parts on six runners side by side (the justfile's `check_shards`:
 `just check-shard <part>` one of them, and the lint part fails if the
 workflow's list is not the justfile's;
 `two-user.yml` the self-host deployment's two-account check (P9a);
+`portable-macos.yml` and `portable-windows.yml` run the server-only build,
+the default (`egui`) workspace build and tests, and the opt-in GPUI headless
+checks (`-p ledger-gui --features gpui-tests`: `--lib ui::`, `gpui_shell`,
+`tin_copy`, plus `gpui_screenshot` and an `x86_64-apple-darwin` universal
+GPUI build on macOS, while skipping `gpui_screenshot` on Windows where GPUI
+0.3 lacks a headless renderer); `release.yml` installs the Linux GPUI build
+and headless-test dependencies on `ubuntu-24.04`, runs the same platform
+checks when `run_tests` is enabled, and continues to package the default
+`egui` binary. `just server-only` rejects both the `egui`/`winit` family and
+the `gpui` family (`gpui*`, `zed-font-kit`, `xkbcommon`, `wayland-client`,
+`x11rb`, `accesskit*`), `crates/ledger-gui/Cargo.toml` sets
+`rust-version = "1.100"` for `gpui-macros 0.3.0`, and `install.sh` checks
+`rustc >= 1.100` before building;
 `scheduled.yml` runs the proofs, the oracle, the coverage report and floor,
 and the fuzz targets weekly. Mutation ran there in shards until 2026-10-29 (`just mutants-mcp 3/16` runs the fourth of sixteen; GitHub stops a job at six hours), and is now local only (D-59). Test timeouts are three times each run's own baseline, never under the recipe's floor, so a slower runner doesn't report false timeouts. The viewer has no mutation job. Development mutation runs are paused until the P12 max-testing pass (D-33, 2026-10-20): each unit records its targets in a **For P12** paragraph instead. Mutation testing is a local run, not a CI job (the owner, 2026-10-29, D-59): the weekly shards were removed from `scheduled.yml`, and the "weekly" in the mutation rows above is history (the 2026-10-26 run: real survivors and timeouts in every crate, the debt P12 clears).
 

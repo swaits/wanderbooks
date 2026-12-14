@@ -25,7 +25,9 @@ section = "utils"
 # and says to use apt (plan 3.9).
 desktop-template = "deploy/packaging/wanderbooks.desktop"
 # Backups need nothing installed (WB-pkg-4): they are plain files.
-depends = ["libc6", "libgcc-s1"]
+# Graphics/windowing runtime libraries cover both egui (dlopen) and GPUI
+# (linked libxkbcommon/libxkbcommon-x11 plus fontconfig, freetype, wayland, xcb, vulkan).
+depends = ["libc6", "libgcc-s1", "libfontconfig1", "libfreetype6", "libvulkan1", "libwayland-client0", "libxcb1", "libxkbcommon0", "libxkbcommon-x11-0"]
 
 [deb.files]
 "deploy/packaging/install-method-deb" = "usr/share/wanderbooks/install-method"
@@ -41,7 +43,7 @@ depends = ["libc6", "libgcc-s1"]
 "LICENSE-APACHE" = "usr/share/doc/wanderbooks/LICENSE-APACHE"
 
 [pacman]
-depends = ["gcc-libs", "glibc"]
+depends = ["gcc-libs", "glibc", "fontconfig", "freetype2", "libxcb", "libxkbcommon", "libxkbcommon-x11", "vulkan-icd-loader", "wayland"]
 
 [pacman.files]
 "deploy/packaging/install-method-aur" = "usr/share/wanderbooks/install-method"

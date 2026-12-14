@@ -57,6 +57,10 @@ jobs:
         # whatever fails after it (2026-11-09: four red pushes showed one
         # test).
         run: cargo test --workspace --no-fail-fast
+      - name: GPUI viewer tests (Windows headless; skips unsupported headless renderer)
+        run: |
+          cargo test --locked -p ledger-gui --features gpui-tests --lib ui::
+          cargo test --locked -p ledger-gui --features gpui-tests --test gpui_shell --test tin_copy
       - name: What the build used
         if: always()
         shell: bash

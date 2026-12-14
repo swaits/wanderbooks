@@ -142,7 +142,7 @@ server-only:
     cargo clippy -p ledger-cli --no-default-features --all-targets -- -D warnings
     cargo test -p ledger-cli --no-default-features --bins --test one_executable --test setup --test local_server --test open_while_held --test backups --test format_upgrade --test startup
     tree=$(cargo tree -p ledger-cli --no-default-features -e normal)
-    if grep -qiE '\b(eframe|egui|winit|wgpu|glow|ledger-gui)\b' <<<"$tree"; then
+    if grep -qiE '\b(eframe|egui|winit|wgpu|glow|ledger-gui|gpui([_-][a-z0-9]+)*|zed-font-kit|xkbcommon|wayland-client|x11rb|accesskit([_-][a-z0-9]+)*)\b' <<<"$tree"; then
         echo "the server-only build links a window library" >&2
         exit 1
     fi
@@ -600,26 +600,26 @@ deploy-preview: site
 # than the program's repackages the same program under it (the upgrade
 # test's second release).
 # Build the AppImage, .deb, pacman tarball and .rpm
-package-linux version="" formats="deb,appimage,pacman":
-    cargo build --release -p ledger-cli
-    deploy/packaging/build-linux.sh {{version}} {{formats}}
+package-linux version="" formats="deb,appimage,pacman" features="":
+    cargo build --release -p ledger-cli {{ if features == "" { "" } else { "--features " + features } }}
+    deploy/packaging/build-linux.sh "{{version}}" "{{formats}}"
 
 # The macOS app and its universal .dmg (on a Mac; CI does it on a tag or
 # dispatch). Signs and notarizes only with WB_SIGN_IDENTITY and WB_NOTARY_*
 # in the environment (deploy/packaging/macos/build-macos.sh says which).
 # Build the universal macOS .dmg
-package-macos version="":
+package-macos version="" features="":
     rustup target add aarch64-apple-darwin x86_64-apple-darwin
-    cargo build --release -p ledger-cli --target aarch64-apple-darwin
-    cargo build --release -p ledger-cli --target x86_64-apple-darwin
+    cargo build --release -p ledger-cli --target aarch64-apple-darwin {{ if features == "" { "" } else { "--features " + features } }}
+    cargo build --release -p ledger-cli --target x86_64-apple-darwin {{ if features == "" { "" } else { "--features " + features } }}
     deploy/packaging/macos/build-macos.sh {{version}}
 
 # The per-user Windows installer (in Git Bash on Windows, with NSIS: choco
 # install nsis; CI does it on a tag or dispatch). Unsigned unless the
 # release workflow signs it.
 # Build the Windows installer
-package-windows version="":
-    cargo build --release -p ledger-cli
+package-windows version="" features="":
+    cargo build --release -p ledger-cli {{ if features == "" { "" } else { "--features " + features } }}
     deploy/packaging/windows/build-windows.sh {{version}}
 
 # A release folder on this machine signed with a throwaway key; then
@@ -631,9 +631,9 @@ local-release file version dir:
 # A program linked here does not start on Debian (docs/packaging.md); this
 # builds it in rust:1.100.1-trixie, into target/container. Needs docker.
 # Build the release program in a Debian trixie container
-release-trixie:
+release-trixie features="":
     mkdir -p target/container
-    docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -e CARGO_HOME=/tmp/cargo-home -e CARGO_TARGET_DIR=/target -v "$PWD:/src:ro" -v "$PWD/target/container:/target" -w /src rust:1.100.1-trixie cargo build --release --locked -p ledger-cli
+    docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -e CARGO_HOME=/tmp/cargo-home -e CARGO_TARGET_DIR=/target -v "$PWD:/src:ro" -v "$PWD/target/container:/target" -w /src rust:1.100.1-trixie cargo build --release --locked -p ledger-cli {{ if features == "" { "" } else { "--features " + features } }}
 
 # Install each Linux package in a clean Arch, Debian and Fedora container,
 # open the books, upgrade to the next release, and check the books' head is

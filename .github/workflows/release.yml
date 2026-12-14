@@ -73,13 +73,24 @@ jobs:
         with:
           # Only what packaging needs, not the proof and fuzz tools.
           install_args: "rust just cargo:cargo-packager cargo:cargo-generate-rpm cargo:cargo-about"
-      - name: GUI build dependencies
-        run: sudo apt-get update && sudo apt-get install -y libxkbcommon-dev libgtk-3-dev
+      - name: GUI and GPUI build dependencies
+        run: >-
+          sudo apt-get update && sudo apt-get install -y
+          libxkbcommon-dev libgtk-3-dev
+          clang cmake pkg-config libasound2-dev libfontconfig-dev
+          libfreetype-dev libssl-dev libvulkan1 libwayland-dev
+          libx11-xcb-dev libxcb1-dev libxkbcommon-x11-dev
+          libzstd-dev mesa-vulkan-drivers
       - name: THIRD-PARTY-NOTICES.txt is up to date with what the program links
         run: scripts/notices.sh --check
       - name: Tests (the workspace's whole suite on Linux)
         if: ${{ github.event_name != 'workflow_dispatch' || inputs.run_tests }}
         run: cargo test --workspace --no-fail-fast
+      - name: GPUI viewer tests (Linux headless)
+        if: ${{ github.event_name != 'workflow_dispatch' || inputs.run_tests }}
+        run: |
+          cargo test --locked -p ledger-gui --features gpui-tests --lib ui::
+          cargo test --locked -p ledger-gui --features gpui-tests --test 'gpui_*' --test tin_copy
       - name: Build the release program and the four packages (on the oldest system they claim, glibc 2.39)
         run: just package-linux ${{ needs.version.outputs.version }}
       - name: Check each package holds the program, the entry, the icon and the licences
@@ -141,6 +152,8 @@ jobs:
         run: |
           cargo build --workspace --all-targets
           cargo test --workspace --no-fail-fast
+          cargo test --locked -p ledger-gui --features gpui-tests --lib ui::
+          cargo test --locked -p ledger-gui --features gpui-tests --test gpui_shell --test tin_copy
       - name: Build the release program
         run: cargo build --release -p ledger-cli
       - name: Check the program is a Windows GUI program (no console window) and still prints in a terminal
@@ -238,6 +251,8 @@ jobs:
         run: |
           cargo build --workspace --all-targets
           cargo test --workspace --no-fail-fast
+          cargo test --locked -p ledger-gui --features gpui-tests --lib ui::
+          cargo test --locked -p ledger-gui --features gpui-tests --test gpui_shell --test gpui_screenshot --test tin_copy
       - name: Build the release program for Apple silicon
         run: cargo build --release -p ledger-cli --target aarch64-apple-darwin
       - name: Build the release program for Intel

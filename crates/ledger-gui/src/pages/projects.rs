@@ -81,7 +81,7 @@ pub fn kind_words(k: Option<ProjectKind>) -> &'static str {
 }
 
 /// The list's sentence: how many in each status, and the net across them.
-fn summary(rows: &[Listed]) -> String {
+pub fn summary(rows: &[Listed]) -> String {
     if rows.is_empty() {
         return "No projects yet.".into();
     }

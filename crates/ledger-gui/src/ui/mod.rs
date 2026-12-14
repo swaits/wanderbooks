@@ -13,6 +13,7 @@
 //! - `reports`: the Reports pages
 //! - `cash`, `profit`, `accounts` (chart and register), `reconciliation`:
 //!   the financial pages; `capital`: the party page's capital card
+//! - `parties`, `projects`: the directories and one party or project
 
 pub mod accounts;
 pub mod app;
@@ -27,12 +28,16 @@ pub mod navigation;
 pub mod overview;
 pub mod page;
 pub mod palette;
+pub mod parties;
 pub mod profit;
+pub mod projects;
 pub mod reconciliation;
 pub mod reports;
 pub mod scheme_menu;
 pub mod theme;
 
+#[cfg(all(test, feature = "gpui-tests"))]
+mod directory_tests;
 #[cfg(all(test, feature = "gpui-tests"))]
 mod financial_tests;
 #[cfg(all(test, feature = "gpui-tests", unix))]

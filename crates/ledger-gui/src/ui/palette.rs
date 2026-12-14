@@ -81,9 +81,18 @@ fn colors(p: &Palette) -> TextFieldColors {
 
 /// Open the palette, empty, its field focused (INVARIANT 1).
 pub fn open(app: &mut WbApp, window: &mut Window, cx: &mut Context<WbApp>) {
+    if !matches!(app.dialog(), super::lifecycle::Dialog::Off)
+        || app
+            .tab()
+            .is_some_and(|t| !matches!(t.owner.dialog, super::owner_dialogs::OwnerDialog::None))
+        || app.web_prompt_visible()
+    {
+        return;
+    }
     if app.tab().and_then(|t| t.books.as_ref()).is_none() {
         return;
     }
+    app.close_menus();
     if let Some(open) = &app.nav_ui().palette {
         window.focus(&open.field.focus_handle(cx), cx);
         return;

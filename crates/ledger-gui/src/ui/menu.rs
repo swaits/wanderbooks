@@ -21,8 +21,8 @@ use chrono::Datelike;
 use egui_phosphor::regular as icon;
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    AnyElement, Context, InteractiveElement, IntoElement, MouseButton, NavigationDirection,
-    ParentElement, Role, SharedString, StatefulInteractiveElement, Styled, Window, div, px,
+    AnyElement, Context, InteractiveElement, IntoElement, MouseButton, ParentElement, Role,
+    SharedString, StatefulInteractiveElement, Styled, Window, div, px,
 };
 
 /// Which popover is open.
@@ -290,6 +290,7 @@ pub fn overlay(
     Some(
         div()
             .id("menu-scrim")
+            .debug_selector(|| "menu-scrim".to_string())
             .absolute()
             .top_0()
             .left_0()
@@ -297,13 +298,6 @@ pub fn overlay(
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| this.close_menus_notify(cx)),
-            )
-            .on_mouse_down(
-                MouseButton::Navigate(NavigationDirection::Back),
-                cx.listener(|this, _, _, cx| {
-                    cx.stop_propagation();
-                    this.close_menus_notify(cx)
-                }),
             )
             .child(
                 div()

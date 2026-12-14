@@ -600,6 +600,7 @@ impl WbApp {
         Some(
             div()
                 .id("web-prompt-scrim")
+                .debug_selector(|| "web-prompt-scrim".to_string())
                 .absolute()
                 .top_0()
                 .left_0()

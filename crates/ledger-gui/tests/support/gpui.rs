@@ -125,9 +125,25 @@ pub fn open_route(
     (view, cx)
 }
 
+/// Navigate to `target` in the front tab and wait for GPUI to settle.
+pub fn go(view: &Entity<WbApp>, cx: &mut VisualTestContext, target: Route) {
+    view.update(cx, |app, cx| app.go(target, cx));
+    cx.run_until_parked();
+}
+
 /// Resize the headless window and wait for layout to settle.
 pub fn resize(cx: &mut VisualTestContext, width: f32, height: f32) {
     cx.simulate_resize(size(px(width), px(height)));
+    cx.run_until_parked();
+}
+
+/// Change display scale factor, resize the headless window, and settle two
+/// frames so scroll bounds and chevrons reflect the new layout.
+pub fn resize_scaled(cx: &mut VisualTestContext, width: f32, height: f32, scale: f32) {
+    cx.simulate_scale_factor_change(scale);
+    cx.simulate_resize(size(px(width), px(height)));
+    cx.run_until_parked();
+    cx.update(|w, _| w.refresh());
     cx.run_until_parked();
 }
 

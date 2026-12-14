@@ -10,6 +10,7 @@
 
 pub mod app;
 pub mod charts;
+pub mod input;
 pub mod kit;
 pub mod overview;
 pub mod page;
@@ -25,6 +26,7 @@ use gpui::{AppContext, Bounds, WindowBounds, WindowOptions, px, size};
 /// Open the window and run until it closes.
 pub fn run(launch: Launch) -> Result<(), Box<dyn std::error::Error>> {
     gpui_platform::application().run(move |cx| {
+        input::bind_keys(cx);
         if let Err(e) = theme::install_fonts(cx) {
             eprintln!("the bundled fonts could not be loaded: {e}");
         }

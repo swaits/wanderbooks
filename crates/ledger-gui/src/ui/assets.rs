@@ -203,48 +203,6 @@ fn money(
         .into_any_element()
 }
 
-/// The page's lead and its "Ask your assistant" copy, when one is served.
-fn header(pc: &PageCx<'_>, cx: &mut Context<WbApp>) -> AnyElement {
-    let p = pc.p;
-    let ask = pc.owner.is_some().then(|| {
-        copy_chip(
-            "ask",
-            "Ask your assistant",
-            crate::connect::sentence(&pc.books.settings.company.name, "add a fixed asset"),
-            &pc.state.accounts,
-            &p,
-            cx,
-        )
-        .into_any_element()
-    });
-    div()
-        .flex()
-        .flex_col()
-        .gap(px(4.0))
-        .child(
-            div()
-                .flex()
-                .flex_row()
-                .flex_wrap()
-                .items_center()
-                .justify_between()
-                .gap(px(8.0))
-                .child(
-                    kit::heading("Fixed assets", 1, &p)
-                        .text_size(px(if pc.narrow { 20.0 } else { 26.0 })),
-                )
-                .children(ask),
-        )
-        .child(
-            div()
-                .max_w(px(860.0))
-                .text_size(px(if pc.narrow { 13.5 } else { 15.0 }))
-                .text_color(p.muted)
-                .child("Everything the company owns as a fixed asset: its label, what it cost, how much has been depreciated, and what it's worth on the books, reconciled to the general ledger."),
-        )
-        .into_any_element()
-}
-
 /// Start changing the register's date: a field showing `d`.
 fn edit_date(this: &mut WbApp, d: NaiveDate, cx: &mut Context<WbApp>) {
     let p = this.mode().palette();
@@ -419,7 +377,7 @@ pub fn render_register(pc: &PageCx<'_>, cx: &mut Context<WbApp>) -> AnyElement {
         .flex()
         .flex_col()
         .gap(px(14.0))
-        .child(header(pc, cx));
+        .child(kit::page_intro("Fixed assets", "Everything the company owns as a fixed asset: its label, what it cost, how much has been depreciated, and what it's worth on the books, reconciled to the general ledger.", pc.narrow, &p));
     if b.ledger.registered_assets().next().is_none() {
         return page
             .child(missing(

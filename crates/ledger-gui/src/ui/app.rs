@@ -307,9 +307,6 @@ pub struct WbApp {
     /// The first-run page, while there are no books (ui/welcome.rs).
     welcome: Option<super::welcome::WelcomeUi>,
     _update_look: Option<gpui::Task<()>>,
-    /// The Connect page has opened by itself once, or an assistant has been
-    /// connected: kept, and never again after that (WB-app-6).
-    first_connect_done: bool,
     /// The window has let its tabs go: nothing more is kept (INVARIANT 9).
     shut: bool,
     _autosave: Option<gpui::Task<()>>,
@@ -391,7 +388,6 @@ impl WbApp {
             gpui::WindowAppearance::Dark | gpui::WindowAppearance::VibrantDark
         );
         app.mode = app.navui.schemes.restore(|k| app.kept.get(k), dark);
-        app.first_connect_done = app.kept.get(crate::app::FIRST_CONNECT_KEY).is_some();
         app._autosave = Some(preferences::autosave(cx));
         cx.on_app_quit(|app, cx| {
             app.save(cx);
@@ -461,7 +457,6 @@ impl WbApp {
             menu: super::menu::Open::None,
             welcome: None,
             _update_look: None,
-            first_connect_done: false,
             shut: false,
             _autosave: None,
         }
@@ -727,9 +722,6 @@ impl WbApp {
         }
         let kept = &mut self.kept;
         self.navui.schemes.keep(&mut |k, v| kept.set(k, v));
-        if self.first_connect_done {
-            kept.set(crate::app::FIRST_CONNECT_KEY, "1".to_string());
-        }
         for t in &self.tabs {
             t.company.keep(&t.nav, &t.pages, kept);
         }
@@ -792,21 +784,26 @@ impl WbApp {
 
     /// The first time a company is open and no assistant has ever been
     /// connected, the Connect page opens by itself, once (WB-app-6).
-    fn first_connect(&mut self, cx: &mut Context<Self>) {
-        if self.first_connect_done {
+    pub(super) fn first_connect(&mut self, cx: &mut Context<Self>) {
+        if self.first_connect_done() || self.shut {
             return;
         }
         let front = self.tab().map(|_| self.status_of(self.active));
         let roster = self.assist.connections.roster();
-        match crate::app::first_connect_due(roster.as_ref(), front.as_ref()) {
-            None => {}
-            Some(open) => {
-                self.first_connect_done = true;
-                if open {
-                    self.go(Route::Connect, cx);
-                }
+        if let Some(open) = crate::app::first_connect_due(roster.as_ref(), front.as_ref()) {
+            self.kept.set(crate::app::FIRST_CONNECT_KEY, "1".into());
+            if let Err(e) = self.kept.save() {
+                eprintln!("wanderbooks: the preferences could not be written: {e}");
+            }
+            if open {
+                self.go(Route::Connect, cx);
             }
         }
+    }
+
+    /// A first connection was offered or an existing assistant was found.
+    pub fn first_connect_done(&self) -> bool {
+        self.kept.get(crate::app::FIRST_CONNECT_KEY).is_some()
     }
 
     /// The owner the viewer was given, if any.
@@ -1198,12 +1195,14 @@ impl WbApp {
                 book: book.as_deref(),
             };
             let pg = page::render(&pc, cx);
+            let ask = self.ask_header(&route, p, cx);
             return div()
                 .w_full()
                 .flex()
                 .flex_col()
                 .gap(px(16.0))
                 .children(banner)
+                .children(ask)
                 .child(pg)
                 .into_any_element();
         }
@@ -1516,6 +1515,8 @@ impl Render for WbApp {
         let owner_dialog = super::owner_dialogs::dialog(self, &p, cx);
         let mut overlays = super::navigation::overlays(self, &p, window, cx);
         overlays.extend(super::menu::overlay(self, &p, window, cx));
+        let height = f32::from(window.viewport_size().height);
+        let server = self.server_notice_bar(&p, height, cx);
         let tabs = if self.tabs.len() > 1 || (self.root.is_some() && !self.first_run) {
             Some(self.tab_bar(&p, cx))
         } else {
@@ -1549,6 +1550,7 @@ impl Render for WbApp {
             .overflow_hidden()
             .relative()
             .children(tabs)
+            .children(server)
             .child(
                 div()
                     .flex_1()

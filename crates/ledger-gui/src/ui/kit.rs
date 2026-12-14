@@ -96,6 +96,22 @@ pub fn heading(text: impl Into<SharedString>, level: usize, p: &Palette) -> Stat
         .child(text)
 }
 
+/// A compact page title with an explanatory line underneath.
+pub fn page_intro(title: &'static str, lead: &'static str, narrow: bool, p: &Palette) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(4.0))
+        .child(heading(title, 1, p).text_size(px(if narrow { 20.0 } else { 26.0 })))
+        .child(
+            div()
+                .max_w(px(860.0))
+                .text_size(px(if narrow { 13.5 } else { 15.0 }))
+                .text_color(p.muted)
+                .child(lead),
+        )
+}
+
 /// The sentence at the head of a page (egui's widgets::page_lead).
 pub fn page_lead(text: impl Into<SharedString>, narrow: bool, p: &Palette) -> Stateful<Div> {
     let text: SharedString = text.into();

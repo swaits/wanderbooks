@@ -35,59 +35,6 @@ pub struct State {
     pub dest: Option<PathBuf>,
 }
 
-/// The page's lead and its "Ask your assistant" copy, when one is served.
-fn header(
-    pc: &PageCx<'_>,
-    title: &str,
-    lead: &str,
-    what: &str,
-    cx: &mut Context<WbApp>,
-) -> AnyElement {
-    let p = pc.p;
-    let ask = pc.owner.is_some().then(|| {
-        copy_chip(
-            "ask",
-            "Ask your assistant",
-            crate::connect::sentence(&pc.books.settings.company.name, what),
-            &pc.state.accounts,
-            &p,
-            cx,
-        )
-        .into_any_element()
-    });
-    div()
-        .flex()
-        .flex_col()
-        .gap(px(4.0))
-        .child(
-            div()
-                .flex()
-                .flex_row()
-                .flex_wrap()
-                .items_center()
-                .justify_between()
-                .gap(px(8.0))
-                .child(
-                    kit::heading(title.to_string(), 1, &p).text_size(px(if pc.narrow {
-                        20.0
-                    } else {
-                        26.0
-                    })),
-                )
-                .children(ask),
-        )
-        .when(!lead.is_empty(), |d| {
-            d.child(
-                div()
-                    .max_w(px(860.0))
-                    .text_size(px(if pc.narrow { 13.5 } else { 15.0 }))
-                    .text_color(p.muted)
-                    .child(lead.to_string()),
-            )
-        })
-        .into_any_element()
-}
-
 /// Money in (invoices) or money out (bills).
 pub fn render_list(pc: &PageCx<'_>, bills: bool, cx: &mut Context<WbApp>) -> AnyElement {
     let b = pc.books;
@@ -365,16 +312,10 @@ pub fn render_list(pc: &PageCx<'_>, bills: bool, cx: &mut Context<WbApp>) -> Any
         .flex()
         .flex_col()
         .gap(px(14.0))
-        .child(header(
-            pc,
+        .child(kit::page_intro(
             "Invoices & Bills",
             "What customers owe the company and what it owes vendors, each figure read from the ledger, tied to its account. Your assistant issues, records and voids them.",
-            if bills {
-                "enter a new bill"
-            } else {
-                "create a new invoice"
-            },
-            cx,
+            pc.narrow, &p,
         ))
         .child(sides)
         .child(kit::grid("invoices-tiles", pc.width, 200.0, 3, tiles))

@@ -488,38 +488,6 @@ pub fn rows_table(
     table.into_any_element()
 }
 
-/// A page's title, with "Ask your assistant" when one is served: the
-/// window only reads the books.
-pub fn ask_header(
-    title: &'static str,
-    what: &str,
-    pc: &PageCx<'_>,
-    cx: &mut Context<WbApp>,
-) -> Div {
-    let p = pc.p;
-    let ask = pc.owner.is_some().then(|| {
-        copy_chip(
-            "ask",
-            "Ask your assistant",
-            crate::connect::sentence(&pc.books.settings.company.name, what),
-            &pc.state.accounts,
-            &p,
-            cx,
-        )
-        .into_any_element()
-    });
-    div()
-        .w_full()
-        .flex()
-        .flex_row()
-        .flex_wrap()
-        .items_center()
-        .justify_between()
-        .gap(px(8.0))
-        .child(kit::heading(title, 1, &p))
-        .children(ask)
-}
-
 /// Muted words where a list is empty.
 pub fn muted(text: impl Into<SharedString>, p: &Palette) -> Div {
     div()
@@ -671,7 +639,7 @@ pub fn render_list(pc: &PageCx<'_>, cx: &mut Context<WbApp>) -> AnyElement {
         cx.defer(move |cx| e.update(cx, ensure_search));
     }
     let page = page_column("parties", "Parties")
-        .child(ask_header("Parties", "add a customer or vendor", pc, cx))
+        .child(kit::heading("Parties", 1, &p))
         .child(
             div()
                 .max_w(px(860.0))

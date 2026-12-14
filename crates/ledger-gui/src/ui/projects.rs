@@ -10,8 +10,8 @@ use super::charts;
 use super::kit;
 use super::page::PageCx;
 use super::parties::{
-    Row, ask_header, chip, chip_row, col, copy_menu, copy_value, fact, history, muted,
-    not_recorded, page_column, pair, rows_table, tile,
+    Row, chip, chip_row, col, copy_menu, copy_value, fact, history, muted, not_recorded,
+    page_column, pair, rows_table, tile,
 };
 use super::theme::Palette;
 use crate::fmt;
@@ -55,7 +55,7 @@ pub fn render_list(pc: &PageCx<'_>, cx: &mut Context<WbApp>) -> AnyElement {
     let st = &pc.state.projects;
     let all = listed(b);
     let page = page_column("projects", "Projects")
-        .child(ask_header("Projects", "add a project", pc, cx))
+        .child(kit::heading("Projects", 1, &p))
         .child(
             div()
                 .id("projects-summary")

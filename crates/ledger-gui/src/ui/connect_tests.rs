@@ -9,7 +9,7 @@ use crate::connections::Link;
 use crate::nav::{ReportKind, Route};
 use crate::owner::{Assistant, LastCall, Owner, Roster, TokenRow, WebRequest};
 use gpui::{Entity, MouseButton, NavigationDirection, TestAppContext, VisualTestContext, px, size};
-use std::sync::Arc;
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
 /// Claude Code connected to each of `books` on a key "agent" of its own.
@@ -110,6 +110,556 @@ fn drawn(cx: &mut VisualTestContext, sel: &'static str) -> bool {
     cx.update(|w, _| w.refresh());
     cx.run_until_parked();
     cx.debug_bounds(sel).is_some()
+}
+
+fn route(view: &Entity<WbApp>, cx: &mut VisualTestContext) -> Route {
+    view.read_with(cx, |v, _| v.route().cloned().unwrap())
+}
+
+fn mouse_back(cx: &mut VisualTestContext, at: gpui::Point<gpui::Pixels>) {
+    cx.simulate_mouse_down(
+        at,
+        MouseButton::Navigate(NavigationDirection::Back),
+        gpui::Modifiers::none(),
+    );
+    cx.run_until_parked();
+}
+
+fn clipboard(cx: &mut VisualTestContext) -> Option<String> {
+    cx.read_from_clipboard().and_then(|c| c.text())
+}
+
+/// Let the app's own timer run a few times, with real time for threads.
+fn ticks(cx: &mut VisualTestContext, n: usize) {
+    for _ in 0..n {
+        std::thread::sleep(Duration::from_millis(10));
+        cx.executor().advance_clock(Duration::from_millis(600));
+        cx.run_until_parked();
+    }
+}
+
+#[gpui::test]
+fn ask_your_assistant_copies_one_ready_sentence_from_every_page_that_has_it(
+    app: &mut TestAppContext,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    // A key, nobody on it: none connected, and no first-run jump.
+    let mut roster = roster_of(&["acme"]);
+    roster.assistants.clear();
+    let owner = Fake::serving(roster);
+    let (view, cx) = start(app, dir.path(), &["acme"], owner.clone());
+    known(&view, cx);
+    let company = view.read_with(cx, |v, _| v.tabs()[0].title());
+    let pages = [
+        (Route::Accounts, "add an account to the chart"),
+        (Route::Company, "change a company setting"),
+        (Route::Assets, "add a fixed asset"),
+        (Route::Receivables, "create a new invoice"),
+        (Route::Payables, "enter a new bill"),
+        (Route::Projects, "add a project"),
+        (Route::Transactions, "record a new transaction"),
+        (Route::Parties, "add a customer or vendor"),
+        (Route::Documents, "attach a receipt or document"),
+    ];
+    for (size_, (page, what)) in [(1440.0, 920.0), (360.0, 400.0)]
+        .into_iter()
+        .flat_map(|s| pages.iter().map(move |p| (s, p.clone())))
+    {
+        cx.simulate_resize(size(px(size_.0), px(size_.1)));
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string(String::new()));
+        view.update(cx, |v, cx| v.go(page.clone(), cx));
+        assert!(drawn(cx, "ask-assistant"), "{page:?}");
+        let before = cx.debug_bounds("ask-assistant").unwrap();
+        let scroll = cx.debug_bounds("page-scroll").unwrap();
+        assert!(before.right() <= px(size_.0), "{page:?} {before:?}");
+        assert!(!drawn(cx, "copy-ask"), "one button, not two: {page:?}");
+        click(cx, "ask-assistant");
+        assert_eq!(
+            clipboard(cx),
+            Some(format!(
+                "In my Wanderbooks books for {company}, please {what}."
+            )),
+            "{page:?}"
+        );
+        assert!(drawn(cx, "asked"), "{page:?}");
+        let card = cx.debug_bounds("asked").unwrap();
+        assert!(
+            card.origin.x >= px(0.0) && card.right() <= px(size_.0),
+            "{card:?}"
+        );
+        assert_eq!(
+            cx.debug_bounds("ask-assistant"),
+            Some(before),
+            "a popover: nothing moves"
+        );
+        assert_eq!(cx.debug_bounds("page-scroll"), Some(scroll));
+    }
+    assert!(owner.calls().is_empty(), "copying asks nothing of anyone");
+
+    // None connected: the popover offers the way; Back returns.
+    cx.simulate_resize(size(px(1440.0), px(920.0)));
+    view.update(cx, |v, cx| v.go(Route::Transactions, cx));
+    click(cx, "ask-assistant");
+    click(cx, "asked-connect");
+    assert_eq!(route(&view, cx), Route::Connect);
+    assert!(!drawn(cx, "ask-assistant"));
+    let at = cx.debug_bounds("connect").unwrap().center();
+    mouse_back(cx, at);
+    assert_eq!(route(&view, cx), Route::Transactions);
+    // A click elsewhere puts it away.
+    click(cx, "ask-assistant");
+    assert!(drawn(cx, "asked"));
+    click(cx, "top-bar");
+    assert!(!drawn(cx, "asked"));
+    // Back over the popover itself still goes back.
+    click(cx, "ask-assistant");
+    assert!(drawn(cx, "asked"));
+    let at = cx.debug_bounds("asked").unwrap().center();
+    mouse_back(cx, at);
+    assert_ne!(route(&view, cx), Route::Transactions);
+    assert!(!drawn(cx, "asked"));
+    // And it goes away by itself, not before its time.
+    view.update(cx, |v, cx| v.go(Route::Transactions, cx));
+    click(cx, "ask-assistant");
+    cx.executor().advance_clock(Duration::from_secs(7));
+    assert!(drawn(cx, "asked"));
+    cx.executor().advance_clock(Duration::from_secs(2));
+    assert!(!drawn(cx, "asked"));
+
+    // With one connected, only what was copied.
+    owner.roster.lock().unwrap().as_mut().unwrap().assistants = roster_of(&["acme"]).assistants;
+    view.update(cx, |v, cx| {
+        let _ = v.drive_connections(true, cx);
+    });
+    settle(&view, cx, |v| v.status_of(0).link == Link::Connected);
+    click(cx, "ask-assistant");
+    assert!(drawn(cx, "asked"));
+    assert!(!drawn(cx, "asked-connect"));
+    // Pages with nothing to ask for offer nothing.
+    view.update(cx, |v, cx| v.go(Route::Overview, cx));
+    assert!(!drawn(cx, "ask-assistant"));
+}
+
+#[gpui::test]
+fn a_window_with_no_server_offers_no_assistant(app: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    // An owner that hosts no server.
+    let (view, cx) = start(app, dir.path(), &["acme"], Arc::new(Fake::default()));
+    until(cx, "the books load", |cx| {
+        view.update(cx, |v, cx| {
+            v.pump(cx);
+            v.tabs()[0].books.is_some()
+        })
+    });
+    for page in [Route::Transactions, Route::Assets, Route::Receivables] {
+        view.update(cx, |v, cx| v.go(page.clone(), cx));
+        for sel in [
+            "ask-assistant",
+            "copy-ask",
+            "assistant-chip",
+            "server-notices",
+        ] {
+            assert!(!drawn(cx, sel), "{sel} on {page:?}");
+        }
+    }
+    ticks(cx, 3);
+    assert!(!view.read_with(cx, |v, _| v.first_connect_done()));
+}
+
+#[gpui::test]
+fn the_connect_page_opens_by_itself_once_for_a_first_run(app: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let owner = Fake::serving(Roster::default());
+    let (view, cx) = start(app, dir.path(), &["acme"], owner.clone());
+    until_app(&view, cx, "the page opens", |v| {
+        v.first_connect_done() && v.tabs()[0].books.is_some()
+    });
+    assert_eq!(route(&view, cx), Route::Connect);
+    assert!(view.read_with(cx, |v, _| v.kept().get("first_connect_done").is_some()));
+    assert!(drawn(cx, "connect"));
+    // Back leaves it, and it does not open again.
+    let at = cx.debug_bounds("connect").unwrap().center();
+    mouse_back(cx, at);
+    ticks(cx, 4);
+    assert_eq!(route(&view, cx), Route::Overview);
+    assert!(owner.calls().is_empty(), "opening it connects nothing");
+}
+
+#[gpui::test]
+fn the_connect_page_does_not_open_when_it_was_shown_or_an_assistant_exists(
+    app: &mut TestAppContext,
+) {
+    // Shown before (the kept preference).
+    let dir = tempfile::tempdir().unwrap();
+    let root = root_with(dir.path(), &["acme"]);
+    let launch = || {
+        Launch::Start(crate::app::Start::Restore {
+            root: root.clone(),
+            fallback: source(&root, "acme"),
+        })
+    };
+    let owner: Arc<dyn Owner> = Fake::serving(Roster::default());
+    let kept = Kept::in_memory([("first_connect_done".to_string(), "1".to_string())]);
+    let (view, cx) = window(app, launch(), Some(owner), kept);
+    known(&view, cx);
+    ticks(cx, 4);
+    assert_eq!(route(&view, cx), Route::Overview);
+
+    // A key exists: never opened, and remembered as done.
+    let mut roster = roster_of(&["acme"]);
+    roster.assistants.clear();
+    let owner: Arc<dyn Owner> = Fake::serving(roster);
+    let (view, cx) = window(&mut cx.cx, launch(), Some(owner), Kept::default());
+    known(&view, cx);
+    ticks(cx, 4);
+    assert_eq!(route(&view, cx), Route::Overview);
+    assert!(view.read_with(cx, |v, _| v.first_connect_done()));
+}
+
+/// A books server that can be slow to start, fail, be held by a host, or
+/// stop by itself, and that has web approvals.
+#[derive(Default)]
+struct Server {
+    hold: Mutex<bool>,
+    let_go: Condvar,
+    fails: Mutex<Option<String>>,
+    host: Mutex<bool>,
+    exited: Mutex<Option<String>>,
+    roster: Mutex<Option<Result<Roster, String>>>,
+    said: Mutex<Vec<String>>,
+}
+
+impl Server {
+    fn said(&self) -> Vec<String> {
+        self.said.lock().unwrap().clone()
+    }
+
+    fn say(&self, what: String) {
+        self.said.lock().unwrap().push(what);
+    }
+}
+
+impl Owner for Server {
+    fn serves(&self) -> bool {
+        true
+    }
+    fn serve_start(&self, _: &[String]) -> Result<(), String> {
+        let mut hold = self.hold.lock().unwrap();
+        while *hold {
+            hold = self.let_go.wait(hold).unwrap();
+        }
+        self.say("start".into());
+        self.fails.lock().unwrap().clone().map_or(Ok(()), Err)
+    }
+    fn serve_host_holds(&self) -> bool {
+        *self.host.lock().unwrap()
+    }
+    fn serve_close_host(&self) -> Result<String, String> {
+        self.say("close host".into());
+        *self.host.lock().unwrap() = false;
+        *self.fails.lock().unwrap() = None;
+        Ok("closed".into())
+    }
+    fn serve_exited(&self) -> Option<String> {
+        self.exited.lock().unwrap().clone()
+    }
+    fn serve_roster(&self) -> Result<Roster, String> {
+        self.roster
+            .lock()
+            .unwrap()
+            .clone()
+            .unwrap_or_else(|| Ok(Roster::default()))
+    }
+    fn web_set_post(&self, id: &str, post: bool) -> Result<String, String> {
+        self.say(format!("web_set_post {id} {post}"));
+        if let Some(Ok(r)) = self.roster.lock().unwrap().as_mut() {
+            for a in r.web_approvals.iter_mut().filter(|a| a.id == id) {
+                a.may_post = post;
+            }
+        }
+        Ok("changed".into())
+    }
+    fn claude_desktop_extension(
+        &self,
+        book: &str,
+        company: &str,
+    ) -> Result<crate::owner::ExtensionMade, String> {
+        self.say(format!("extension {book} {company}"));
+        Ok(crate::owner::ExtensionMade {
+            file: "/nowhere/wanderbooks-acme.mcpb".into(),
+            folder: "/nowhere".into(),
+        })
+    }
+    fn command_line(&self, words: &[&str]) -> Result<String, String> {
+        Err(format!("no program for {}", words.join(" ")))
+    }
+    fn new_books(&self, _: &str, _: &str) -> Result<String, String> {
+        Err("not here".into())
+    }
+    fn back_up_now(&self, _: &str) -> Result<Vec<String>, String> {
+        Err("not here".into())
+    }
+    fn plan_restore(
+        &self,
+        _: &str,
+        _: Option<String>,
+        _: bool,
+        _: Option<crate::owner::Secret>,
+    ) -> Result<crate::owner::RestorePlan, String> {
+        Err("not here".into())
+    }
+    fn restore(&self, _: &crate::owner::RestorePlan) -> Result<Vec<String>, String> {
+        Err("not here".into())
+    }
+    fn connect(&self, _: crate::owner::Agent, _: &str) -> Result<Vec<String>, String> {
+        Err("not here".into())
+    }
+    fn upgrade_format(&self, _: &str, _: &str) -> Result<Vec<String>, String> {
+        Err("not here".into())
+    }
+}
+
+fn served<'a>(
+    app: &'a mut TestAppContext,
+    dir: &std::path::Path,
+    server: &Arc<Server>,
+) -> (Entity<WbApp>, &'a mut VisualTestContext) {
+    let root = root_with(dir, &["acme"]);
+    let launch = Launch::Start(crate::app::Start::Only(source(&root, "acme")));
+    let o: Arc<dyn Owner> = server.clone();
+    let (view, cx) = window(app, launch, Some(o), Kept::default());
+    until(cx, "the books load", |cx| {
+        view.update(cx, |v, cx| {
+            v.pump(cx);
+            v.tabs()[0].books.is_some()
+        })
+    });
+    (view, cx)
+}
+
+fn until_app(
+    view: &Entity<WbApp>,
+    cx: &mut VisualTestContext,
+    what: &str,
+    ok: impl Fn(&WbApp) -> bool,
+) {
+    until(cx, what, |cx| {
+        ticks(cx, 1);
+        view.update(cx, |v, cx| {
+            v.pump(cx);
+            ok(v)
+        })
+    });
+}
+
+#[gpui::test]
+fn a_slow_start_is_said_until_the_server_is_up_and_an_exit_is_said_once(app: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let server = Arc::new(Server::default());
+    *server.hold.lock().unwrap() = true;
+    let (view, cx) = served(app, dir.path(), &server);
+    assert!(drawn(cx, "server-starting"));
+    assert!(!drawn(cx, "server-retry"));
+    // Not known while starting: never a first-run jump from a guess.
+    ticks(cx, 3);
+    assert_eq!(route(&view, cx), Route::Overview);
+    assert!(!view.read_with(cx, |v, _| v.first_connect_done()));
+    *server.hold.lock().unwrap() = false;
+    server.let_go.notify_all();
+    until_app(&view, cx, "up", |v| v.serving().is_up());
+    ticks(cx, 2);
+    assert!(!drawn(cx, "server-starting"));
+    assert!(!drawn(cx, "server-notices"));
+
+    *server.exited.lock().unwrap() = Some("The books server stopped".into());
+    ticks(cx, 3);
+    assert_eq!(
+        view.read_with(cx, |v, _| v.server_notices().to_vec()),
+        [
+            "The books server stopped. Assistants can't reach your companies until Wanderbooks is started again."
+        ]
+    );
+    assert!(view.read_with(cx, |v, _| v.status_of(0).down));
+    assert!(drawn(cx, "server-notice-0"));
+    assert!(!drawn(cx, "server-retry-0"));
+    click(cx, "server-dismiss-0");
+    ticks(cx, 3);
+    assert!(!drawn(cx, "server-notices"), "said once");
+}
+
+#[gpui::test]
+fn a_server_that_is_down_offers_try_again_even_after_dismiss(app: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let server = Arc::new(Server::default());
+    *server.fails.lock().unwrap() = Some("no luck".into());
+    let (view, cx) = served(app, dir.path(), &server);
+    cx.simulate_resize(size(px(360.0), px(400.0)));
+    until_app(&view, cx, "the refusal", |v| !v.server_notices().is_empty());
+    assert_eq!(
+        view.read_with(cx, |v, _| v.server_notices().to_vec()),
+        ["Assistants can't reach your companies: no luck"]
+    );
+    assert!(drawn(cx, "server-retry-0"));
+    assert!(!drawn(cx, "server-close-host-0"));
+    for sel in ["server-retry-0", "server-dismiss-0"] {
+        assert!(drawn(cx, sel));
+        let b = cx.debug_bounds(sel).unwrap();
+        assert!(b.right() <= px(360.0) && b.bottom() <= px(400.0), "{b:?}");
+    }
+    click(cx, "server-dismiss-0");
+    assert!(drawn(cx, "server-retry"));
+    *server.fails.lock().unwrap() = None;
+    click(cx, "server-retry");
+    until_app(&view, cx, "up", |v| v.serving().is_up());
+    ticks(cx, 2);
+    assert!(!drawn(cx, "server-notices"));
+    assert_eq!(server.said(), ["start", "start"]);
+}
+
+#[gpui::test]
+fn a_host_holding_the_books_offers_to_close_it_and_its_words_go_when_it_has(
+    app: &mut TestAppContext,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let server = Arc::new(Server::default());
+    *server.fails.lock().unwrap() = Some("held".into());
+    *server.host.lock().unwrap() = true;
+    let (view, cx) = served(app, dir.path(), &server);
+    until_app(&view, cx, "the refusal", |v| !v.server_notices().is_empty());
+    assert_eq!(
+        view.read_with(cx, |v, _| v.server_notices().to_vec()),
+        [crate::serving::HOST_HOLDS]
+    );
+    // Seen, it closes nothing by itself.
+    ticks(cx, 3);
+    assert_eq!(server.said(), ["start"]);
+    assert!(drawn(cx, "server-close-host-0") && drawn(cx, "server-retry-0"));
+    click(cx, "server-close-host-0");
+    until_app(&view, cx, "up", |v| v.serving().is_up());
+    ticks(cx, 2);
+    assert!(!drawn(cx, "server-notices"));
+    assert_eq!(server.said(), ["start", "close host", "start"]);
+}
+
+#[gpui::test]
+fn a_server_that_refuses_the_question_is_not_known_and_the_pages_still_draw(
+    app: &mut TestAppContext,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let server = Arc::new(Server::default());
+    *server.roster.lock().unwrap() = Some(Err("the books server didn't answer".into()));
+    let (view, cx) = served(app, dir.path(), &server);
+    until_app(&view, cx, "the trouble", |v| {
+        v.connections().trouble().is_some()
+    });
+    assert_eq!(
+        view.read_with(cx, |v, _| v.status_of(0).link),
+        Link::Unknown
+    );
+    ticks(cx, 3);
+    assert_eq!(route(&view, cx), Route::Overview);
+    assert!(!view.read_with(cx, |v, _| v.first_connect_done()));
+    view.update(cx, |v, cx| v.go(Route::Transactions, cx));
+    assert!(drawn(cx, "ask-assistant") && drawn(cx, "assistant-chip"));
+}
+
+#[gpui::test]
+fn the_extension_is_made_and_posting_is_raised_and_lowered_for_a_web_approval(
+    app: &mut TestAppContext,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let server = Arc::new(Server::default());
+    *server.roster.lock().unwrap() = Some(Ok(Roster {
+        web_approvals: vec![crate::owner::WebApproval {
+            id: "apr_1".into(),
+            book: "acme".into(),
+            label: "Claude on the web".into(),
+            token_id: "tok_1".into(),
+            may_post: false,
+            last_used: None,
+        }],
+        ..Roster::default()
+    }));
+    let (view, cx) = served(app, dir.path(), &server);
+    cx.simulate_resize(size(px(1440.0), px(2000.0)));
+    until_app(&view, cx, "the approval", |v| {
+        !v.status_of(0).web_approvals.is_empty()
+    });
+    view.update(cx, |v, cx| v.go(Route::Connect, cx));
+    assert!(!drawn(cx, "show-extension"));
+    click(cx, "make-extension");
+    until_app(&view, cx, "the extension", |v| {
+        v.tab().is_some_and(|t| t.pages.connect.said().is_some())
+    });
+    assert!(drawn(cx, "show-extension"));
+    let company = view.read_with(cx, |v, _| v.tabs()[0].title());
+    for (to, n) in [(true, 2), (false, 3)] {
+        click(cx, "approval-post-0");
+        until_app(&view, cx, "posting changed", |v| {
+            v.status_of(0).web_approvals[0].may_post == to && !v.tab().unwrap().pages.connect.busy()
+        });
+        assert_eq!(server.said().len(), n + 1);
+    }
+    assert_eq!(
+        server.said()[1..],
+        [
+            format!("extension acme {company}"),
+            "web_set_post apr_1 true".to_string(),
+            "web_set_post apr_1 false".to_string()
+        ]
+    );
+}
+
+#[gpui::test]
+fn the_web_steps_show_progress_and_trouble_and_collapse_when_connected(app: &mut TestAppContext) {
+    use crate::owner::{WebConnect, WebStep};
+    let dir = tempfile::tempdir().unwrap();
+    let owner = Fake::serving(roster_of(&["acme"]));
+    let web = |on, step, problem: Option<&str>, needs_person| {
+        *owner.web.lock().unwrap() = Some(WebConnect {
+            on,
+            step,
+            address: None,
+            connector: Some("https://relay.example/x/acme".into()),
+            words: String::new(),
+            problem: problem.map(str::to_string),
+            needs_person,
+            kept: false,
+        });
+    };
+    let (view, cx) = start(app, dir.path(), &["acme"], owner.clone());
+    known(&view, cx);
+    cx.simulate_resize(size(px(1440.0), px(2600.0)));
+    view.update(cx, |v, cx| v.go(Route::Connect, cx));
+    assert!(!drawn(cx, "web"), "an owner with no web half has none");
+    let check = |cx: &mut VisualTestContext, yes: &[&'static str], no: &[&'static str]| {
+        view.update(cx, |_, cx| cx.notify());
+        for s in yes {
+            assert!(drawn(cx, s), "{s}");
+        }
+        for s in no {
+            assert!(!drawn(cx, s), "{s}");
+        }
+    };
+    web(false, WebStep::GettingAddress, None, false);
+    check(cx, &["web-switch"], &["web-step-0", "web-address"]);
+    web(true, WebStep::GettingCertificate, None, false);
+    check(
+        cx,
+        &["web-step-0", "web-step-2"],
+        &["web-address", "web-problem"],
+    );
+    web(true, WebStep::Connected, None, false);
+    check(cx, &["web-address"], &["web-step-0", "web-problem"]);
+    web(true, WebStep::Connected, Some("Not renewed."), false);
+    check(
+        cx,
+        &["web-step-0", "web-problem", "web-unaffected", "web-address"],
+        &[],
+    );
+    web(true, WebStep::Connecting, Some("The clock is wrong."), true);
+    check(cx, &["web-problem", "web-address"], &["web-unaffected"]);
+    assert!(owner.calls().is_empty());
 }
 
 #[gpui::test]

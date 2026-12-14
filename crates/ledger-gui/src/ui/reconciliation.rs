@@ -5,8 +5,9 @@
 //! reconciliation.rs's model (`lines`, `cleared_total`, `standing`,
 //! `history`) and `Books`; this module lays it out.
 
-use super::accounts::{cells_row, copy_chip, documents_card, go_pick};
+use super::accounts::{cells_row, copy_chip, go_pick};
 use super::app::WbApp;
+use super::documents;
 use super::kit;
 use super::page::PageCx;
 use super::theme::Palette;
@@ -288,12 +289,13 @@ pub fn render(pc: &PageCx<'_>, id: u64, cx: &mut Context<WbApp>) -> AnyElement {
             )
             .child(lines_card("outstanding", "Outstanding then", &outstanding, "", pc, cx));
     }
-    page = page.child(documents_card(
-        b,
+    page = page.child(documents::card(
+        pc,
         "reconciliation-documents",
+        "Documents",
+        &[Subject::Reconciliation(id)],
         &[Subject::Reconciliation(id)],
         "No documents linked to it.",
-        &p,
         cx,
     ));
     let events = history(b, id);

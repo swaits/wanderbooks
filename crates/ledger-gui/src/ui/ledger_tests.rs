@@ -8,11 +8,13 @@ use crate::books::Books;
 use crate::data::{Source, load_once};
 use crate::nav::Route;
 use crate::pages::transactions::{self as model, Cash, Filter};
+use crate::test_support::{Build, d};
 use gpui::{
     Entity, Modifiers, MouseButton, NavigationDirection, TestAppContext, VisualTestContext, px,
     size,
 };
 use ledger_core::EntryStatus;
+use ledger_store::Subject;
 use rust_decimal::Decimal;
 use std::sync::Arc;
 
@@ -430,4 +432,273 @@ fn the_pages_fit_the_smallest_window(cx: &mut TestAppContext) {
     assert!(drawn(cx, "journal-event") && !drawn(cx, "journal-split"));
     mouse_back(cx);
     assert_eq!(route(&view, cx), Route::Journal);
+}
+
+/// Pump until the tab's renders are done (they run on real threads).
+fn settle(view: &Entity<WbApp>, cx: &mut VisualTestContext) {
+    for _ in 0..600 {
+        view.update(cx, |v, cx| v.pump(cx));
+        cx.run_until_parked();
+        if !view.read_with(cx, |v, _| v.tab().unwrap().pages.receipts.busy()) {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    panic!("renders never finished");
+}
+
+fn blob(root: &std::path::Path, sha: &str) -> Option<std::path::PathBuf> {
+    for e in std::fs::read_dir(root).ok()?.flatten() {
+        let p = e.path();
+        if p.is_dir() {
+            if let Some(f) = blob(&p, sha) {
+                return Some(f);
+            }
+        } else if p
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.starts_with(sha))
+        {
+            return Some(p);
+        }
+    }
+    None
+}
+
+struct Receipted {
+    _dir: crate::test_support::TempDir,
+    books: Arc<Books>,
+    entry: u64,
+    reversal: u64,
+    cash: u64,
+    /// Linked to the cash account too.
+    picture: u64,
+    notes: u64,
+    pdf: u64,
+    broken: u64,
+    withdrawn: u64,
+    picture_sha: String,
+}
+
+/// One reversed entry with a picture, Markdown, a PDF, a damaged file and
+/// a withdrawn one filed on it.
+fn receipted() -> Receipted {
+    let mut b = Build::new("gpui-entry-receipts");
+    let (cash, capital) = (b.cash, b.capital);
+    let entry = b.draft("Seed", d(2026, 1, 2), cash, capital, 100_000);
+    let mut png = Vec::new();
+    image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(
+        900,
+        600,
+        image::Rgba([200, 30, 30, 255]),
+    ))
+    .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+    .unwrap();
+    let pdf_bytes = crate::demo::receipt_pdf("Test receipt", &["Amount paid".into()]);
+    let mut file = |name: &str, mime: &str, bytes: &[u8]| {
+        let (id, sha, _) =
+            b.s.attach_receipt(Some(entry), name, mime, bytes, None)
+                .unwrap();
+        (id, sha)
+    };
+    let (picture, picture_sha) = file("a.png", "image/png", &png);
+    let (notes, _) = file("n.md", "text/markdown", b"# Note\n\nPaid **in full**.\n");
+    let (pdf, _) = file("r.pdf", "application/pdf", &pdf_bytes);
+    let (broken, broken_sha) = file("x.pdf", "application/pdf", b"%PDF tampered");
+    let (withdrawn, _) = file("w.txt", "text/plain", b"the wrong slip");
+    b.s.link_attachment(picture, Subject::Account(cash))
+        .unwrap();
+    b.s.post_entry(entry).unwrap();
+    let reversal = b.s.reverse_entry(entry, d(2026, 1, 3), "Undo").unwrap();
+    let (dir, mut books) = b.books();
+    // The store no longer withdraws a filed receipt; books from before it
+    // held that rule can, and the entry still shows the file, marked.
+    let w = books
+        .attachments
+        .iter_mut()
+        .find(|a| a.id == withdrawn)
+        .unwrap();
+    w.withdrawn_at = Some("2026-01-04T00:00:00Z".into());
+    w.withdrawn_reason = Some("Wrong slip".into());
+    let at = blob(&books.blob_root(), &broken_sha).expect("the blob on disk");
+    std::fs::write(at, b"not what was filed").unwrap();
+    Receipted {
+        _dir: dir,
+        books: Arc::new(books),
+        entry,
+        reversal,
+        cash,
+        picture,
+        notes,
+        pdf,
+        broken,
+        withdrawn,
+        picture_sha,
+    }
+}
+
+/// Every kind of receipt is drawn on its entry, at phone and desktop
+/// widths; its links and copies work; mouse Back returns; a file damaged
+/// after it was shown is refused after a reload.
+#[gpui::test]
+fn an_entry_previews_its_receipts(cx: &mut TestAppContext) {
+    let f = receipted();
+    let (view, cx) = open(cx, f.books.clone(), 1440.0, 920.0);
+    go(&view, cx, Route::Entry(f.entry));
+    settle(&view, cx);
+    for (w, h) in [(360.0, 400.0), (1440.0, 920.0)] {
+        cx.simulate_resize(size(px(w), px(h)));
+        for s in [
+            format!("entry-file-{}-pages", f.picture),
+            format!("entry-file-{}-text", f.notes),
+            format!("entry-file-{}-pages", f.pdf),
+            format!("entry-file-{}-error", f.broken),
+            format!("entry-file-{}-text", f.withdrawn),
+        ] {
+            assert!(drawn(cx, &s), "{s} at {w}");
+            let b = cx.debug_bounds(sel(&s)).unwrap();
+            assert!(
+                b.origin.x >= px(0.0) && b.origin.x + b.size.width <= px(w) + px(0.5),
+                "{s} fits {w}: {b:?}"
+            );
+        }
+        assert!(!drawn(cx, &format!("entry-file-{}-pages", f.broken)));
+    }
+    // The number and the amount copy.
+    click(cx, &format!("copy-entry-{}-number", f.entry));
+    let got = cx.read_from_clipboard().and_then(|c| c.text()).unwrap();
+    assert_eq!(got, format!("#{}", f.entry));
+    click(cx, &format!("copy-entry-{}-amount", f.entry));
+    let got = cx.read_from_clipboard().and_then(|c| c.text()).unwrap();
+    assert_eq!(got.replace(',', ""), "1000.00");
+    // What else the picture is linked to opens; mouse Back returns.
+    click(cx, &format!("entry-file-{}-link-0", f.picture));
+    assert_eq!(route(&view, cx), Route::Account(f.cash));
+    mouse_back(cx);
+    assert_eq!(route(&view, cx), Route::Entry(f.entry));
+    // Reversal links, both directions.
+    click(cx, "entry-reversed-by");
+    assert_eq!(route(&view, cx), Route::Entry(f.reversal));
+    click(cx, "entry-reverses");
+    assert_eq!(route(&view, cx), Route::Entry(f.entry));
+    mouse_back(cx);
+    assert_eq!(route(&view, cx), Route::Entry(f.reversal));
+    mouse_back(cx);
+    assert_eq!(route(&view, cx), Route::Entry(f.entry));
+    // Damaged after it was shown: a reload refuses it.
+    settle(&view, cx);
+    let at = blob(&f.books.blob_root(), &f.picture_sha).unwrap();
+    std::fs::write(at, b"damaged after preview").unwrap();
+    view.update(cx, |app, _| app.tab_mut().unwrap().reload(Arc::new(|| {})));
+    for _ in 0..500 {
+        view.update(cx, |v, cx| v.pump(cx));
+        cx.run_until_parked();
+        if view.read_with(cx, |v, _| v.tab().unwrap().updates > 0) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    view.update(cx, |_, cx| cx.notify());
+    cx.run_until_parked();
+    settle(&view, cx);
+    assert!(drawn(cx, &format!("entry-file-{}-error", f.picture)));
+    assert!(!drawn(cx, &format!("entry-file-{}-pages", f.picture)));
+}
+
+/// The account, reconciliation and asset pages show the shared documents
+/// card: each file opens, its other subjects open, mouse Back returns.
+#[gpui::test]
+fn subject_pages_share_the_documents_card(cx: &mut TestAppContext) {
+    let (dir, b) = demo_books();
+    let asset = b.asset_register(today()).unwrap().rows[0].asset_id;
+    let account = b.entries[0].accounts[0];
+    let rec = b
+        .reconciliation(1)
+        .map(|r| r.id)
+        .expect("the demo reconciles");
+    drop(b);
+    let mut s = ledger_store::Store::open(&dir.path().join("books-data")).unwrap();
+    let (doc, _, _) = s
+        .file_document("accounting", "all.txt", "text/plain", b"evidence", None)
+        .unwrap();
+    for subject in [
+        Subject::Account(account),
+        Subject::Reconciliation(rec),
+        Subject::Asset(asset),
+    ] {
+        s.link_attachment(doc, subject).unwrap();
+    }
+    drop(s);
+    let src = Source {
+        data_dir: dir.path().join("books-data"),
+        today: Some(today()),
+    };
+    let b = Arc::new(load_once(&src).unwrap());
+    let (view, cx) = open(cx, b.clone(), 1440.0, 920.0);
+    for (page, subjects, here, card) in [
+        (
+            Route::Account(account),
+            vec![Subject::Account(account)],
+            Subject::Account(account),
+            "account-documents",
+        ),
+        (
+            Route::Reconciliation(rec),
+            vec![Subject::Reconciliation(rec)],
+            Subject::Reconciliation(rec),
+            "reconciliation-documents",
+        ),
+        (
+            Route::Asset(asset),
+            std::iter::once(Subject::Asset(asset))
+                .chain(
+                    b.asset_trail(asset)
+                        .entries()
+                        .iter()
+                        .map(|e| Subject::Entry(*e)),
+                )
+                .collect(),
+            Subject::Asset(asset),
+            "asset-documents",
+        ),
+    ] {
+        go(&view, cx, page.clone());
+        let docs = b.documents_for(&subjects);
+        let i = docs.iter().position(|a| a.id == doc).expect(card);
+        click(cx, &format!("{card}-{i}"));
+        assert_eq!(route(&view, cx), Route::Document(doc), "{card}");
+        mouse_back(cx);
+        assert_eq!(route(&view, cx), page, "{card}");
+        // Its first other subject, as a chip.
+        let other = b.links_of(doc).iter().copied().find(|s| *s != here);
+        let to = other.and_then(|s| b.subject_route(s)).expect(card);
+        click(cx, &format!("{card}-{i}-also-0"));
+        assert_eq!(route(&view, cx), to, "{card}");
+        mouse_back(cx);
+        assert_eq!(route(&view, cx), page, "{card}");
+    }
+}
+
+/// What a refresh brought is highlighted in the lists, for 8 seconds.
+#[gpui::test]
+fn new_entries_and_events_are_highlighted_for_a_while(cx: &mut TestAppContext) {
+    let (_dir, mut b) = demo_books();
+    let books = Arc::get_mut(&mut b).unwrap();
+    let id = books.entries[0].id;
+    let seq = books.history.len() as u64;
+    books.fresh.insert(id);
+    books.fresh_from_seq = seq - 1;
+    books.loaded_at = chrono::Utc::now() - chrono::TimeDelta::seconds(3);
+    let (view, cx) = open(cx, b.clone(), 1440.0, 920.0);
+    go(&view, cx, Route::Transactions);
+    assert!(drawn(cx, &format!("txn-fresh-{id}")));
+    assert!(!drawn(cx, &format!("txn-fresh-{}", b.entries[1].id)));
+    go(&view, cx, Route::Journal);
+    assert!(drawn(cx, &format!("journal-fresh-{seq}")));
+    assert!(!drawn(cx, &format!("journal-fresh-{}", seq - 1)));
+    // It ends on its own: the window redraws when the time is up.
+    std::thread::sleep(std::time::Duration::from_millis(5100));
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(9));
+    assert!(!drawn(cx, &format!("journal-fresh-{seq}")));
 }

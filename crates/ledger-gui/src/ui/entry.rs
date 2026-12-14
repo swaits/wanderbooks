@@ -6,7 +6,8 @@
 
 use super::accounts::copy_chip;
 use super::app::WbApp;
-use super::kit::{self, Tone};
+use super::documents::{preview, subject_chip};
+use super::kit;
 use super::page::PageCx;
 use super::theme::Palette;
 use crate::books::{Books, EntryInfo};
@@ -516,18 +517,13 @@ pub fn detail(pc: &PageCx<'_>, e: &EntryInfo, width: f32, cx: &mut Context<WbApp
                         .child("Linked to"),
                 );
             for (j, s) in elsewhere.into_iter().enumerate() {
-                let label = b.subject_label(s);
-                chips = chips.child(match b.subject_route(s) {
-                    Some(r) => kit::button(
-                        SharedString::from(format!("entry-file-{aid}-link-{j}")),
-                        label,
-                        Tone::Accent,
-                        &p,
-                        cx.listener(move |this, _, _, cx| this.go(r.clone(), cx)),
-                    )
-                    .into_any_element(),
-                    None => kit::pill(label, p.muted, p.hover).into_any_element(),
-                });
+                chips = chips.child(subject_chip(
+                    b,
+                    s,
+                    &format!("entry-file-{aid}-link-{j}"),
+                    &p,
+                    cx,
+                ));
             }
             f = f.child(chips);
         }
@@ -582,6 +578,21 @@ pub fn detail(pc: &PageCx<'_>, e: &EntryInfo, width: f32, cx: &mut Context<WbApp
                     .child(desc.clone()),
             );
         }
+        // The file itself, within the card's and its frame's padding.
+        f = f.child(
+            div()
+                .w_full()
+                .p(px(8.0))
+                .rounded(px(6.0))
+                .border_1()
+                .border_color(p.border)
+                .child(preview(
+                    pc,
+                    a,
+                    &format!("entry-file-{aid}"),
+                    (width - 52.0).max(1.0),
+                )),
+        );
         d = d.child(f);
     }
 

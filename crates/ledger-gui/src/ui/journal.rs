@@ -10,7 +10,7 @@ use super::app::WbApp;
 use super::kit::{self, Tone};
 use super::page::PageCx;
 use super::theme::mono_font;
-use super::transactions::{Search, query, search_field};
+use super::transactions::{Flash, Search, highlight, query, search_field};
 use crate::fmt;
 use crate::nav::Route;
 use crate::pages::journal::{event_for, own_hash, route_name, rows};
@@ -35,6 +35,8 @@ pub struct State {
     pub hide_steps: bool,
     /// Pages shown past the first.
     pub more: usize,
+    /// The new-event highlight's timer.
+    flash: Flash,
 }
 
 /// The Journal (`Route::Journal`), or an event beside it
@@ -178,9 +180,11 @@ fn list(pc: &PageCx<'_>, selected: Option<u64>, width: f32, cx: &mut Context<WbA
     for (line, ev) in &rows[..shown] {
         let seq = line.seq;
         let on = selected == Some(seq);
+        let fresh = !on && seq > b.fresh_from_seq && pc.state.journal.flash.on(b, cx);
         list = list.child(
             div()
                 .id(("journal-row", seq as usize))
+                .relative()
                 .debug_selector(move || format!("journal-row-{seq}"))
                 .role(Role::ListItem)
                 .aria_label(format!("Event {seq}: {}", ev.text))
@@ -196,6 +200,7 @@ fn list(pc: &PageCx<'_>, selected: Option<u64>, width: f32, cx: &mut Context<WbA
                 .when(!on, |d| d.hover(move |s| s.bg(hover)))
                 .cursor_pointer()
                 .on_click(cx.listener(move |this, _, _, cx| this.go(Route::JournalEvent(seq), cx)))
+                .children(fresh.then(|| highlight("journal", seq, p.new_highlight)))
                 .child(
                     div()
                         .w(px(40.0))

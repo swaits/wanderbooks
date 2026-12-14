@@ -28,6 +28,7 @@ pub mod assets;
 pub mod capital;
 pub mod cash;
 pub mod charts;
+pub mod company;
 pub mod connect;
 pub mod dock;
 pub mod documents;

@@ -13,12 +13,12 @@
 use super::app::WbApp;
 use super::theme::Palette;
 use super::{
-    accounts, assets, capital, cash, connect, documents, invoices, journal, kit, overview, parties,
-    profit, projects, reconciliation, reports, transactions,
+    accounts, assets, capital, cash, company, connect, documents, invoices, journal, overview,
+    parties, profit, projects, reconciliation, reports, transactions,
 };
 use crate::books::Books;
 use crate::nav::Route;
-use gpui::{AnyElement, Context, IntoElement};
+use gpui::{AnyElement, Context};
 use std::sync::Arc;
 
 /// What a page is drawn from.
@@ -75,6 +75,8 @@ pub struct PageState {
     /// The documents list's filters and search, and a document's "Save
     /// a copy" outcome.
     pub documents: documents::State,
+    /// The Company page's copy state.
+    pub company: company::State,
     /// This tab's renders of receipts and documents.
     pub receipts: super::receipts::Receipts,
     /// The invoices list's filter and the PDF saves (ui/invoices.rs).
@@ -83,8 +85,7 @@ pub struct PageState {
     pub assets: assets::State,
 }
 
-/// The page for `pc.route`. Routes not ported yet say so (ui/app.rs
-/// INVARIANT 3).
+/// Each route has a native page. Keep this match exhaustive.
 pub fn render(pc: &PageCx<'_>, cx: &mut Context<WbApp>) -> AnyElement {
     match pc.route {
         Route::Overview => overview::render(pc, cx),
@@ -111,11 +112,11 @@ pub fn render(pc: &PageCx<'_>, cx: &mut Context<WbApp>) -> AnyElement {
         Route::Payables => invoices::render_list(pc, true, cx),
         Route::Invoice(id) => invoices::render_doc(pc, ledger_core::DocRef::Invoice(*id), cx),
         Route::Bill(id) => invoices::render_doc(pc, ledger_core::DocRef::Bill(*id), cx),
-        r => kit::unported(&title(r, Some(pc.books)), &pc.p).into_any_element(),
+        Route::Company => company::render(pc, cx),
     }
 }
 
-/// A route's title, for the top bar and the not-ported notice.
+/// A route’s title for the top bar.
 pub fn title(r: &Route, b: Option<&Books>) -> String {
     use Route as R;
     match r {

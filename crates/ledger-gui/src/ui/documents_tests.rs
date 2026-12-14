@@ -292,3 +292,81 @@ fn documents_fit_phone_and_desktop(cx: &mut TestAppContext) {
     }
     settle(&view, cx);
 }
+
+#[gpui::test]
+fn reload_rechecks_the_file_even_with_a_cached_preview(cx: &mut TestAppContext) {
+    let f = books();
+    let cache = tempfile::tempdir().unwrap();
+    let (view, cx) = open(cx, f.books.clone(), 1440., 920.);
+    view.read_with(cx, |v, _| {
+        let t = v.tab().unwrap();
+        t.pages
+            .receipts
+            .attach(t.jobs().spawner(), None, Some(cache.path().into()));
+    });
+    let sha = &f
+        .books
+        .attachments
+        .iter()
+        .find(|a| a.id == f.picture)
+        .unwrap()
+        .blob_sha;
+    go(&view, cx, Route::Documents);
+    settle(&view, cx);
+    assert!(cache.path().join(format!("{sha}.png")).exists());
+    go(&view, cx, Route::Document(f.picture));
+    settle(&view, cx);
+    assert!(drawn(cx, "document-pages"));
+    let blob = walk(&f.books.blob_root(), sha).unwrap();
+    std::fs::write(blob, b"damaged after preview").unwrap();
+    view.update(cx, |app, _| app.tab_mut().unwrap().reload(Arc::new(|| {})));
+    for _ in 0..500 {
+        view.update(cx, |v, cx| v.pump(cx));
+        cx.run_until_parked();
+        if view.read_with(cx, |v, _| v.tab().unwrap().updates > 0) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(view.read_with(cx, |v, _| {
+        v.tab()
+            .unwrap()
+            .books
+            .as_ref()
+            .unwrap()
+            .integrity
+            .file_failures
+            .iter()
+            .any(|(id, _)| *id == f.picture)
+    }));
+    settle(&view, cx);
+    assert!(!drawn(cx, "document-pages"));
+    assert!(drawn(cx, "document-error"));
+    go(&view, cx, Route::Documents);
+    settle(&view, cx);
+    assert!(drawn(cx, &format!("doc-thumb-failed-{}", f.picture)));
+}
+
+#[gpui::test]
+fn verified_pdf_draws_its_page(cx: &mut TestAppContext) {
+    let mut build = Build::new("gpui-pdf");
+    let bytes = crate::demo::receipt_pdf("Test receipt", &["Amount paid".into()]);
+    let (id, sha, _) = build
+        .s
+        .file_document("accounting", "receipt.pdf", "application/pdf", &bytes, None)
+        .unwrap();
+    let (_dir, books) = build.books();
+    let root = books.blob_root();
+    let (view, cx) = open(cx, Arc::new(books), 360., 400.);
+    go(&view, cx, Route::Document(id));
+    settle(&view, cx);
+    assert!(drawn(cx, "document-pages"));
+    let result = view.read_with(cx, |v, _| {
+        v.tab()
+            .unwrap()
+            .pages
+            .receipts
+            .full(&sha, "application/pdf", root)
+    });
+    assert!(matches!(result, Shown::Pages(pages) if pages.len() == 1));
+}

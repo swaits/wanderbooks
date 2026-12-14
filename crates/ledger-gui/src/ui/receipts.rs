@@ -76,6 +76,16 @@ impl Receipts {
         i.thumb_dir = thumb_dir;
     }
 
+    /// Reload verifies the blobs anew. Discard the old result channel
+    /// too, so a render already underway cannot repopulate the cache.
+    pub(super) fn reset(&mut self) {
+        let i = self.0.get_mut();
+        i.queues = None;
+        i.done = None;
+        i.full.clear();
+        i.thumbs.clear();
+    }
+
     /// A blob rendered in full, starting it if needed.
     pub fn full(&self, sha: &str, mime: &str, root: PathBuf) -> Shown {
         self.ask(sha, mime, root, false)
@@ -198,11 +208,16 @@ fn workers(
                         None => crate::receipts::render(&job.root, &job.sha, &job.mime),
                     }))
                     .unwrap_or_else(|_| Err("the renderer crashed on this file".into()));
-                let _ = done_tx.send(Done {
-                    sha: job.sha,
-                    thumb: job.thumb.is_some(),
-                    result,
-                });
+                if done_tx
+                    .send(Done {
+                        sha: job.sha,
+                        thumb: job.thumb.is_some(),
+                        result,
+                    })
+                    .is_err()
+                {
+                    return;
+                }
                 if let Some(w) = &wake {
                     w();
                 }

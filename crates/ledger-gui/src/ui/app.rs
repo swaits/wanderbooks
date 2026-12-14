@@ -205,6 +205,7 @@ impl Tab {
     /// Start over: a new loader over the same books (INVARIANT 4).
     pub fn reload(&mut self, wake: Wake) {
         self.loader = None;
+        self.pages.receipts.reset();
         self.error = None;
         self.loader = Some(Loader::spawn_in(
             self.source.clone(),

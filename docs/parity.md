@@ -52,8 +52,11 @@ in CI that the floor never falls between commits.
 | A processor's fee on a payment received (gross presentation) | Xero/QBO Stripe & Shopify deposits | done | P4b S6: Dr the deposit the net, Dr processing fees the fee, Cr A/R the gross (A-4); `a_fee_posts_gross_to_receivables_and_net_to_the_bank` |
 | Bills due, aging detail and tie-out, aging exports | Business → Bills; Reports → A/R and A/P Aging | done | P4b S6: `books.bills_due`, `detail`, `control`, `ar_aging.csv`/`ap_aging.csv` in `books.export` and the CPA package, each with its `TOTAL` tie-out (`the_aging_csvs_tie_to_the_control_check`) |
 
-Workflow/UI parity (QuickBooks/Xero reference) gets its own catalog when the
-egui phase starts; semantics come first.
+### Desktop viewer
+
+| Area | Counterpart | Status | Notes |
+|---|---|---|---|
+| GPUI desktop viewer | Existing Wanderbooks viewer | partial | Opt in with `cargo run -p ledger-gui --features gpui-ui -- --demo`. Overview and Reports use the same books and report builders as the default viewer. The GPUI shell tests cover navigation, mouse Back and Forward, search, tab isolation, accessibility and narrow layouts. Other pages and owner workflows are still being ported. |
 
 ### P0 guard rails (2026-10-16)
 

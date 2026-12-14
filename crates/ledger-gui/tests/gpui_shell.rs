@@ -766,8 +766,12 @@ fn scheme_picker_wears_a_scheme_and_light_dark_wears_our_own(cx: &mut TestAppCon
 #[gpui::test]
 fn integrity_checks_and_tab_close_does_not_activate_the_tab(cx: &mut TestAppContext) {
     let (_d1, a) = gpui_support::demo_books();
-    let (_d2, b) = gpui_support::demo_books();
-    let (_d3, c) = gpui_support::demo_books();
+    assert_eq!(a.integrity.disk, ledger_store::DiskCheck::Matches);
+    let (_d2, b) = gpui_support::store_books("background", gpui_support::today(), |_| {});
+    let (_d3, mut c) = gpui_support::store_books("damaged", gpui_support::today(), |_| {});
+    let damaged = &mut std::sync::Arc::get_mut(&mut c).unwrap().integrity;
+    damaged.disk = ledger_store::DiskCheck::Differs("entries differ".into());
+    damaged.file_failures = vec![(3, "missing".into()), (9, "hash differs".into())];
     let (view, cx) = gpui_support::open_tabs(cx, vec![a, b, c], size(px(1440.0), px(920.0)));
     let tree = gpui_support::a11y_tree(cx);
     assert!(tree.has_label_containing("Journal chain verified"));
@@ -787,4 +791,13 @@ fn integrity_checks_and_tab_close_does_not_activate_the_tab(cx: &mut TestAppCont
         .cloned()
         .expect("rail integrity glyph");
     assert_eq!(node.role, "Status");
+    assert_eq!(node.label.as_deref(), Some("Integrity checks passed"));
+    view.update(cx, |app, cx| app.activate(1, cx));
+    cx.run_until_parked();
+    let tree = gpui_support::a11y_tree(cx);
+    assert_eq!(
+        tree.by_element_id("integrity")
+            .and_then(|n| n.label.as_deref()),
+        Some("Integrity: Database differs, 2 files damaged")
+    );
 }

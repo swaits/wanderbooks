@@ -11,6 +11,8 @@
 //! - `overview`: the Overview page
 //! - `dock`: a tab's agent dock; `lifecycle`: what is kept, and closes
 //! - `reports`: the Reports pages
+//! - `menu`, `owner_dialogs`: the Books and Export menus, the "+", the
+//!   owner's dialogs and notices; `welcome`: the first run
 
 pub mod app;
 pub mod charts;
@@ -18,16 +20,21 @@ pub mod dock;
 pub mod input;
 pub mod kit;
 pub mod lifecycle;
+pub mod menu;
 pub mod navigation;
 pub mod overview;
+pub mod owner_dialogs;
 pub mod page;
 pub mod palette;
 pub mod reports;
 pub mod scheme_menu;
 pub mod theme;
+pub mod welcome;
 
 #[cfg(all(test, feature = "gpui-tests", unix))]
 mod lifecycle_tests;
+#[cfg(all(test, feature = "gpui-tests"))]
+mod owner_tests;
 #[cfg(all(test, feature = "gpui-tests"))]
 mod tests;
 

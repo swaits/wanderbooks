@@ -40,6 +40,46 @@ use std::sync::mpsc::{Receiver, channel};
 /// The least an owner passphrase may be (the store's rule, said here).
 pub const MIN_PASSPHRASE: usize = ledger_store::passphrase::MIN_CHARS;
 
+/// The step a first run asks for (INVARIANT 2): the first one missing.
+/// 1 the private folder, 2 the passphrase (unless left for later), 3 the
+/// first books, 4 an assistant (unless left for later), 5 open them.
+pub fn current_step(st: &FirstRun, pass_later: bool, agent_ok: bool, agent_later: bool) -> usize {
+    if !st.root {
+        1
+    } else if !st.passphrase_set && !pass_later {
+        2
+    } else if st.books.is_empty() {
+        3
+    } else if !agent_ok && !agent_later {
+        4
+    } else {
+        5
+    }
+}
+
+/// Connect `agent` to the books `book`; not installed, the refusal says how
+/// to get it (the vendor's installer, D-27).
+pub fn connect_agent(o: &dyn Owner, agent: Agent, book: &str) -> Result<Vec<String>, String> {
+    match o.connect(agent, book) {
+        Ok(lines) => Ok(lines),
+        Err(why) => match o.agent_start(agent, book) {
+            Ok(AgentStart::Missing(i)) => Err(format!(
+                "{why}. Install it with `{}` in a terminal ({}), then connect it here.",
+                i.command, i.page
+            )),
+            _ => Err(why),
+        },
+    }
+}
+
+/// Make the first books `id` in `currency`, and hold them open while the
+/// viewer runs.
+pub fn make_books(o: &dyn Owner, id: &str, currency: &str) -> Result<Vec<String>, String> {
+    let made = o.new_books(id, currency)?;
+    o.hold(id);
+    Ok(vec![made])
+}
+
 /// What a step's worker sends back: what it said (or why it was refused),
 /// and where the first run stands now.
 type Done = (Result<Vec<String>, String>, FirstRun);
@@ -218,17 +258,12 @@ impl Welcome {
         let st = self.state.clone();
         let have_books = !st.books.is_empty();
         // The first step missing is the one asked for (INVARIANT 2).
-        let now = if !st.root {
-            1
-        } else if !st.passphrase_set && !self.pass_later {
-            2
-        } else if !have_books {
-            3
-        } else if self.agents.iter().all(|(_, r)| r.is_err()) && !self.agent_later {
-            4
-        } else {
-            5
-        };
+        let now = current_step(
+            &st,
+            self.pass_later,
+            self.agents.iter().any(|(_, r)| r.is_ok()),
+            self.agent_later,
+        );
 
         // 1. The private folder.
         Self::card(
@@ -354,10 +389,7 @@ impl Welcome {
                     let (id, cur) = (self.id.trim().to_string(), self.currency.trim().to_string());
                     let ctx = ui.ctx().clone();
                     self.run(&ctx, "Making the books", None, owner, move |o| {
-                        let made = o.new_books(&id, &cur)?;
-                        // Held open while the viewer runs.
-                        o.hold(&id);
-                        Ok(vec![made])
+                        make_books(o, &id, &cur)
                     });
                 }
             },
@@ -400,17 +432,7 @@ impl Welcome {
                             let b = book.clone();
                             let ctx = ui.ctx().clone();
                             self.run(&ctx, "Connecting", Some(agent), owner, move |o| {
-                                match o.connect(agent, &b) {
-                                    Ok(lines) => Ok(lines),
-                                    // Not installed: how to get it.
-                                    Err(why) => match o.agent_start(agent, &b) {
-                                        Ok(AgentStart::Missing(i)) => Err(format!(
-                                            "{why}. Install it with `{}` in a terminal ({}), then connect it here.",
-                                            i.command, i.page
-                                        )),
-                                        _ => Err(why),
-                                    },
-                                }
+                                connect_agent(o, agent, &b)
                             });
                         }
                     }

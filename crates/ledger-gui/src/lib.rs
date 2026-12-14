@@ -142,12 +142,15 @@ pub fn run(
     };
     #[cfg(feature = "gpui-ui")]
     {
-        // The GPUI viewer (ui/): the same start, drawn natively. Its
-        // first-run page is not ported yet and says so.
-        let _ = (root, first_run);
+        // The GPUI viewer (ui/): the same start, drawn natively, the
+        // first-run page among it.
         ui::run(match start {
             Some(s) => ui::Launch::Start(s),
-            None => ui::Launch::FirstRun,
+            None => ui::Launch::FirstRun {
+                root,
+                today,
+                state: first_run.unwrap_or_default(),
+            },
         })
     }
     #[cfg(not(feature = "gpui-ui"))]

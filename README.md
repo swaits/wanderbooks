@@ -28,7 +28,7 @@ through MCP. Self-hosted, no rent.
 - **`ledger-config`** — the company settings in a books dir's
   `wanderbooks.toml`.
 - **`ledger-gui`** — the viewer: a read-only, live window on the books for owners and their
-  accountant (egui). Answers first (cash, runway, profit, what needs
+  accountant (GPUI). Answers first (cash, runway, profit, what needs
   attention), then every number drills down to its lines, its entry, the
   rendered receipt, and the journal history. Follows the journal live:
   a change the agent makes appears in milliseconds. `--demo` opens a
@@ -80,6 +80,7 @@ See [`plan/STATUS.md`](plan/STATUS.md) for where things stand and
 
 ```bash
 cargo test                         # whole suite
+cargo test -p ledger-gui --features gpui-tests  # the viewer, headless tests included
 cargo run -p ledger-gui -- --demo  # the viewer, on a demo company
 ```
 New books, one command (installs Rust and wanderbooks if needed, makes the
@@ -134,7 +135,7 @@ crates/ledger-cli/     # `wanderbooks`: the one executable (every mode)
 crates/ledger-host/    # the host, the agents' bridge, the owner's commands
 crates/ledger-package/ # the shared read-only view: the CPA package, the invoice PDF, Needs attention
 crates/ledger-vault/   # the TIN vault (XChaCha20-Poly1305 under the book's key)
-crates/ledger-gui/     # the viewer: read-only, live (egui)
+crates/ledger-gui/     # the viewer: read-only, live (GPUI)
 verify/lean/           # builds bookspec's accountancy laws as Lean theorems (`just prove`)
 # the formal accounting specification lives in its own repository, https://git.swaits.com/swaits/bookspec (pinned dev-dependency, P13)
 fuzz/, oracle/         # fuzz targets; the GnuCash differential (`just oracle`)

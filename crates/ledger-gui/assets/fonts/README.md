@@ -2,13 +2,12 @@
 
 Every font the viewer draws with is in this folder or in
 `crates/ledger-import/fonts/` (the PDFs' fonts, which the viewer shares
-via `ledger_import::fonts::FALLBACKS`), each beside its licence. Both
-`ui/theme.rs` (`bundled_fonts`, GPUI) and `theme.rs` (`font_definitions`,
-egui) name them all; egui's own default font set is switched off, since
-it includes Ubuntu Light under the Ubuntu Font Licence 1.0, which Debian
-and Fedora class as non-free. `deny.toml` does not allow that licence,
-so the crate that carries it (`epaint_default_fonts`) cannot come back
-unnoticed.
+via `ledger_import::fonts::FALLBACKS`), each beside its licence.
+`ui/theme.rs` (`bundled_fonts`) names them all. `deny.toml` does not allow
+the Ubuntu Font Licence 1.0, which Debian and Fedora class as non-free, so a
+crate that carries Ubuntu Light (such as `epaint_default_fonts`) cannot come
+back unnoticed. Three of the files below came unchanged from that crate and
+are now kept here under their own licences.
 
 | File | What it draws | Licence | From |
 |---|---|---|---|
@@ -16,7 +15,7 @@ unnoticed.
 | `Hack-Regular.ttf` | Fixed-width text: identifiers, hashes, JSON | MIT, and the Bitstream Vera licence for the Vera outlines it descends from (`Hack-LICENSE.txt`) | `epaint_default_fonts` 0.36.2, unchanged |
 | `Phosphor.ttf` | Interface icons | MIT (`Phosphor-LICENSE.txt`) | [Phosphor Web 2.1.2](https://cdn.jsdelivr.net/npm/@phosphor-icons/web@2.1.2/src/regular/Phosphor.ttf), unchanged |
 | `NotoEmoji-Regular.ttf` | Symbols and emoji, one colour | SIL OFL 1.1 (`NotoEmoji-LICENSE.txt`); Copyright 2013 Google Inc. | `epaint_default_fonts` 0.36.2, unchanged |
-| `emoji-icon-font.ttf` | Symbols Noto Emoji lacks (arrows on a menu, the date picker) | MIT (`emoji-icon-font-LICENSE.txt`); Copyright 2014 John Slegers | `epaint_default_fonts` 0.36.2, unchanged |
+| `emoji-icon-font.ttf` | Symbols Noto Emoji lacks | MIT (`emoji-icon-font-LICENSE.txt`); Copyright 2014 John Slegers | `epaint_default_fonts` 0.36.2, unchanged |
 
 Why these licences fit a program under MIT OR Apache-2.0: the SIL Open
 Font License lets a font be bundled, embedded and shipped with any

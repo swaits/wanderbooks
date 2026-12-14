@@ -272,7 +272,7 @@ pub struct WbApp {
     /// Who starts agents (the docks); none in tests that give none.
     pub(super) owner: Option<Arc<dyn Owner>>,
     /// The preferences, as read and as they will be written (INVARIANT 7).
-    kept: Kept,
+    pub(super) kept: Kept,
     /// The data root the open list is kept for, and whether it is written.
     root: Option<PathBuf>,
     writes_open_list: bool,
@@ -1118,16 +1118,20 @@ impl WbApp {
                 route: &route,
                 state: &t.pages,
                 status: &status,
-                owner: self.owner.as_ref(),
+                // Pages offer to ask an assistant only when one can reach
+                // the books (ui/connect.rs INVARIANT 6).
+                owner: self.owner.as_ref().filter(|_| route == Route::Connect),
                 book: book.as_deref(),
             };
             let pg = page::render(&pc, cx);
+            let ask = self.ask_header(&route, p, cx);
             return div()
                 .w_full()
                 .flex()
                 .flex_col()
                 .gap(px(16.0))
                 .children(banner)
+                .children(ask)
                 .child(pg)
                 .into_any_element();
         }
@@ -1440,6 +1444,8 @@ impl Render for WbApp {
         let owner_dialog = super::owner_dialogs::dialog(self, &p, cx);
         let mut overlays = super::navigation::overlays(self, &p, window, cx);
         overlays.extend(super::menu::overlay(self, &p, window, cx));
+        let height = f32::from(window.viewport_size().height);
+        let server = self.server_notice_bar(&p, height, cx);
         let tabs = if self.tabs.len() > 1 || (self.root.is_some() && !self.first_run) {
             Some(self.tab_bar(&p, cx))
         } else {
@@ -1473,6 +1479,7 @@ impl Render for WbApp {
             .overflow_hidden()
             .relative()
             .children(tabs)
+            .children(server)
             .child(
                 div()
                     .flex_1()

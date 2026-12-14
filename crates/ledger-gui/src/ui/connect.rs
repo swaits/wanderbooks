@@ -26,6 +26,13 @@
 //!      what an assistant says of itself is shown in quotes, never trusted.
 //!   5. Closing a tab or the window warns of the assistants connected, by
 //!      the server's answer within WARN_AGE, only while it is up.
+//!   6. "Ask your assistant" only copies a sentence, only in a window that
+//!      runs a server; what follows is a popover (nothing moves), gone
+//!      after ASKED_FOR, a click elsewhere or another page.
+//!   7. The Connect page opens by itself once per installation, only when
+//!      the server has answered that no assistant was ever connected.
+//!   8. What the server work says is shown until dismissed, with "Close
+//!      it" while a host holds the books and "Try again" while down.
 //! ```
 
 use super::app::WbApp;
@@ -35,12 +42,14 @@ use super::theme::Palette;
 use crate::connect::{CHATGPT_NOTE, MOST_CARDS, OTHER_NOTE, Progress, claude_steps, web_progress};
 use crate::connections::{Connection, Link, Status, describe, program_name};
 use crate::jobs::{Hold, Spawner, Wake};
+use crate::nav::Route;
 use crate::owner::{Agent, Owner, WebConnect, WebRequest, WebStep};
 use egui_phosphor::regular as icon;
 use gpui::prelude::FluentBuilder;
 use gpui::{
     AnyElement, ClipboardItem, Context, Div, FontWeight, Hsla, InteractiveElement, IntoElement,
-    ParentElement, Role, SharedString, StatefulInteractiveElement, Styled, div, px,
+    ParentElement, Role, SharedString, StatefulInteractiveElement, Styled, anchored, deferred, div,
+    px,
 };
 use std::collections::BTreeSet;
 use std::sync::mpsc::{Receiver, channel};
@@ -51,6 +60,13 @@ use std::time::Duration;
 /// (crate::app's WARN_AGE: a server slow for a moment does not make an
 /// assistant that was connected seem gone).
 pub const WARN_AGE: Duration = Duration::from_secs(60);
+
+/// How long the popover after "Ask your assistant" stays.
+const ASKED_FOR: Duration = Duration::from_secs(8);
+
+/// The kept preference that says the Connect page has opened by itself
+/// (crate::app's FIRST_CONNECT_KEY: the same file, the same meaning).
+const FIRST_CONNECT_KEY: &str = "first_connect_done";
 
 type Outcome = Result<String, String>;
 type Work = Box<dyn FnOnce() -> Outcome + Send>;
@@ -65,6 +81,14 @@ pub struct Assist {
     pub fixed_now: Option<chrono::DateTime<chrono::Utc>>,
     /// The last answer drawn, to notify only on a change.
     seen: Option<crate::owner::Roster>,
+    /// What the server work has said and nobody dismissed (INVARIANT 8).
+    notices: Vec<String>,
+    /// Starting, down, a host holding the books: to redraw on a change.
+    server: (bool, bool, bool),
+    /// "Ask your assistant" was just clicked: on which page, the sentence
+    /// copied, and which click (INVARIANT 6).
+    asked: Option<(Route, String, u64)>,
+    clicks: u64,
     pub(super) _poll: Option<gpui::Task<()>>,
 }
 
@@ -213,6 +237,8 @@ impl WbApp {
             self.assist.connections.forget();
         }
         cx.notify();
+        self.collect_notices();
+        self.first_connect(cx);
         if !self.serving.is_up() {
             return crate::connections::POLL;
         }
@@ -249,12 +275,248 @@ impl WbApp {
         for t in &mut self.tabs {
             any |= t.pages.connect.collect();
         }
+        any |= self.collect_notices();
         let now = self.assist.connections.roster();
         if now != self.assist.seen {
             self.assist.seen = now;
             any = true;
         }
         any
+    }
+
+    /// Take what the server work has said (INVARIANT 8): whether what the
+    /// notices show has changed.
+    fn collect_notices(&mut self) -> bool {
+        let new = self.serving.take_notices();
+        let down = self.serving.is_down();
+        let server = (self.serving.is_starting(), down, self.serving.host_blocks());
+        let changed = !new.is_empty() || server != self.assist.server;
+        self.assist.server = server;
+        self.assist.notices.extend(new);
+        // A refusal by a host is over once the start is on its way again:
+        // its words go, dismissed or not.
+        if !down {
+            self.assist
+                .notices
+                .retain(|n| n != crate::serving::HOST_HOLDS);
+        }
+        changed
+    }
+
+    /// What the server work has said that has not been dismissed (tests).
+    pub fn server_notices(&self) -> &[String] {
+        &self.assist.notices
+    }
+
+    /// The server work of the window (tests).
+    pub fn serving(&self) -> &crate::serving::Serving {
+        &self.serving
+    }
+
+    /// The notices from the server work, under the tab bar until dismissed
+    /// (INVARIANT 8): the egui viewer's words and buttons.
+    pub(super) fn server_notice_bar(
+        &self,
+        p: &Palette,
+        height: f32,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let starting = self.serving.is_starting();
+        let down = self.serving.is_down();
+        let host = self.serving.host_blocks();
+        let notices = &self.assist.notices;
+        if notices.is_empty() && !starting && !down {
+            return None;
+        }
+        let line = |words: String| {
+            div()
+                .flex()
+                .flex_row()
+                .flex_wrap()
+                .items_center()
+                .gap(px(8.0))
+                .child(
+                    text(words.clone(), 12.5, p.text)
+                        .max_w_full()
+                        .min_w(px(0.0)),
+                )
+        };
+        let retry = |p: &Palette, cx: &mut Context<Self>, id: String| {
+            kit::button(
+                id,
+                "Try again",
+                Tone::Accent,
+                p,
+                cx.listener(|this, _, _, cx| {
+                    this.serving.retry();
+                    this.collect_notices();
+                    cx.notify();
+                }),
+            )
+        };
+        let mut bar = div()
+            .id("server-notices")
+            .debug_selector(|| "server-notices".to_string())
+            .role(Role::Alert)
+            .aria_label("Books server")
+            .w_full()
+            .flex_shrink_0()
+            .max_h(px((height * 0.45).max(120.0)))
+            .overflow_y_scroll()
+            .bg(p.warning_soft)
+            .px(px(12.0))
+            .py(px(6.0))
+            .flex()
+            .flex_col()
+            .gap(px(6.0));
+        if starting {
+            let words = "Starting the books server for your assistants: another program may still be finishing with the books.";
+            bar = bar.child(
+                line(words.to_string())
+                    .id("server-starting")
+                    .debug_selector(|| "server-starting".to_string())
+                    .role(Role::Status)
+                    .aria_label(words),
+            );
+        }
+        for (i, words) in notices.iter().enumerate() {
+            let mut row = line(words.clone())
+                .id(("server-notice", i))
+                .debug_selector(move || format!("server-notice-{i}"))
+                .role(Role::Status)
+                .aria_label(SharedString::from(words.clone()));
+            if host {
+                row = row.child(kit::button(
+                    format!("server-close-host-{i}"),
+                    "Close it",
+                    Tone::Accent,
+                    p,
+                    cx.listener(|this, _, _, cx| {
+                        this.serving.close_host();
+                        this.collect_notices();
+                        cx.notify();
+                    }),
+                ));
+            }
+            if down {
+                row = row.child(retry(p, cx, format!("server-retry-{i}")));
+            }
+            row = row.child(kit::button(
+                format!("server-dismiss-{i}"),
+                "Dismiss",
+                Tone::Plain,
+                p,
+                cx.listener(move |this, _, _, cx| {
+                    if i < this.assist.notices.len() {
+                        this.assist.notices.remove(i);
+                    }
+                    cx.notify();
+                }),
+            ));
+            bar = bar.child(row);
+        }
+        if down && notices.is_empty() {
+            bar = bar.child(div().flex().child(retry(p, cx, "server-retry".into())));
+        }
+        Some(bar.into_any_element())
+    }
+
+    /// The first time a company is open and no assistant has ever been
+    /// connected, the Connect page opens by itself, once (WB-app-6,
+    /// INVARIANT 7): never from a guess, and kept per installation.
+    fn first_connect(&mut self, cx: &mut Context<Self>) {
+        if self.first_connect_done() {
+            return;
+        }
+        let Some(roster) = self.assist.connections.roster() else {
+            return;
+        };
+        let any = !roster.tokens.is_empty()
+            || !roster.assistants.is_empty()
+            || !roster.web_approvals.is_empty()
+            || !roster.web_pending.is_empty();
+        if !any {
+            let s = self.status_of(self.active);
+            if !s.serves || s.down || s.link == Link::Unknown {
+                return;
+            }
+            self.go(Route::Connect, cx);
+        }
+        self.kept.set(FIRST_CONNECT_KEY, "1".to_string());
+        if let Err(e) = self.kept.save() {
+            eprintln!("wanderbooks: the preferences could not be written: {e}");
+        }
+    }
+
+    /// Whether the Connect page has opened by itself already, or an
+    /// assistant was found.
+    pub fn first_connect_done(&self) -> bool {
+        self.kept.get(FIRST_CONNECT_KEY).is_some()
+    }
+
+    /// "Ask your assistant" at the right over a page that the books can be
+    /// changed from (INVARIANT 6); nothing in a window with no server.
+    pub(super) fn ask_header(
+        &self,
+        route: &Route,
+        p: &Palette,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let what = ask_what(route)?;
+        let s = self.status_of(self.active);
+        if !s.serves {
+            return None;
+        }
+        let said = crate::connect::sentence(&s.company, what);
+        let popover = self
+            .assist
+            .asked
+            .as_ref()
+            .filter(|(r, copied, _)| r == route && *copied == said)
+            .map(|(_, copied, _)| asked_popover(copied, s.link, p, cx));
+        let copy = said.clone();
+        let here = route.clone();
+        let button = kit::button(
+            "ask-assistant",
+            format!("{}  Ask your assistant", icon::CHAT_CENTERED_TEXT),
+            Tone::Accent,
+            p,
+            cx.listener(move |this, _, _, cx| this.ask(here.clone(), copy.clone(), cx)),
+        )
+        .aria_label("Ask your assistant")
+        .aria_description(
+            "Copies a sentence to paste into your assistant: this window only reads the books",
+        );
+        Some(
+            div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .items_end()
+                .child(button)
+                // Zero height under the button: the page does not move.
+                .child(div().h(px(0.0)).relative().children(popover))
+                .into_any_element(),
+        )
+    }
+
+    fn ask(&mut self, route: Route, sentence: String, cx: &mut Context<Self>) {
+        cx.write_to_clipboard(ClipboardItem::new_string(sentence.clone()));
+        self.assist.clicks += 1;
+        let click = self.assist.clicks;
+        self.assist.asked = Some((route, sentence, click));
+        let timer = cx.background_executor().clone();
+        cx.spawn(async move |this, cx| {
+            timer.timer(ASKED_FOR).await;
+            let _ = this.update(cx, |this, cx| {
+                if this.assist.asked.as_ref().is_some_and(|a| a.2 == click) {
+                    this.assist.asked = None;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+        cx.notify();
     }
 
     /// The front company's state in the top bar: its shape and words; a
@@ -423,6 +685,68 @@ impl WbApp {
     fn connect_state(&mut self) -> Option<&mut State> {
         self.tab_mut().map(|t| &mut t.pages.connect)
     }
+}
+
+/// What "Ask your assistant" asks for on `route` (the egui viewer's page
+/// headers); none on a page that has no such button.
+fn ask_what(route: &Route) -> Option<&'static str> {
+    Some(match route {
+        Route::Accounts => "add an account to the chart",
+        Route::Company => "change a company setting",
+        Route::Assets => "add a fixed asset",
+        Route::Receivables => "create a new invoice",
+        Route::Payables => "enter a new bill",
+        Route::Projects => "add a project",
+        Route::Transactions | Route::Entry(_) => "record a new transaction",
+        Route::Parties => "add a customer or vendor",
+        Route::Documents | Route::Document(_) => "attach a receipt or document",
+        _ => return None,
+    })
+}
+
+/// What was copied, and with no assistant connected where to connect one.
+fn asked_popover(said: &str, link: Link, p: &Palette, cx: &mut Context<WbApp>) -> AnyElement {
+    let words = format!("Copied: \u{201c}{said}\u{201d} Paste it into your assistant.");
+    let card = kit::card(p)
+        .id("asked")
+        .debug_selector(|| "asked".to_string())
+        .role(Role::Status)
+        .aria_label(SharedString::from(words.clone()))
+        .w(px(280.0))
+        .gap(px(4.0))
+        .p(px(12.0))
+        .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+            this.assist.asked = None;
+            cx.notify();
+        }))
+        // It covers the window's own handler of the mouse's Back.
+        .on_mouse_down(
+            gpui::MouseButton::Navigate(gpui::NavigationDirection::Back),
+            cx.listener(|this, _, _, cx| {
+                cx.stop_propagation();
+                this.assist.asked = None;
+                this.back(cx);
+            }),
+        )
+        .child(text(words, 13.0, p.muted))
+        .when(link == Link::None, |d| {
+            d.child(text("No assistant is connected yet.", 13.0, p.warning))
+                .child(div().flex().child(kit::link(
+                    "asked-connect",
+                    "Connect an assistant",
+                    p,
+                    cx.listener(|this, _, _, cx| {
+                        this.assist.asked = None;
+                        this.go(Route::Connect, cx);
+                    }),
+                )))
+        });
+    deferred(
+        anchored()
+            .snap_to_window_with_margin(px(8.0))
+            .child(card.occlude()),
+    )
+    .into_any_element()
 }
 
 // ---- the page --------------------------------------------------------------
@@ -1157,7 +1481,7 @@ fn web_switch(
                 .child(text("Connected", 13.5, p.text)),
         );
     } else {
-        for (words, progress) in web_progress(web.step) {
+        for (n, (words, progress)) in web_progress(web.step).into_iter().enumerate() {
             let (glyph, color, words) = match progress {
                 Progress::Done => (icon::CHECK_CIRCLE, p.accent, words.to_string()),
                 Progress::Now if web.problem.is_some() => {
@@ -1166,8 +1490,10 @@ fn web_switch(
                 Progress::Now => (icon::CIRCLE_NOTCH, p.accent, format!("{words}\u{2026}")),
                 Progress::Waiting => (icon::CIRCLE, p.muted, words.to_string()),
             };
+            let step = format!("web-step-{n}");
             out = out.child(
                 div()
+                    .debug_selector(move || step.clone())
                     .flex()
                     .flex_row()
                     .items_center()
@@ -1186,13 +1512,18 @@ fn web_switch(
         }
     }
     if let Some(problem) = &web.problem {
-        out = out.child(text(problem.clone(), 13.0, p.warning));
+        out = out.child(
+            text(problem.clone(), 13.0, p.warning).debug_selector(|| "web-problem".to_string()),
+        );
         if !web.needs_person {
-            out = out.child(text(
-                "Your assistants on this computer, and this window, are not affected.",
-                12.5,
-                p.muted,
-            ));
+            out = out.child(
+                text(
+                    "Your assistants on this computer, and this window, are not affected.",
+                    12.5,
+                    p.muted,
+                )
+                .debug_selector(|| "web-unaffected".to_string()),
+            );
         }
     }
     if let Some(connector) = web

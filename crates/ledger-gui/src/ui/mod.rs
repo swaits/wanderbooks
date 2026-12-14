@@ -6,6 +6,8 @@
 //! - `page`: the page contract and the route match
 //! - `kit`: the shared pieces every page draws with
 //! - `charts`, `theme`: drawing and look
+//! - `navigation`, `palette`, `scheme_menu`: the sidebar, top bar,
+//!   breadcrumbs, search (Ctrl+K) and color schemes
 //! - `overview`: the Overview page
 //! - `dock`: a tab's agent dock; `lifecycle`: what is kept, and closes
 //! - `reports`: the Reports pages
@@ -16,9 +18,12 @@ pub mod dock;
 pub mod input;
 pub mod kit;
 pub mod lifecycle;
+pub mod navigation;
 pub mod overview;
 pub mod page;
+pub mod palette;
 pub mod reports;
+pub mod scheme_menu;
 pub mod theme;
 
 #[cfg(all(test, feature = "gpui-tests", unix))]
@@ -30,12 +35,19 @@ pub use app::{Launch, Tab, WbApp};
 
 use gpui::{AppContext, Bounds, WindowBounds, WindowOptions, px, size};
 
+/// Every key binding of the viewer: the text field's, then the
+/// palette's (which take Up, Down and Escape while it is open).
+pub fn bind_keys(cx: &mut gpui::App) {
+    input::bind_keys(cx);
+    palette::bind_keys(cx);
+}
+
 /// Open the window and run until it closes.
 pub fn run(launch: Launch) -> Result<(), Box<dyn std::error::Error>> {
     let result = std::rc::Rc::new(std::cell::Cell::new(Ok(())));
     let startup = result.clone();
     gpui_platform::application().run(move |cx| {
-        input::bind_keys(cx);
+        bind_keys(cx);
         if let Err(e) = theme::install_fonts(cx) {
             eprintln!("the bundled fonts could not be loaded: {e}");
         }

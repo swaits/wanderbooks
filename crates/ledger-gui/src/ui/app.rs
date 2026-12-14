@@ -184,6 +184,11 @@ impl Tab {
             .map_or_else(|| "Books".into(), |n| n.to_string_lossy().into_owned())
     }
 
+    /// Whether it follows its books live (it has a loader).
+    pub fn following(&self) -> bool {
+        self.loader.is_some()
+    }
+
     /// Its background work, for a close that waits on it.
     pub fn jobs(&self) -> &Jobs {
         &self.jobs
@@ -208,6 +213,8 @@ pub struct WbApp {
     /// The books server the window runs, if it runs one (serving.rs).
     serving: crate::serving::Serving,
     first_run: bool,
+    /// The navigation's own state (ui/navigation.rs).
+    navui: super::navigation::NavUi,
     _pump: Option<gpui::Task<()>>,
     /// Who starts agents (the docks); none in tests that give none.
     owner: Option<Arc<dyn Owner>>,
@@ -331,6 +338,7 @@ impl WbApp {
             wake,
             serving: crate::serving::Serving::off(),
             first_run: false,
+            navui: super::navigation::NavUi::default(),
             _pump: None,
             owner: None,
             kept: Kept::default(),
@@ -721,6 +729,15 @@ impl WbApp {
         }
     }
 
+    /// The navigation's state (ui/navigation.rs).
+    pub fn nav_ui(&self) -> &super::navigation::NavUi {
+        &self.navui
+    }
+
+    pub fn nav_ui_mut(&mut self) -> &mut super::navigation::NavUi {
+        &mut self.navui
+    }
+
     /// The handle the window's keys go to.
     pub fn focus_handle_ref(&self) -> &FocusHandle {
         &self.focus
@@ -764,6 +781,7 @@ impl WbApp {
             "[" if m.platform => self.back(cx),
             "]" if m.platform => self.forward(cx),
             "r" if m.control || m.platform => self.reload(cx),
+            "k" if m.control || m.platform => super::palette::open(self, w, cx),
             d if (m.control || m.platform) && d.len() == 1 => {
                 if let Some(n) = d.chars().next().and_then(|c| c.to_digit(10))
                     && n >= 1
@@ -834,228 +852,13 @@ impl WbApp {
                         format!("Close {title}"),
                         true,
                         p,
-                        cx.listener(move |this, _, _, cx| this.ask_close(i, cx)),
+                        cx.listener(move |this, _, _, cx| {
+                            // The tab under it must not take the click.
+                            cx.stop_propagation();
+                            this.ask_close(i, cx)
+                        }),
                     ))
             }))
-            .into_any_element()
-    }
-
-    fn sidebar(&self, p: &Palette, compact: bool, cx: &mut Context<Self>) -> AnyElement {
-        let tab = self.tab();
-        let current = tab.map(|t| t.nav.current.section());
-        let attention = tab
-            .and_then(|t| t.books.as_ref())
-            .map_or(0, |b| b.attention.len());
-        let name = tab.map(Tab::title).unwrap_or_default();
-        let initial: String = name
-            .chars()
-            .next()
-            .map(|c| c.to_uppercase().collect())
-            .unwrap_or_default();
-        let rows = Section::ALL.iter().map(|&s| {
-            let on = Some(s) == current;
-            let hover = p.hover;
-            div()
-                .id(SharedString::from(format!("nav-{}", section_key(s))))
-                .debug_selector(move || format!("nav-{}", section_key(s)))
-                .role(Role::Link)
-                .aria_label(s.title())
-                .aria_selected(on)
-                .w_full()
-                .h(px(34.0))
-                .px(px(if compact { 0.0 } else { 10.0 }))
-                .rounded(px(8.0))
-                .when(on, |d| d.bg(p.surface).border_1().border_color(p.border))
-                .when(!on, |d| d.hover(move |st| st.bg(hover)))
-                .cursor_pointer()
-                .flex()
-                .flex_row()
-                .items_center()
-                .when(compact, |d| d.justify_center())
-                .gap(px(10.0))
-                .on_click(cx.listener(move |this, _, _, cx| this.go(s.home(), cx)))
-                .child(kit::icon(
-                    s.icon(),
-                    16.0,
-                    if on { p.accent } else { p.muted },
-                ))
-                .when(!compact, |d| {
-                    d.child(
-                        div()
-                            .flex_1()
-                            .text_size(px(13.5))
-                            .font_weight(if on {
-                                FontWeight::SEMIBOLD
-                            } else {
-                                FontWeight::NORMAL
-                            })
-                            .text_color(if on { p.text } else { p.muted })
-                            .child(s.title()),
-                    )
-                    .when(s == Section::Overview && attention > 0, |d| {
-                        d.child(kit::pill(attention.to_string(), p.warning, p.warning_soft))
-                    })
-                })
-        });
-        let mode = self.mode;
-        let status = tab.map(|t| live_status(t, p));
-        div()
-            .id("sidebar")
-            .debug_selector(|| "sidebar".to_string())
-            .role(Role::Navigation)
-            .aria_label("Sections")
-            .w(px(if compact { RAIL_W } else { SIDEBAR_W }))
-            .h_full()
-            .flex_shrink_0()
-            .bg(p.sidebar)
-            .border_r_1()
-            .border_color(p.border)
-            .px(px(if compact { 8.0 } else { 12.0 }))
-            .py(px(16.0))
-            .flex()
-            .flex_col()
-            .gap(px(2.0))
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .when(compact, |d| d.justify_center())
-                    .gap(px(10.0))
-                    .mb(px(12.0))
-                    .child(
-                        div()
-                            .w(px(26.0))
-                            .h(px(26.0))
-                            .rounded(px(7.0))
-                            .bg(p.accent)
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .text_size(px(13.0))
-                            .font_weight(FontWeight::BOLD)
-                            .text_color(gpui::white())
-                            .child(initial),
-                    )
-                    .when(!compact, |d| {
-                        d.child(
-                            div()
-                                .id("company-name")
-                                .role(Role::Heading)
-                                .aria_level(1)
-                                .aria_label(name.clone())
-                                .flex_1()
-                                .min_w(px(0.0))
-                                .overflow_x_hidden()
-                                .whitespace_nowrap()
-                                .text_size(px(14.0))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(p.text)
-                                .child(name.clone()),
-                        )
-                    }),
-            )
-            .child(
-                div()
-                    .id("sidebar-links")
-                    .flex_1()
-                    .min_h(px(0.0))
-                    .overflow_y_scroll()
-                    .flex()
-                    .flex_col()
-                    .gap(px(2.0))
-                    .children(rows),
-            )
-            .child(
-                div()
-                    .pt(px(8.0))
-                    .flex()
-                    .flex_col()
-                    .gap(px(6.0))
-                    .child(
-                        kit::button(
-                            "theme-toggle",
-                            if compact {
-                                match mode {
-                                    Mode::Light => "Light",
-                                    Mode::Dark => "Dark",
-                                }
-                            } else {
-                                mode.label()
-                            },
-                            Tone::Plain,
-                            p,
-                            cx.listener(move |this, _, _, cx| this.set_mode(mode.toggle(), cx)),
-                        )
-                        .aria_label(format!("Color scheme: {}. Switch.", mode.label())),
-                    )
-                    .when(!compact, |d| d.children(status)),
-            )
-            .into_any_element()
-    }
-
-    fn topbar(&self, p: &Palette, cx: &mut Context<Self>) -> AnyElement {
-        let (can_back, can_fwd, crumb) = self.tab().map_or((false, false, String::new()), |t| {
-            (
-                t.nav.can_back(),
-                t.nav.can_forward(),
-                page::title(&t.nav.current, t.books.as_deref()),
-            )
-        });
-        div()
-            .id("top-bar")
-            .debug_selector(|| "top-bar".to_string())
-            .role(Role::Toolbar)
-            .aria_label("Navigation")
-            .w_full()
-            .h(px(52.0))
-            .flex_shrink_0()
-            .px(px(16.0))
-            .bg(p.bg)
-            .border_b_1()
-            .border_color(p.border)
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(px(4.0))
-            .child(kit::icon_button(
-                "nav-back",
-                icon::ARROW_LEFT,
-                "Back (Alt+Left)",
-                can_back,
-                p,
-                cx.listener(|this, _, _, cx| this.back(cx)),
-            ))
-            .child(kit::icon_button(
-                "nav-forward",
-                icon::ARROW_RIGHT,
-                "Forward (Alt+Right)",
-                can_fwd,
-                p,
-                cx.listener(|this, _, _, cx| this.forward(cx)),
-            ))
-            .child(
-                div()
-                    .id("crumb")
-                    .debug_selector(|| "crumb".to_string())
-                    .ml(px(6.0))
-                    .flex_1()
-                    .min_w(px(0.0))
-                    .overflow_x_hidden()
-                    .whitespace_nowrap()
-                    .text_size(px(13.5))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(p.text)
-                    .child(crumb),
-            )
-            .child(kit::icon_button(
-                "reload",
-                icon::ARROW_CLOCKWISE,
-                "Reload the books (Ctrl+R)",
-                self.tab().is_some_and(Tab::can_reload),
-                p,
-                cx.listener(|this, _, _, cx| this.reload(cx)),
-            ))
             .into_any_element()
     }
 
@@ -1247,41 +1050,6 @@ fn error_card(e: &str, stale: bool, p: &Palette, cx: &mut Context<WbApp>) -> Any
         .into_any_element()
 }
 
-/// "Live", how many updates, as of when (the egui sidebar's footer).
-fn live_status(t: &Tab, p: &Palette) -> impl IntoElement {
-    let (dot, text) = match (&t.books, &t.error) {
-        (_, Some(_)) => (p.negative, "Not reading".to_string()),
-        (None, None) => (p.faint, "Loading…".to_string()),
-        (Some(b), None) => (
-            if t.loader.is_some() {
-                p.positive
-            } else {
-                p.faint
-            },
-            format!(
-                "{} · as of {}",
-                if t.loader.is_some() {
-                    "Live"
-                } else {
-                    "Not following"
-                },
-                crate::fmt::date_short(b.today)
-            ),
-        ),
-    };
-    div()
-        .id("live-status")
-        .debug_selector(|| "live-status".to_string())
-        .role(Role::Status)
-        .aria_label(text.clone())
-        .flex()
-        .flex_row()
-        .items_center()
-        .gap(px(6.0))
-        .child(div().w(px(7.0)).h(px(7.0)).rounded(px(99.0)).bg(dot))
-        .child(div().text_size(px(11.5)).text_color(p.muted).child(text))
-}
-
 /// A section's stable name (selectors and keys).
 pub fn section_key(s: Section) -> &'static str {
     match s {
@@ -1414,7 +1182,7 @@ impl Drop for WbApp {
 
 impl Render for WbApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let p = self.mode.palette();
+        let p = self.navui.palette(self.mode);
         let vw = f32::from(window.viewport_size().width);
         let compact = vw < COMPACT_BELOW;
         let side = if compact { RAIL_W } else { SIDEBAR_W };
@@ -1425,6 +1193,7 @@ impl Render for WbApp {
         window.set_window_title(&title);
         let body = self.body(&p, width, cx);
         let dialog = self.dialog_view(&p, cx);
+        let overlays = super::navigation::overlays(self, &p, window, cx);
         let tabs = if self.tabs.len() > 1 {
             Some(self.tab_bar(&p, cx))
         } else {
@@ -1433,6 +1202,8 @@ impl Render for WbApp {
         div()
             .id("app-root")
             .debug_selector(|| "app-root".to_string())
+            .role(Role::Application)
+            .aria_label("Wanderbooks")
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::on_key))
             .on_mouse_down(
@@ -1454,6 +1225,7 @@ impl Render for WbApp {
             .flex()
             .flex_col()
             .overflow_hidden()
+            .relative()
             .children(tabs)
             .child(
                 div()
@@ -1462,7 +1234,7 @@ impl Render for WbApp {
                     .w_full()
                     .flex()
                     .flex_row()
-                    .child(self.sidebar(&p, compact, cx))
+                    .child(super::navigation::sidebar(self, &p, compact, cx))
                     .child(
                         div()
                             .flex_1()
@@ -1470,10 +1242,11 @@ impl Render for WbApp {
                             .h_full()
                             .flex()
                             .flex_col()
-                            .child(self.topbar(&p, cx))
+                            .child(super::navigation::topbar(self, &p, content, cx))
                             .child(
                                 div()
                                     .id("page-scroll")
+                                    .debug_selector(|| "page-scroll".to_string())
                                     .role(Role::Main)
                                     .aria_label("Page")
                                     .when_some(self.tab(), |el, tab| el.track_scroll(&tab.scroll))
@@ -1493,6 +1266,7 @@ impl Render for WbApp {
                             .children(self.tab().and_then(|t| t.dock.clone())),
                     ),
             )
+            .children(overlays)
             .children(dialog)
     }
 }

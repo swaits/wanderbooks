@@ -659,6 +659,9 @@ impl TextField {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // The field takes the press: an ancestor's mouse-down (the app
+        // root's focus-on-click) must not take focus straight back.
+        cx.stop_propagation();
         window.focus(&self.focus_handle, cx);
         window.request_virtual_keyboard();
         let at = self.index_at(event.position);
@@ -1205,6 +1208,54 @@ mod tests {
 
     fn sel(field: &Entity<TextField>, cx: &mut VisualTestContext) -> Range<usize> {
         cx.read(|cx| field.read(cx).selected.clone())
+    }
+
+    /// A parent that takes focus on any mouse-down, as the app root does.
+    struct Grabby {
+        root: FocusHandle,
+        field: Entity<TextField>,
+    }
+
+    impl Render for Grabby {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .track_focus(&self.root)
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _, window, cx| window.focus(&this.root, cx)),
+                )
+                .size_full()
+                .p(px(10.))
+                .child(div().w(px(300.)).child(self.field.clone()))
+        }
+    }
+
+    #[test]
+    fn a_click_on_the_field_is_not_taken_by_its_parent() {
+        let mut app = TestAppContext::single();
+        app.update(bind_keys);
+        let (host, cx) = app.add_window_view(|window, cx| {
+            let root = cx.focus_handle();
+            window.focus(&root, cx);
+            Grabby {
+                root,
+                field: cx.new(|cx| TextField::new("Search", colors(), cx)),
+            }
+        });
+        cx.run_until_parked();
+        cx.simulate_click(gpui::point(px(40.), px(24.)), Modifiers::none());
+        cx.run_until_parked();
+        let field = cx.read(|cx| host.read(cx).field.clone());
+        assert!(
+            cx.update(|window, cx| field.focus_handle(cx).is_focused(window)),
+            "the click focuses the field, not the parent"
+        );
+        cx.simulate_input("cash");
+        assert_eq!(text(&field, cx), "cash");
+        // Escape-style restore: the parent can take focus back.
+        cx.update(|window, cx| window.focus(&host.read(cx).root.clone(), cx));
+        cx.simulate_input("x");
+        assert_eq!(text(&field, cx), "cash");
     }
 
     #[test]

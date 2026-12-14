@@ -22,8 +22,8 @@ mod offscreen {
     use gpui::prelude::*;
     use gpui::{HeadlessAppContext, px, size};
     use ledger_gui::data::{Source, load_once};
+    use ledger_gui::ui::WbApp;
     use ledger_gui::ui::theme::{self, Mode};
-    use ledger_gui::ui::{WbApp, input};
     use std::collections::HashSet;
     use std::sync::Arc;
 
@@ -87,7 +87,7 @@ mod offscreen {
         });
 
         cx.update(|app| {
-            input::bind_keys(app);
+            ledger_gui::ui::bind_keys(app);
             theme::install_fonts(app)
                 .expect("bundled Wanderbooks fonts register on GPUI text system");
             let families = app.text_system().all_font_names();

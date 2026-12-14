@@ -27,12 +27,75 @@ use super::page::PageState;
 use crate::books::Books;
 use crate::company::{identity_of, read_kept, write_kept};
 use crate::nav::{Nav, Route};
-use gpui::Context;
+use gpui::{Context, Pixels, Size, px, size};
 use std::path::Path;
 use std::time::Duration;
 
 /// How often what is kept is written: eframe's `auto_save_interval`.
 pub const SAVE_EVERY: Duration = Duration::from_secs(30);
+
+/// Kept window size for GPUI (separate from eframe's `"window"` key so
+/// neither renderer clobbers the other's format).
+pub const GPUI_WINDOW_KEY: &str = "gpui_window";
+
+/// Restore the last windowed size from `kept`, falling back to eframe's
+/// `"window"` entry (`inner_size_points:Some((x:...,y:...))`) read-only.
+pub fn restored_window_size(kept: &Kept) -> Option<Size<Pixels>> {
+    if let Some(raw) = kept.get(GPUI_WINDOW_KEY)
+        && let Some(sz) = parse_size_pair(&raw)
+    {
+        return Some(sz);
+    }
+    if let Some(raw) = kept.get("window")
+        && let Some(sz) = parse_eframe_window_size(&raw)
+    {
+        return Some(sz);
+    }
+    None
+}
+
+/// Keep `size` under [`GPUI_WINDOW_KEY`], leaving eframe's `"window"` alone.
+pub fn keep_window_size(sz: Size<Pixels>, kept: &mut Kept) {
+    let w = f32::from(sz.width).round();
+    let h = f32::from(sz.height).round();
+    if valid_window_dim(w) && valid_window_dim(h) {
+        kept.set(GPUI_WINDOW_KEY, format!("{w:.0}x{h:.0}"));
+    }
+}
+
+fn valid_window_dim(v: f32) -> bool {
+    v.is_finite() && v <= 16384.0
+}
+
+fn checked_window_size(w: f32, h: f32) -> Option<Size<Pixels>> {
+    (valid_window_dim(w) && valid_window_dim(h) && w >= 360.0 && h >= 400.0)
+        .then(|| size(px(w), px(h)))
+}
+
+fn parse_size_pair(raw: &str) -> Option<Size<Pixels>> {
+    let (w, h) = raw.split_once(['x', ','])?;
+    let w = w.trim().parse::<f32>().ok()?;
+    let h = h.trim().parse::<f32>().ok()?;
+    checked_window_size(w, h)
+}
+
+fn parse_eframe_window_size(raw: &str) -> Option<Size<Pixels>> {
+    let marker = "inner_size_points:Some((";
+    let start = raw.find(marker)? + marker.len();
+    let end = raw[start..].find("))")?;
+    let inner = &raw[start..start + end];
+    let mut x = None;
+    let mut y = None;
+    for part in inner.split(',') {
+        let part = part.trim();
+        if let Some(v) = part.strip_prefix("x:") {
+            x = v.trim().parse::<f32>().ok();
+        } else if let Some(v) = part.strip_prefix("y:") {
+            y = v.trim().parse::<f32>().ok();
+        }
+    }
+    checked_window_size(x?, y?)
+}
 
 /// What a tab keeps of its company.
 #[derive(Default)]
@@ -101,6 +164,13 @@ impl Company {
     /// The name last known.
     pub fn name(&self) -> Option<&str> {
         self.name.as_deref()
+    }
+
+    /// Remember a known company name before its books finish loading.
+    pub fn set_fallback_name(&mut self, name: String) {
+        if self.name.is_none() {
+            self.name = Some(name);
+        }
     }
 
     /// Put the company's state into `kept`, as it is now.

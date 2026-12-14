@@ -11,15 +11,22 @@
 mod gpui_support;
 
 use chrono::NaiveDate;
-use gpui::{TestAppContext, px, size};
+use gpui::{Modifiers, MouseButton, TestAppContext, px, size};
 use ledger_core::{AccountType, Currency, Money, Side};
+use ledger_gui::app::{active_key, company_key, open_key};
+use ledger_gui::data::Source;
+use ledger_gui::jobs::Hold;
 use ledger_gui::nav::{ReportKind, Route, Section};
 use ledger_gui::palette::{crumbs, describe};
 use ledger_gui::ui::app::section_key;
-use ledger_gui::ui::page;
+use ledger_gui::ui::lifecycle::Kept;
+use ledger_gui::ui::preferences::{GPUI_WINDOW_KEY, keep_window_size, restored_window_size};
 use ledger_gui::ui::theme::{COMPACT_BELOW, Mode, RAIL_W, SIDEBAR_W};
+use ledger_gui::ui::{Launch, WbApp, bind_keys, page};
 use rust_decimal::Decimal;
 use std::collections::HashSet;
+use std::sync::Arc;
+use std::time::Duration;
 
 #[gpui::test]
 fn shell_left_nav_and_layout_at_360x400_and_1440x920(cx: &mut TestAppContext) {
@@ -808,4 +815,519 @@ fn integrity_checks_and_tab_close_does_not_activate_the_tab(cx: &mut TestAppCont
             .and_then(|n| n.label.as_deref()),
         Some("Integrity: Database differs, 2 files damaged")
     );
+}
+
+#[gpui::test]
+fn sidebar_fit_fold_order_and_rail_scroll_cue_at_360x400(cx: &mut TestAppContext) {
+    let (_d1, healthy) = gpui_support::demo_books();
+    let (_d2, mut differs) =
+        gpui_support::store_books("differs-fit", gpui_support::today(), |_| {});
+    std::sync::Arc::get_mut(&mut differs)
+        .unwrap()
+        .integrity
+        .disk = ledger_store::DiskCheck::Differs("entries differ".into());
+    let (_d3, mut both_bad) =
+        gpui_support::store_books("both-bad-fit", gpui_support::today(), |_| {});
+    let integ = &mut std::sync::Arc::get_mut(&mut both_bad).unwrap().integrity;
+    integ.disk = ledger_store::DiskCheck::Differs("entries differ".into());
+    integ.file_failures = vec![(1, "missing".into())];
+
+    let (view, cx) = gpui_support::open_tabs(
+        cx,
+        vec![healthy.clone(), differs, both_bad],
+        size(px(1440.0), px(920.0)),
+    );
+
+    // 1440x920: unfolded checks, full 34px link height, no scroll chevrons.
+    assert!(gpui_support::bounds(cx, "check-0").is_some());
+    assert!(gpui_support::bounds(cx, "nav-more-down").is_none());
+    let link_tall = gpui_support::require_bounds(cx, "nav-overview");
+    assert_eq!(link_tall.size.height, px(34.0));
+
+    // Step 1 (1440x640): checks fold BEFORE rows tighten (34px kept, check-0 hidden).
+    gpui_support::resize(cx, 1440.0, 640.0);
+    assert!(
+        gpui_support::bounds(cx, "check-0").is_none(),
+        "checks fold first at 640px"
+    );
+    assert_eq!(
+        gpui_support::require_bounds(cx, "nav-overview").size.height,
+        px(34.0),
+        "rows do not tighten while folded links fit at 34px"
+    );
+    assert!(gpui_support::bounds(cx, "nav-more-down").is_none());
+
+    // Step 2 (1479x519, owner's window): checks fold away, rows tighten, ALL 13 links fit unscrolled.
+    gpui_support::resize(cx, 1479.0, 519.0);
+    assert!(
+        gpui_support::bounds(cx, "check-0").is_none(),
+        "checks must fold in a 519px window"
+    );
+    assert!(
+        gpui_support::bounds(cx, "nav-more-down").is_none(),
+        "all 13 links must fit unscrolled at 1479x519"
+    );
+    assert!(gpui_support::bounds(cx, "nav-more-up").is_none());
+    let links_519 = gpui_support::require_bounds(cx, "sidebar-links");
+    let status_519 = gpui_support::require_bounds(cx, "live-status");
+    for s in Section::ALL {
+        let sel = format!("nav-{}", section_key(s));
+        let b = gpui_support::require_bounds(cx, &sel);
+        assert!(
+            b.top() >= links_519.top() - px(0.5)
+                && b.bottom() <= links_519.bottom() + px(0.5)
+                && b.bottom() <= status_519.top() + px(0.5),
+            "1479x519 `{sel}` at {b:?} must fit whole in {links_519:?} above {status_519:?}"
+        );
+        assert!(b.size.height >= px(22.0), "{sel} too tight: {b:?}");
+    }
+
+    // Damaged books still show the failure summary when folded (single names it, multiple counts it).
+    gpui_support::click(cx, "tab-1");
+    let tree_519_one = gpui_support::a11y_tree(cx);
+    assert_eq!(
+        tree_519_one
+            .by_element_id("integrity")
+            .and_then(|n| n.label.as_deref()),
+        Some("Database differs"),
+        "folded card must name single failed check: {:?}",
+        tree_519_one.all_labels()
+    );
+    assert!(
+        gpui_support::bounds(cx, "nav-more-down").is_none(),
+        "1479x519 with failed summary still fits unscrolled"
+    );
+    gpui_support::click(cx, "tab-2");
+    let tree_519_two = gpui_support::a11y_tree(cx);
+    assert!(
+        tree_519_two
+            .by_element_id("integrity")
+            .and_then(|n| n.label.as_deref())
+            .is_some_and(|l| l.contains("2 checks failed") || l.contains("Database differs")),
+        "folded card must show multi-failure summary: {:?}",
+        tree_519_two.by_element_id("integrity")
+    );
+
+    // 900x519 (rail): all 13 rail links fit unscrolled.
+    gpui_support::resize(cx, 900.0, 519.0);
+    assert!(gpui_support::bounds(cx, "nav-more-down").is_none());
+    let rail_links_519 = gpui_support::require_bounds(cx, "sidebar-links");
+    for s in Section::ALL {
+        let sel = format!("nav-{}", section_key(s));
+        let b = gpui_support::require_bounds(cx, &sel);
+        assert!(
+            b.bottom() <= rail_links_519.bottom() + px(0.5),
+            "900x519 rail `{sel}` must fit unscrolled: {b:?} in {rail_links_519:?}"
+        );
+    }
+
+    // 1440x320: too short even tightened -> wide sidebar scrolls with right-aligned chevron,
+    // and current section stays scrolled into view when navigating or resizing.
+    view.update(cx, |app, cx| app.go(Route::Journal, cx));
+    gpui_support::resize(cx, 1440.0, 320.0);
+    cx.update(|w, _| w.refresh());
+    cx.run_until_parked();
+    let links_320 = gpui_support::require_bounds(cx, "sidebar-links");
+    let journal_320 = gpui_support::require_bounds(cx, "nav-journal");
+    assert!(
+        journal_320.top() >= links_320.top() - px(0.5)
+            && journal_320.bottom() <= links_320.bottom() + px(0.5),
+        "Journal must scroll into view on resize to 320px: {journal_320:?} in {links_320:?}"
+    );
+    assert!(gpui_support::bounds(cx, "nav-more-up").is_some());
+
+    // 360x400: rail scroll cue is a centered opaque pill (narrower than rail, covering icon under it).
+    view.update(cx, |app, cx| app.go(Route::Overview, cx));
+    gpui_support::resize(cx, 360.0, 400.0);
+    cx.update(|w, _| w.refresh());
+    cx.run_until_parked();
+    let down = gpui_support::require_bounds(cx, "nav-more-down");
+    let rail = gpui_support::require_bounds(cx, "sidebar");
+    assert!(
+        down.size.width <= px(32.0) && down.size.height <= px(16.0),
+        "rail scroll cue must be a compact centered pill covering icon under chevron: {down:?}"
+    );
+    let center_diff = (f32::from(down.center().x) - f32::from(rail.center().x)).abs();
+    assert!(
+        center_diff < 2.0,
+        "rail scroll cue pill must be centered in rail: {down:?} vs {rail:?}"
+    );
+}
+
+#[gpui::test]
+fn status_hover_tooltip_and_copy_menu_wide_folded_and_rail(cx: &mut TestAppContext) {
+    let (_dir, books) = gpui_support::demo_books();
+    let expected_head = books.head.clone();
+    let expected_dir = books.data_dir.display().to_string();
+    let (_view, cx) = gpui_support::open_app(cx, books, size(px(1440.0), px(920.0)));
+
+    // Hover live-status at 1440x920 -> tooltip shows company, Live/Not following, event, and checks.
+    let status_b = gpui_support::require_bounds(cx, "live-status");
+    cx.simulate_mouse_move(status_b.center(), None, Modifiers::none());
+    cx.executor().advance_clock(Duration::from_millis(600));
+    cx.run_until_parked();
+    assert!(
+        gpui_support::bounds(cx, "status-tooltip").is_some(),
+        "hovering live-status must open status-tooltip"
+    );
+    let tip_tree = gpui_support::a11y_tree(cx);
+    assert!(
+        tip_tree
+            .by_element_id("status-tooltip")
+            .and_then(|n| n.label.as_deref())
+            .is_some_and(
+                |l| l.contains("Juniper Studio LLC") && l.contains("Journal chain verified")
+            ),
+        "status-tooltip must include company and checks"
+    );
+
+    // Right-click live-status -> copy menu copies journal head and data folder.
+    gpui_support::press_mouse(cx, "live-status", MouseButton::Right);
+    assert!(
+        gpui_support::bounds(cx, "status-copy-menu").is_some(),
+        "right-clicking live-status must open status-copy-menu"
+    );
+    gpui_support::click(cx, "status-copy-head");
+    assert_eq!(
+        cx.read_from_clipboard().and_then(|c| c.text()).as_deref(),
+        Some(expected_head.as_str())
+    );
+    gpui_support::click(cx, "status-copy-dir");
+    assert_eq!(
+        cx.read_from_clipboard().and_then(|c| c.text()).as_deref(),
+        Some(expected_dir.as_str())
+    );
+    // Click outside dismisses status-copy-menu.
+    gpui_support::click(cx, "page-scroll");
+    assert!(gpui_support::bounds(cx, "status-copy-menu").is_none());
+
+    // Folded at 1479x519: hover tooltip & right-click copy still work.
+    gpui_support::resize(cx, 1479.0, 519.0);
+    let status_519 = gpui_support::require_bounds(cx, "live-status");
+    cx.simulate_mouse_move(status_519.center(), None, Modifiers::none());
+    cx.executor().advance_clock(Duration::from_millis(600));
+    cx.run_until_parked();
+    assert!(gpui_support::bounds(cx, "status-tooltip").is_some());
+    gpui_support::press_mouse(cx, "live-status", MouseButton::Right);
+    assert!(gpui_support::bounds(cx, "status-copy-menu").is_some());
+    gpui_support::click(cx, "page-scroll");
+
+    // Compact rail at 360x400: hover integrity shows tooltip, right-click copies.
+    gpui_support::resize(cx, 360.0, 400.0);
+    let integ = gpui_support::require_bounds(cx, "integrity");
+    cx.simulate_mouse_move(integ.center(), None, Modifiers::none());
+    cx.executor().advance_clock(Duration::from_millis(600));
+    cx.run_until_parked();
+    assert!(
+        gpui_support::bounds(cx, "status-tooltip").is_some(),
+        "hovering rail integrity must show status-tooltip"
+    );
+    gpui_support::press_mouse(cx, "integrity", MouseButton::Right);
+    assert!(gpui_support::bounds(cx, "status-copy-menu").is_some());
+    gpui_support::click(cx, "status-copy-head");
+    assert_eq!(
+        cx.read_from_clipboard().and_then(|c| c.text()).as_deref(),
+        Some(expected_head.as_str())
+    );
+}
+
+#[gpui::test]
+fn scheme_hover_preview_waits_50ms_and_restores_on_leave_or_cancel(cx: &mut TestAppContext) {
+    let (_dir, books) = gpui_support::demo_books();
+    let (view, cx) = gpui_support::open_app(cx, books, size(px(1440.0), px(920.0)));
+    let light_bg = view.read_with(cx, |v, _| v.palette().bg);
+
+    gpui_support::click(cx, "scheme-picker");
+    gpui_support::click(cx, "scheme-filter-dark");
+    let fams =
+        ledger_gui::ui::scheme_menu::families(ledger_gui::ui::scheme_menu::SchemeFilter::Dark);
+    let (fi, (_, variants)) = fams
+        .iter()
+        .enumerate()
+        .find(|(_, (f, vs))| *f != ledger_gui::ui::scheme_menu::OWN && vs.len() > 1)
+        .expect("a multi-variant dark family");
+    gpui_support::click(cx, &format!("scheme-family-{fi}"));
+
+    // Hover variant 0: not previewed before 50ms, previewed after 50ms, in-force unchanged.
+    let v0_bounds = gpui_support::require_bounds(cx, &format!("scheme-{fi}-0"));
+    cx.simulate_mouse_move(v0_bounds.center(), None, Modifiers::none());
+    cx.executor().advance_clock(Duration::from_millis(20));
+    cx.run_until_parked();
+    assert_eq!(
+        view.read_with(cx, |v, _| v.palette().bg),
+        light_bg,
+        "preview must not activate before 50ms"
+    );
+    assert_eq!(
+        view.read_with(cx, |v, _| v.nav_ui().schemes().shown_scheme_key()),
+        ledger_gui::ui::scheme_menu::own(false).key()
+    );
+
+    cx.executor().advance_clock(Duration::from_millis(50));
+    cx.run_until_parked();
+    let preview_bg = view.read_with(cx, |v, _| v.palette().bg);
+    assert_ne!(
+        preview_bg, light_bg,
+        "preview must paint hovered dark scheme after 50ms"
+    );
+    assert_eq!(
+        view.read_with(cx, |v, _| v.nav_ui().schemes().shown_scheme_key()),
+        variants[0].key()
+    );
+    assert_eq!(
+        view.read_with(cx, |v, _| v.nav_ui().schemes().scheme_key()),
+        ledger_gui::ui::scheme_menu::own(false).key(),
+        "preview must not change in-force scheme"
+    );
+    assert_eq!(
+        view.read_with(cx, |v, _| v.mode()),
+        Mode::Light,
+        "preview must not change app mode"
+    );
+
+    // Move onto filter tab (off scheme rows): restores in-force scheme.
+    let filter_b = gpui_support::require_bounds(cx, "scheme-filter-all");
+    cx.simulate_mouse_move(filter_b.center(), None, Modifiers::none());
+    cx.executor().advance_clock(Duration::from_millis(60));
+    cx.run_until_parked();
+    assert_eq!(
+        view.read_with(cx, |v, _| v.palette().bg),
+        light_bg,
+        "leaving scheme rows restores in-force scheme"
+    );
+    assert_eq!(
+        view.read_with(cx, |v, _| v.nav_ui().schemes().shown_scheme_key()),
+        ledger_gui::ui::scheme_menu::own(false).key()
+    );
+
+    // Hover variant again, then close menu with Escape -> restores immediately, never saved.
+    let v0_bounds = gpui_support::require_bounds(cx, &format!("scheme-{fi}-0"));
+    cx.simulate_mouse_move(v0_bounds.center(), None, Modifiers::none());
+    cx.executor().advance_clock(Duration::from_millis(60));
+    cx.run_until_parked();
+    assert_ne!(view.read_with(cx, |v, _| v.palette().bg), light_bg);
+
+    gpui_support::keystrokes(cx, "escape");
+    assert!(gpui_support::bounds(cx, "scheme-menu").is_none());
+    assert_eq!(view.read_with(cx, |v, _| v.palette().bg), light_bg);
+    assert_eq!(
+        view.read_with(cx, |v, _| v.nav_ui().schemes().scheme_key()),
+        ledger_gui::ui::scheme_menu::own(false).key()
+    );
+    assert_eq!(
+        view.read_with(cx, |v, _| v.nav_ui().schemes().shown_scheme_key()),
+        ledger_gui::ui::scheme_menu::own(false).key()
+    );
+}
+
+#[gpui::test]
+fn tabs_middle_click_close_and_held_indication(cx: &mut TestAppContext) {
+    let (_d1, a) = gpui_support::demo_books();
+    let (_d2, b) = gpui_support::store_books("tab-b", gpui_support::today(), |_| {});
+    let (_d3, c) = gpui_support::store_books("tab-c", gpui_support::today(), |_| {});
+    let (view, cx) = gpui_support::open_tabs(cx, vec![a, b, c], size(px(1440.0), px(920.0)));
+
+    // Middle-click closes background tab 1 without activating it.
+    gpui_support::press_mouse(cx, "tab-1", MouseButton::Middle);
+    assert_eq!(view.read_with(cx, |v, _| v.tabs().len()), 2);
+    assert_eq!(view.read_with(cx, |v, _| v.active()), 0);
+
+    // Hold tab 0 with a book-changing job: close control shows held reason, click & middle click do nothing.
+    let (tx, rx) = std::sync::mpsc::channel::<()>();
+    view.read_with(cx, |v, _| {
+        assert!(v.tabs()[0].jobs().spawner().spawn(
+            "restore",
+            Hold::Keep("Restoring these books".into()),
+            move |_| {
+                let _ = rx.recv();
+            }
+        ));
+    });
+    cx.update(|w, _| w.refresh());
+    cx.run_until_parked();
+
+    let tree = gpui_support::a11y_tree(cx);
+    let close0 = tree
+        .by_element_id("tab-close-0")
+        .expect("held tab still renders close control");
+    assert!(
+        close0
+            .description
+            .as_deref()
+            .is_some_and(|d| d.contains("Restoring these books")),
+        "held close button must describe why: {close0:?}"
+    );
+
+    gpui_support::click(cx, "tab-close-0");
+    assert_eq!(
+        view.read_with(cx, |v, _| v.tabs().len()),
+        2,
+        "clicking held close button must not close tab"
+    );
+    gpui_support::press_mouse(cx, "tab-0", MouseButton::Middle);
+    assert_eq!(
+        view.read_with(cx, |v, _| v.tabs().len()),
+        2,
+        "middle-clicking held tab must not close tab"
+    );
+
+    // Release hold: now middle-click closes tab 0.
+    tx.send(()).unwrap();
+    for _ in 0..50 {
+        if view.read_with(cx, |v, _| v.tabs()[0].jobs().holding().is_none()) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    cx.update(|w, _| w.refresh());
+    cx.run_until_parked();
+    gpui_support::press_mouse(cx, "tab-0", MouseButton::Middle);
+    assert_eq!(view.read_with(cx, |v, _| v.tabs().len()), 1);
+}
+
+#[gpui::test]
+fn plus_menu_shows_remembered_company_names_and_window_size_restores(cx: &mut TestAppContext) {
+    #[cfg(unix)]
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("root");
+    let books_dir = root.join(ledger_store::root::BOOKS_DIR);
+    std::fs::create_dir_all(&books_dir).unwrap();
+    #[cfg(unix)]
+    for d in [&root, &books_dir] {
+        std::fs::set_permissions(d, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    std::fs::write(root.join(ledger_store::root::MARKER_FILE), "").unwrap();
+
+    for (id, company_name) in [
+        ("alpha", "Alpha Studio LLC"),
+        ("beta", "Beta Ventures Inc"),
+        ("gamma", "Gamma Bakery"),
+    ] {
+        let bdir = books_dir.join(id);
+        let mut s = ledger_store::Store::create(&bdir, Currency::USD).unwrap();
+        s.change_settings(
+            &[ledger_core::settings::Change {
+                key: "company.name".into(),
+                value: Some(serde_json::json!(company_name)),
+            }],
+            &ledger_core::settings::Source {
+                decided_by: "Test".into(),
+                decided_on: gpui_support::today(),
+                citation: None,
+                note: None,
+            },
+        )
+        .unwrap();
+        #[cfg(unix)]
+        std::fs::set_permissions(&bdir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+
+    let src = |id: &str| Source {
+        data_dir: books_dir.join(id),
+        today: Some(gpui_support::today()),
+    };
+    let kept = Kept::in_memory([
+        (open_key(&root), "alpha,beta".to_string()),
+        (active_key(&root), "alpha".to_string()),
+        (
+            "window".into(),
+            "(inner_size_points:Some((x:980.0,y:640.0)))".into(),
+        ),
+    ]);
+
+    // Window size restoration reads legacy "window" fallback and GPUI's own key without clobbering.
+    assert_eq!(
+        restored_window_size(&kept),
+        Some(size(px(980.0), px(640.0)))
+    );
+    let mut kept_win = kept.clone();
+    keep_window_size(size(px(1200.0), px(800.0)), &mut kept_win);
+    assert_eq!(kept_win.get(GPUI_WINDOW_KEY).as_deref(), Some("1200x800"));
+    assert_eq!(
+        kept_win.get("window").as_deref(),
+        Some("(inner_size_points:Some((x:980.0,y:640.0)))")
+    );
+    assert_eq!(
+        restored_window_size(&kept_win),
+        Some(size(px(1200.0), px(800.0)))
+    );
+    assert_eq!(
+        restored_window_size(&Kept::in_memory([(
+            GPUI_WINDOW_KEY.into(),
+            "200x200".into()
+        )])),
+        None
+    );
+
+    let launch = Launch::Start(ledger_gui::app::Start::Restore {
+        root: root.clone(),
+        fallback: src("alpha"),
+    });
+    cx.update(bind_keys);
+    let (view, cx) = cx.add_window_view(move |window, cx| {
+        let app = WbApp::new_kept(launch, None, Arc::new(|| {}), kept, cx);
+        window.focus(app.focus_handle_ref(), cx);
+        app
+    });
+    cx.simulate_resize(size(px(1440.0), px(920.0)));
+    for _ in 0..600 {
+        view.update(cx, |v, cx| v.pump(cx));
+        cx.run_until_parked();
+        if view.read_with(cx, |v, _| v.tabs().iter().all(|t| !t.loading())) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+
+    // Close beta after loading: "+" must list Beta Ventures Inc (remembered) and gamma (never opened).
+    gpui_support::click(cx, "tab-close-1");
+    assert_eq!(view.read_with(cx, |v, _| v.tabs().len()), 1);
+
+    gpui_support::click(cx, "open-company");
+    let tree = gpui_support::a11y_tree(cx);
+    assert!(
+        tree.has_label("Beta Ventures Inc"),
+        "'+' menu must display remembered company name: {:?}",
+        tree.all_labels()
+    );
+    assert!(
+        tree.has_label("gamma"),
+        "'+' menu must display id for unopened company: {:?}",
+        tree.all_labels()
+    );
+    assert!(
+        !tree.has_label("Gamma Bakery"),
+        "gamma was never opened so its name is not remembered"
+    );
+
+    // Reopen beta via "+": tab shows remembered name immediately, even before books finish loading.
+    gpui_support::click(cx, "open-company-0");
+    assert_eq!(view.read_with(cx, |v, _| v.tabs().len()), 2);
+    assert_eq!(
+        view.read_with(cx, |v, _| v.tabs()[1].title()),
+        "Beta Ventures Inc"
+    );
+
+    // Overflowing tab bar at 360px keeps "+" visible inside the window and exposes step controls.
+    gpui_support::resize(cx, 360.0, 400.0);
+    let plus = gpui_support::require_bounds(cx, "open-company");
+    assert!(
+        plus.right() <= px(360.5) && plus.left() >= px(0.0),
+        "'+' must stay whole when tabs overflow: {plus:?}"
+    );
+    assert!(
+        gpui_support::bounds(cx, "tab-prev").is_some()
+            && gpui_support::bounds(cx, "tab-next").is_some(),
+        "overflowing tabs must show step controls"
+    );
+
+    // Legacy "window" key is preserved untouched on save.
+    view.update(cx, |v, cx| v.save(cx));
+    assert_eq!(
+        view.read_with(cx, |v, _| v.kept().get("window")).as_deref(),
+        Some("(inner_size_points:Some((x:980.0,y:640.0)))")
+    );
+    let _ = company_key(&src("alpha").data_dir, "name");
 }

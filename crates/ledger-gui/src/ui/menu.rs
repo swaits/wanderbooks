@@ -15,6 +15,7 @@
 
 use super::app::WbApp;
 use super::kit;
+use super::navigation::text_tooltip;
 use super::owner_dialogs;
 use super::theme::{COMPACT_BELOW, Palette, RAIL_W, SIDEBAR_W};
 use chrono::Datelike;
@@ -52,11 +53,13 @@ fn menu_button(
     enabled: bool,
     expanded: bool,
     compact: bool,
+    tight: bool,
     p: &Palette,
     cx: &mut Context<WbApp>,
     which: Open,
 ) -> AnyElement {
     let hover = p.hover;
+    let h = if tight { 24.0 } else { 28.0 };
     div()
         .id(id)
         .debug_selector(move || id.to_string())
@@ -67,14 +70,15 @@ fn menu_button(
             format!("{label} (busy)")
         })
         .aria_expanded(expanded)
-        .h(px(28.0))
-        .when(compact, |d| d.w(px(28.0)).justify_center())
+        .h(px(h))
+        .when(compact, |d| d.w(px(h)).justify_center())
         .when(!compact, |d| d.px(px(6.0)))
         .rounded(px(8.0))
         .flex()
         .flex_row()
         .items_center()
         .gap(px(6.0))
+        .when(compact, |d| d.tooltip(text_tooltip(label, *p)))
         .when(enabled, |d| {
             d.cursor_pointer()
                 .hover(move |s| s.bg(hover))
@@ -105,6 +109,7 @@ pub fn buttons(
     app: &WbApp,
     p: &Palette,
     compact: bool,
+    tight: bool,
     cx: &mut Context<WbApp>,
 ) -> Vec<AnyElement> {
     let mut out = Vec::new();
@@ -119,6 +124,7 @@ pub fn buttons(
             !busy,
             *open == Open::Books,
             compact,
+            tight,
             p,
             cx,
             Open::Books,
@@ -133,6 +139,7 @@ pub fn buttons(
             !busy,
             *open == Open::Export,
             compact,
+            tight,
             p,
             cx,
             Open::Export,
@@ -144,6 +151,7 @@ pub fn buttons(
 fn entry(
     key: impl Into<SharedString>,
     words: String,
+    secondary: Option<String>,
     hover_words: &'static str,
     p: &Palette,
     on: impl Fn(&mut WbApp, &mut Context<WbApp>) + 'static,
@@ -170,8 +178,30 @@ fn entry(
         }))
         .child(
             div()
+                .w_full()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(8.0))
                 .font(super::theme::ui_font(gpui::FontWeight::NORMAL))
-                .child(words_with_icon(words)),
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .whitespace_nowrap()
+                        .overflow_x_hidden()
+                        .text_ellipsis()
+                        .child(words_with_icon(words)),
+                )
+                .when_some(secondary, |d, id| {
+                    d.child(
+                        div()
+                            .flex_shrink_0()
+                            .text_size(px(11.0))
+                            .text_color(p.muted)
+                            .child(id),
+                    )
+                }),
         )
         .into_any_element()
 }
@@ -217,6 +247,7 @@ pub fn overlay(
                     entry(
                         item.key(),
                         words,
+                        None,
                         hover,
                         p,
                         move |this, cx| owner_dialogs::choose(this, item, cx),
@@ -234,6 +265,7 @@ pub fn overlay(
             let mut rows = vec![entry(
                 "export-cpa",
                 format!("{} Export for CPA", icon::PACKAGE),
+                None,
                 "The CPA package as of today, full TINs included, into your Downloads folder",
                 p,
                 |this, cx| this.export(crate::menu::Job::Package, cx),
@@ -243,6 +275,7 @@ pub fn overlay(
                 rows.push(entry(
                     if i == 0 { "export-1099-last" } else { "export-1099-this" },
                     format!("{} 1099 worksheet, {y}", icon::FILE_TEXT),
+                    None,
                     "The year's 1099 worksheet as a CSV, full TINs included, into your Downloads folder",
                     p,
                     move |this, cx| this.export(crate::menu::Job::Worksheet(y), cx),
@@ -272,10 +305,17 @@ pub fn overlay(
                         .into_any_element(),
                 )
                 .chain(ids.into_iter().enumerate().map(|(i, id)| {
-                    let id2 = id.clone();
+                    let remembered = app
+                        .remembered_name(&id)
+                        .filter(|n| *n != id)
+                        .map(str::to_string);
+                    let primary = remembered.clone().unwrap_or_else(|| id.clone());
+                    let secondary = remembered.map(|_| id.clone());
+                    let id2 = id;
                     entry(
                         format!("open-company-{i}"),
-                        id,
+                        primary,
+                        secondary,
                         "Open this company in a tab",
                         p,
                         move |this, cx| this.open_company(&id2, cx),
@@ -356,6 +396,7 @@ pub fn plus(app: &WbApp, p: &Palette, cx: &mut Context<WbApp>) -> AnyElement {
         .justify_center()
         .cursor_pointer()
         .hover(move |s| s.bg(hover))
+        .tooltip(text_tooltip("Open a company", *p))
         .on_click(cx.listener(|this, _, _, cx| {
             cx.stop_propagation();
             let ids = this.companies_not_open();

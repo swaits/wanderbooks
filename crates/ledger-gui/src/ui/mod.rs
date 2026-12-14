@@ -93,12 +93,15 @@ pub fn bind_keys(cx: &mut gpui::App) {
 pub fn run(launch: Launch) -> Result<(), Box<dyn std::error::Error>> {
     let result = std::rc::Rc::new(std::cell::Cell::new(Ok(())));
     let startup = result.clone();
+    let kept = lifecycle::Kept::load(crate::prefs::prepare());
+    let initial_size =
+        preferences::restored_window_size(&kept).unwrap_or_else(|| size(px(1440.0), px(920.0)));
     gpui_platform::application().run(move |cx| {
         bind_keys(cx);
         if let Err(e) = theme::install_fonts(cx) {
             eprintln!("the bundled fonts could not be loaded: {e}");
         }
-        let bounds = Bounds::centered(None, size(px(1440.0), px(920.0)), cx);
+        let bounds = Bounds::centered(None, initial_size, cx);
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             // Small on purpose, as the egui viewer's: tiling window
@@ -114,7 +117,11 @@ pub fn run(launch: Launch) -> Result<(), Box<dyn std::error::Error>> {
         cx.on_window_closed(|cx, _| cx.quit()).detach();
         cx.spawn(async move |cx| {
             let opened = cx.open_window(options, |window, cx| {
-                let view = cx.new(|cx| WbApp::new(launch, cx));
+                let view = cx.new(|cx| {
+                    let mut app = WbApp::new(launch, cx);
+                    app.track_window(window, cx);
+                    app
+                });
                 app::guard_close(&view, window, cx);
                 window.focus(&view.read(cx).focus_handle_ref().clone(), cx);
                 view

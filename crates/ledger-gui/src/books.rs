@@ -18,7 +18,8 @@ use ledger_store::{Attachment, JournalLine, Reconciliation, Snapshot, Statement,
 use rust_decimal::Decimal;
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 use crate::nav::Route;
 
@@ -532,24 +533,60 @@ pub struct Integrity {
     pub file_failures: Vec<(u64, String)>,
 }
 
+/// What tells a stored file from the one rendered, without reading it:
+/// its size and times, and on Unix its identity and change time, which
+/// no one can set back. None: not there.
+pub(crate) type Stamp = Option<(u64, Option<SystemTime>, Option<(u64, i64, i64)>)>;
+
+pub(crate) fn stamp(blob: &Path) -> Stamp {
+    let m = std::fs::metadata(blob).ok()?;
+    #[cfg(unix)]
+    let id = {
+        use std::os::unix::fs::MetadataExt;
+        Some((m.ino(), m.ctime(), m.ctime_nsec()))
+    };
+    #[cfg(not(unix))]
+    let id = None;
+    Some((m.len(), m.modified().ok(), id))
+}
+
+/// The blob store's file for `sha` (docs/receipt-store.md); an id that is
+/// not a SHA-256 names no file.
+pub(crate) fn blob_path(root: &Path, sha: &str) -> PathBuf {
+    match (sha.get(..2), sha.get(2..4)) {
+        (Some(a), Some(b)) if sha.len() == 64 && sha.bytes().all(|c| c.is_ascii_hexdigit()) => {
+            root.join(a).join(b).join(sha)
+        }
+        _ => root.to_path_buf(),
+    }
+}
+
+/// Successful blob checks for one live loader. Missing metadata is never trusted.
+#[derive(Default)]
+pub struct VerifiedFiles(HashMap<String, Stamp>);
+
 impl Integrity {
-    /// Check the database and every file not already verified (by hash, so
-    /// a file is read once however often the books change).
-    pub fn check(snap: &Snapshot, verified: &mut HashSet<String>) -> Integrity {
-        let store = ledger_store::BlobStore::open_read_only(&snap.data_dir().join("blobs"));
+    /// Recheck the database and any file that changed since the last snapshot.
+    pub fn check(snap: &Snapshot, verified: &mut VerifiedFiles) -> Integrity {
+        let root = snap.data_dir().join("blobs");
+        let store = ledger_store::BlobStore::open_read_only(&root);
         let mut ok = 0;
         let mut failures = Vec::new();
         for a in snap.attachments(None).unwrap_or_default() {
-            if verified.contains(&a.blob_sha) {
+            let before = stamp(&blob_path(&root, &a.blob_sha));
+            if before.is_some() && verified.0.get(&a.blob_sha) == Some(&before) {
                 ok += 1;
                 continue;
             }
             match store.get(&a.blob_sha) {
                 Ok(_) => {
-                    verified.insert(a.blob_sha.clone());
+                    verified.0.insert(a.blob_sha.clone(), before);
                     ok += 1;
                 }
-                Err(e) => failures.push((a.id, e.to_string())),
+                Err(e) => {
+                    verified.0.remove(&a.blob_sha);
+                    failures.push((a.id, e.to_string()));
+                }
             }
         }
         Integrity {

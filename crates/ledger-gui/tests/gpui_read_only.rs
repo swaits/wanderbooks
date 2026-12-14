@@ -117,25 +117,6 @@ impl Drop for Writable {
     }
 }
 
-/// Folders left read-only by a killed run (no destructor ran): made
-/// writable and removed once their process is gone.
-fn sweep_leftovers() {
-    let Ok(entries) = std::fs::read_dir(std::env::temp_dir()) else {
-        return;
-    };
-    for e in entries.flatten() {
-        let name = e.file_name().to_string_lossy().to_string();
-        let Some(pid) = name.strip_prefix("ledger-gui-gro-") else {
-            continue;
-        };
-        if Path::new("/proc").join(pid).exists() {
-            continue; // still running (or the pid was reused): leave it
-        }
-        set_read_only(&e.path(), false);
-        let _ = std::fs::remove_dir_all(e.path());
-    }
-}
-
 /// The element a route's page draws itself as.
 fn page_of(route: &Route) -> &'static str {
     match route {
@@ -158,7 +139,10 @@ fn page_of(route: &Route) -> &'static str {
         Route::JournalEvent(_) => "journal-event",
         Route::Journal => "journal",
         Route::Company => "company",
-        other => panic!("{other:?} is not one of the routes visited"),
+        Route::Invoice(_) | Route::Bill(_) => "invoice",
+        Route::Receivables | Route::Payables => "invoices",
+        Route::Reconciliation(_) => "reconciliation",
+        Route::Connect => "connect",
     }
 }
 
@@ -266,16 +250,34 @@ fn blob(source: &Source, sha: &str) -> PathBuf {
 
 #[gpui::test]
 fn the_viewer_never_writes_into_the_books(cx: &mut TestAppContext) {
-    sweep_leftovers();
-    let dir = std::env::temp_dir().join(format!("ledger-gui-gro-{}", std::process::id()));
-    if dir.exists() {
-        set_read_only(&dir, false);
-        std::fs::remove_dir_all(&dir).unwrap();
-    }
+    let fixture = tempfile::tempdir().unwrap();
+    let dir = fixture.path().join("root");
     let _restore = Writable(dir.clone());
     let cache = tempfile::tempdir().unwrap();
     let today = chrono::NaiveDate::from_ymd_opt(2026, 10, 12).unwrap();
     ledger_gui::demo::build(&dir, today).unwrap();
+    {
+        // A root marker enables Connect. Seed a bill before taking either
+        // snapshot, since the demo already contains invoices but no bills.
+        let mut store = Store::open(&dir.join("books-data")).unwrap();
+        let vendor = store.add_vendor("Test supplies").unwrap();
+        store
+            .create_bill(
+                vendor,
+                today,
+                today,
+                vec![ledger_core::DocumentLine {
+                    description: "Paper".into(),
+                    amount: rust_decimal::Decimal::ONE,
+                    class_id: None,
+                    account: None,
+                    quantity: None,
+                    unit_price: None,
+                }],
+            )
+            .unwrap();
+    }
+    std::fs::write(dir.join(ledger_store::root::MARKER_FILE), "").unwrap();
     let source = Source {
         data_dir: dir.join("books-data"),
         today: Some(today),
@@ -293,6 +295,15 @@ fn the_viewer_never_writes_into_the_books(cx: &mut TestAppContext) {
     assert!(books.integrity.file_failures.is_empty());
     let entry = books.entries.last().map(|e| e.id).unwrap();
     let cash = books.cash_accounts[0];
+    let invoice = books.ledger.invoices()[0].id;
+    let bill = books.ledger.bills()[0].id;
+    let reconciliation = books
+        .cash_accounts
+        .iter()
+        .flat_map(|a| books.reconciliations_for(*a))
+        .next()
+        .unwrap()
+        .id;
     let attached = books.attachments.last().unwrap();
     let (doc, doc_sha, doc_mime) = (
         attached.id,
@@ -338,6 +349,12 @@ fn the_viewer_never_writes_into_the_books(cx: &mut TestAppContext) {
         Route::Reports(ReportKind::FixedAssetRegister),
         Route::Accounts,
         Route::Account(cash),
+        Route::Reconciliation(reconciliation),
+        Route::Receivables,
+        Route::Invoice(invoice),
+        Route::Payables,
+        Route::Bill(bill),
+        Route::Connect,
         Route::Assets,
         Route::Asset(asset),
         Route::Parties,
@@ -350,7 +367,7 @@ fn the_viewer_never_writes_into_the_books(cx: &mut TestAppContext) {
         Route::Journal,
     ];
     routes.extend(projects.iter().map(|&c| Route::Project(c)));
-    assert!(routes.len() >= 31, "{} routes", routes.len());
+    assert!(routes.len() >= 37, "{} routes", routes.len());
 
     // Read-only: followed live, every page rendered, receipts included.
     {
@@ -411,6 +428,17 @@ fn the_viewer_never_writes_into_the_books(cx: &mut TestAppContext) {
     pump_until(&view, cx, "the change followed live", |app| {
         let tab = app.tab().unwrap();
         tab.updates > updates && tab.books.as_ref().unwrap().attachments.len() == files + 1
+    });
+    view.read_with(cx, |app, _| {
+        let books = app.tab().unwrap().books.as_ref().unwrap();
+        assert!(
+            books
+                .integrity
+                .file_failures
+                .iter()
+                .any(|(id, _)| *id == doc),
+            "the integrity summary must flag the same file as the preview"
+        );
     });
     // Nothing that is unchanged is rendered again.
     let Shown::Pages(still) = thumb(&view, cx, &other_sha, &other_mime) else {

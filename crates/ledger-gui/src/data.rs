@@ -11,7 +11,6 @@ use chrono::NaiveDate;
 use ledger_config::BooksSettings;
 use ledger_store::{Snapshot, StoreError};
 use notify::{RecursiveMode, Watcher};
-use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
@@ -195,7 +194,7 @@ pub fn load_once(source: &Source) -> Result<Books, String> {
             format!("Can't read the books in {}", source.data_dir.display())
         })
     })?;
-    let integrity = Integrity::check(&snap, &mut HashSet::new());
+    let integrity = Integrity::check(&snap, &mut crate::books::VerifiedFiles::default());
     let settings = settings(&snap);
     let today = today(source, &settings);
     Books::build(&snap, settings, today, None, integrity)
@@ -285,7 +284,7 @@ fn run(
     if gone() {
         return;
     }
-    let mut verified: HashSet<String> = HashSet::new();
+    let mut verified = crate::books::VerifiedFiles::default();
     // Build the picture; also return the database check it was built with.
     let mut build = |snap: &Snapshot, prev: Option<u64>| -> (Update, ledger_store::DiskCheck) {
         let integrity = Integrity::check(snap, &mut verified);

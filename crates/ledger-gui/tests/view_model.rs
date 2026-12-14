@@ -594,7 +594,7 @@ fn indexes_cash_cards_accounts_and_fresh() {
     drop(s);
     let snap = ledger_store::Snapshot::load(&src.data_dir).unwrap();
     let settings = ledger_config::codec::books_settings(snap.ledger().settings(), "USD");
-    let mut verified = std::collections::HashSet::new();
+    let mut verified = ledger_gui::books::VerifiedFiles::default();
     let integrity = ledger_gui::books::Integrity::check(&snap, &mut verified);
     let b2 = ledger_gui::books::Books::build(&snap, settings, today, Some(seq), integrity).unwrap();
     assert_eq!(b2.fresh, [e2].into_iter().collect());
@@ -624,11 +624,27 @@ fn integrity_counts_files_once_verified() {
         .unwrap();
     drop(s);
     let snap = ledger_store::Snapshot::load(&d.join("books-data")).unwrap();
-    let mut verified = std::collections::HashSet::new();
+    let mut verified = ledger_gui::books::VerifiedFiles::default();
     let first = ledger_gui::books::Integrity::check(&snap, &mut verified);
     assert_eq!((first.files_ok, first.file_failures.len()), (2, 0));
     let again = ledger_gui::books::Integrity::check(&snap, &mut verified);
     assert_eq!((again.files_ok, again.file_failures.len()), (2, 0));
+    let file = snap.attachments(None).unwrap().remove(0);
+    let sha = &file.blob_sha;
+    let blob = snap
+        .data_dir()
+        .join("blobs")
+        .join(&sha[..2])
+        .join(&sha[2..4])
+        .join(sha);
+    std::fs::write(&blob, b"damaged").unwrap();
+    let changed = ledger_gui::books::Integrity::check(&snap, &mut verified);
+    assert_eq!(changed.files_ok, 1);
+    assert_eq!(changed.file_failures[0].0, file.id);
+    std::fs::remove_file(&blob).unwrap();
+    let missing = ledger_gui::books::Integrity::check(&snap, &mut verified);
+    assert_eq!(missing.files_ok, 1);
+    assert_eq!(missing.file_failures[0].0, file.id);
 }
 
 /// Origins and parties for the rest of the journal's kinds: the invoice

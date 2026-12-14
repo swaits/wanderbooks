@@ -20,15 +20,15 @@
 //!      is not rendered again.
 //! ```
 
+use crate::books::{Stamp, blob_path, stamp};
 use crate::jobs::{Hold, Spawner, Wake};
 use crate::receipts::Rendered;
 use gpui::RenderImage;
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
-use std::time::SystemTime;
 
 /// A blob as the page draws it.
 #[derive(Clone)]
@@ -37,34 +37,6 @@ pub enum Shown {
     Pages(Vec<Arc<RenderImage>>),
     Text { text: String, markdown: bool },
     Failed(String),
-}
-
-/// What tells a stored file from the one rendered, without reading it:
-/// its size and times, and on Unix its identity and change time, which
-/// no one can set back. None: not there.
-type Stamp = Option<(u64, Option<SystemTime>, Option<(u64, i64, i64)>)>;
-
-fn stamp(blob: &Path) -> Stamp {
-    let m = std::fs::metadata(blob).ok()?;
-    #[cfg(unix)]
-    let id = {
-        use std::os::unix::fs::MetadataExt;
-        Some((m.ino(), m.ctime(), m.ctime_nsec()))
-    };
-    #[cfg(not(unix))]
-    let id = None;
-    Some((m.len(), m.modified().ok(), id))
-}
-
-/// The blob store's file for `sha` (docs/receipt-store.md); an id that is
-/// not a SHA-256 names no file.
-fn blob_path(root: &Path, sha: &str) -> PathBuf {
-    match (sha.get(..2), sha.get(2..4)) {
-        (Some(a), Some(b)) if sha.bytes().all(|c| c.is_ascii_hexdigit()) => {
-            root.join(a).join(b).join(sha)
-        }
-        _ => root.to_path_buf(),
-    }
 }
 
 /// One asked-for render.

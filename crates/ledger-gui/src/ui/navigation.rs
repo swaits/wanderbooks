@@ -19,6 +19,8 @@
 //!      is scrolled into view when it changes.
 //!   3. The integrity checks say what the books say (company::checks),
 //!      a failure always shown, never folded away.
+//!   4. Down to a 300px window at twice the scale one link shows whole above
+//!      the footer, and every footer control stays inside the window.
 //! ```
 
 use super::app::{Tab, WbApp, section_key};
@@ -54,6 +56,14 @@ struct SidebarFit {
     gap: f32,
     /// 3. Even tightened to `ROW_MIN`, the links scroll with fade + chevrons.
     scroll: bool,
+    /// Scrolling in less than two fade bands: the chevrons sit beside the
+    /// link, unfaded, so nothing covers it.
+    beside: bool,
+    /// 4. Not even one link fits above the stacked footer: its controls
+    ///    sit side by side.
+    cramped: bool,
+    /// 5. Still no room: the company header is left out.
+    headless: bool,
 }
 
 fn links_height(row: f32, gap: f32) -> f32 {
@@ -100,6 +110,9 @@ fn fit_sidebar(
             row: ROW_FULL,
             gap: GAP_FULL,
             scroll: false,
+            beside: false,
+            cramped: false,
+            headless: false,
         };
     }
 
@@ -121,6 +134,9 @@ fn fit_sidebar(
                 row: ROW_FULL,
                 gap: GAP_FULL,
                 scroll: false,
+                beside: false,
+                cramped: false,
+                headless: false,
             };
         }
     }
@@ -158,6 +174,9 @@ fn fit_sidebar(
             row: ROW_FULL,
             gap: gap.min(GAP_FULL),
             scroll: false,
+            beside: false,
+            cramped: false,
+            headless: false,
         };
     }
     let row = ((room - (n - 1.0) * GAP_MIN) / n).floor();
@@ -168,14 +187,34 @@ fn fit_sidebar(
             row: row.min(ROW_FULL),
             gap: GAP_MIN,
             scroll: false,
+            beside: false,
+            cramped: false,
+            headless: false,
         };
     }
+    let cramped = room < ROW_MIN;
+    let headless = cramped && {
+        // The footer side by side: the picker's 28px row and, on the rail,
+        // a row each for the menus and the checks.
+        let footer = if compact {
+            let menus = if n_menus == 0 { 0.0 } else { 24.0 + 2.0 };
+            let status = if has_books { 20.0 + 2.0 } else { 0.0 };
+            2.0 + 28.0 + menus + status
+        } else {
+            pt_tight + 28.0
+        };
+        let py = if compact { 4.0 } else { py_tight };
+        avail_win - (2.0 * py + hdr_tight + col_gaps + footer) + 0.5 < ROW_MIN
+    };
     SidebarFit {
         folded: !compact,
         tight: true,
         row: ROW_MIN,
         gap: GAP_MIN,
         scroll: true,
+        beside: room < 2.0 * FADE_H,
+        cramped,
+        headless,
     }
 }
 
@@ -380,7 +419,7 @@ pub fn sidebar(
     let tab = app.tab();
     let current = tab.map(|t| t.nav.current.section());
     let vh = f32::from(window.viewport_size().height);
-    let avail_win = (vh - if app.has_tab_bar() { 36.0 } else { 0.0 }).max(120.0);
+    let avail_win = (vh - if app.has_tab_bar() { 36.0 } else { 0.0 }).max(0.0);
     let has_books_menu = super::owner_dialogs::menu_target(app).is_some();
     let has_export_menu = tab.is_some_and(|t| t.books.is_some());
     let n_menus = usize::from(has_books_menu) + usize::from(has_export_menu);
@@ -525,6 +564,7 @@ pub fn sidebar(
     };
     let step_row = fit.row;
     let step_gap = fit.gap;
+    let beside = fit.beside;
     let chevron = |down: bool, cx: &mut Context<WbApp>| {
         let key = if down { "nav-more-down" } else { "nav-more-up" };
         let label = if down {
@@ -549,6 +589,9 @@ pub fn sidebar(
             .when(!compact, |d| {
                 d.w(px(24.0)).h(px(16.0)).rounded(px(6.0)).bg(p.sidebar)
             })
+            // Beside: at the edges of the rail, clear of the link's icon.
+            .when(beside && compact, |d| d.w(px(12.0)).h_full())
+            .when(beside && !compact, |d| d.w(px(16.0)))
             .hover(move |s| s.bg(hover))
             .flex()
             .items_center()
@@ -567,7 +610,7 @@ pub fn sidebar(
             .on_click(cx.listener(move |this, _, _, cx| {
                 cx.stop_propagation();
                 let h = f32::from(this.nav_ui().links.bounds().size.height);
-                let step = px((h - step_row - step_gap).max(step_row));
+                let step = px((h - step_row - step_gap).max(step_row + step_gap));
                 let max = this.nav_ui().links.max_offset().y;
                 let y = this.nav_ui().links.offset().y + if down { -step } else { step };
                 let y = y.max(-max).min(px(0.0));
@@ -576,22 +619,34 @@ pub fn sidebar(
             }));
         div()
             .absolute()
-            .left_0()
-            .right_0()
-            .when(down, |d| d.bottom_0())
-            .when(!down, |d| d.top_0())
+            .when(!beside, |d| {
+                d.left_0()
+                    .right_0()
+                    .when(down, |d| d.bottom_0())
+                    .when(!down, |d| d.top_0())
+                    .when(compact, |d| d.justify_center())
+                    .when(!compact, |d| d.justify_end().pr(px(2.0)))
+            })
+            .when(beside, |d| {
+                d.top_0()
+                    .bottom_0()
+                    .items_center()
+                    .when(compact && down, |d| d.right_0())
+                    .when(compact && !down, |d| d.left_0())
+                    .when(!compact, |d| d.right(px(if down { 0.0 } else { 18.0 })))
+            })
             .flex()
             .flex_row()
-            .when(compact, |d| d.justify_center())
-            .when(!compact, |d| d.justify_end().pr(px(2.0)))
             .child(button)
     };
-    let up_fade = above.then(|| fade(false));
-    let down_fade = below.then(|| fade(true));
+    let up_fade = (above && !beside).then(|| fade(false));
+    let down_fade = (below && !beside).then(|| fade(true));
     let up = above.then(|| chevron(false, cx));
     let down = below.then(|| chevron(true, cx));
     let footer = footer(app, p, compact, fit, &checks, window, cx);
-    let py = if fit.tight {
+    let py = if fit.cramped && compact {
+        4.0
+    } else if fit.tight {
         if compact { 6.0 } else { 8.0 }
     } else if compact {
         10.0
@@ -605,6 +660,49 @@ pub fn sidebar(
     } else {
         12.0
     };
+    let header = (!fit.headless).then(|| {
+        div()
+            .flex()
+            .flex_row()
+            .flex_shrink_0()
+            .items_center()
+            .when(compact, |d| d.justify_center())
+            .gap(px(10.0))
+            .mb(px(hdr_mb))
+            .child(
+                div()
+                    .w(px(26.0))
+                    .h(px(26.0))
+                    .flex_shrink_0()
+                    .rounded(px(7.0))
+                    .bg(p.accent)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_size(px(13.0))
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(gpui::white())
+                    .child(initial),
+            )
+            .when(!compact, |d| {
+                d.child(
+                    div()
+                        .id("company-name")
+                        .role(Role::Heading)
+                        .aria_level(1)
+                        .aria_label(name.clone())
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .overflow_x_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .text_size(px(14.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(p.text)
+                        .child(name.clone()),
+                )
+            })
+    });
     div()
         .id("sidebar")
         .debug_selector(|| "sidebar".to_string())
@@ -616,54 +714,16 @@ pub fn sidebar(
         .bg(p.sidebar)
         .border_r_1()
         .border_color(p.border)
-        .px(px(if compact { 8.0 } else { 12.0 }))
+        .px(px(match (compact, fit.cramped) {
+            (true, true) => 4.0,
+            (true, false) => 8.0,
+            (false, _) => 12.0,
+        }))
         .py(px(py))
         .flex()
         .flex_col()
         .gap(px(2.0))
-        .child(
-            div()
-                .flex()
-                .flex_row()
-                .flex_shrink_0()
-                .items_center()
-                .when(compact, |d| d.justify_center())
-                .gap(px(10.0))
-                .mb(px(hdr_mb))
-                .child(
-                    div()
-                        .w(px(26.0))
-                        .h(px(26.0))
-                        .flex_shrink_0()
-                        .rounded(px(7.0))
-                        .bg(p.accent)
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .text_size(px(13.0))
-                        .font_weight(FontWeight::BOLD)
-                        .text_color(gpui::white())
-                        .child(initial),
-                )
-                .when(!compact, |d| {
-                    d.child(
-                        div()
-                            .id("company-name")
-                            .role(Role::Heading)
-                            .aria_level(1)
-                            .aria_label(name.clone())
-                            .flex_1()
-                            .min_w(px(0.0))
-                            .overflow_x_hidden()
-                            .whitespace_nowrap()
-                            .text_ellipsis()
-                            .text_size(px(14.0))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(p.text)
-                            .child(name.clone()),
-                    )
-                }),
-        )
+        .children(header)
         .child(
             div()
                 .relative()
@@ -758,8 +818,16 @@ fn footer(
         this.nav_ui_mut().schemes.wear_own(to);
         this.set_mode(to, cx);
     });
-    let btn_h = if fit.tight { 24.0 } else { 28.0 };
-    let toggle = if compact {
+    // Cramped, the wide footer wears the rail's icon controls in one row.
+    let icons = compact || fit.cramped;
+    let btn_h = if fit.cramped {
+        22.0
+    } else if fit.tight {
+        24.0
+    } else {
+        28.0
+    };
+    let toggle = if icons {
         div()
             .id("theme-toggle")
             .debug_selector(|| "theme-toggle".to_string())
@@ -817,14 +885,14 @@ fn footer(
             )
             .into_any_element()
     };
-    let picker = super::scheme_menu::button(app, p, compact, cx);
-    let menu_btns = super::menu::buttons(app, p, compact, fit.tight, cx);
+    let picker = super::scheme_menu::button(app, p, icons, cx);
+    let menu_btns = super::menu::buttons(app, p, icons, fit.tight, cx);
     let integrity = tab.and_then(|t| t.books.as_ref().map(|_| t)).map(|t| {
         let title = t.title();
         let status_line = status_summary_line(t);
         let tip_checks = checks.to_vec();
         let ok = failed.is_empty();
-        if compact {
+        if icons {
             let label = if ok {
                 "Integrity checks passed".to_string()
             } else {
@@ -1004,7 +1072,29 @@ fn footer(
         tab.filter(|t| t.books.is_none())
             .map(|t| live_status(t, checks, p, cx))
     };
-    let foot_gap = if fit.tight { 4.0 } else { 6.0 };
+    let foot_gap = if fit.cramped {
+        2.0
+    } else if fit.tight {
+        4.0
+    } else {
+        6.0
+    };
+    // The rail stacks its controls, unless cramped: then side by side.
+    let stack = compact && !fit.cramped;
+    let one_row = !compact && fit.cramped;
+    let group = || {
+        div()
+            .flex()
+            .when(stack, |d| d.flex_col().items_center())
+            .when(!stack, |d| d.flex_row().items_center())
+            .gap(px(foot_gap))
+    };
+    let controls = group().child(toggle).child(picker);
+    let menus = (!menu_btns.is_empty()).then(|| {
+        group()
+            .when(!compact && !fit.cramped, |d| d.flex_wrap())
+            .children(menu_btns)
+    });
     div()
         .flex_shrink_0()
         .pt(px(if fit.tight {
@@ -1013,28 +1103,12 @@ fn footer(
             8.0
         }))
         .flex()
-        .flex_col()
+        .when(!one_row, |d| d.flex_col())
+        .when(one_row, |d| d.flex_row().items_center())
         .when(compact, |d| d.items_center())
         .gap(px(foot_gap))
-        .child(
-            div()
-                .flex()
-                .when(compact, |d| d.flex_col().items_center())
-                .when(!compact, |d| d.flex_row().items_center())
-                .gap(px(foot_gap))
-                .child(toggle)
-                .child(picker),
-        )
-        .when(!menu_btns.is_empty(), |d| {
-            d.child(
-                div()
-                    .flex()
-                    .when(compact, |d| d.flex_col().items_center())
-                    .when(!compact, |d| d.flex_row().flex_wrap().items_center())
-                    .gap(px(foot_gap))
-                    .children(menu_btns),
-            )
-        })
+        .child(controls)
+        .children(menus)
         .children(status.map(IntoElement::into_any_element))
         .children(integrity)
         .into_any_element()

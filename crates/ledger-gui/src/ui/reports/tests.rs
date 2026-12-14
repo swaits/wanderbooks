@@ -201,8 +201,9 @@ fn every_reports_interaction(cx: &mut TestAppContext) {
     cx.run_until_parked();
 
     // A range set elsewhere (a month bar) shows its dates and a button.
-    view.update(cx, |v, _| {
-        v.tab_mut().unwrap().pages.report_range = Range::Custom(d(2026, 2, 1), d(2026, 2, 28))
+    view.update(cx, |v, cx| {
+        v.tab_mut().unwrap().pages.report_range = Range::Custom(d(2026, 2, 1), d(2026, 2, 28));
+        cx.notify();
     });
     assert!(drawn(cx, "report-change-dates"));
     click(cx, "report-change-dates");
@@ -278,8 +279,9 @@ fn every_reports_interaction(cx: &mut TestAppContext) {
     // The general ledger: a posting opens its entry; the account its
     // register for the ledger's dates.
     go(&view, cx, Route::Reports(ReportKind::GeneralLedger));
-    view.update(cx, |v, _| {
-        v.tab_mut().unwrap().pages.report_range = Range::YearToDate
+    view.update(cx, |v, cx| {
+        v.tab_mut().unwrap().pages.report_range = Range::YearToDate;
+        cx.notify();
     });
     let built = model::build(&books, ReportKind::GeneralLedger, &setup_of(&view, cx));
     let Body::Ledger(g) = &built.body else {

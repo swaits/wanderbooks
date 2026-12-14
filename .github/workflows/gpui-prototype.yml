@@ -45,13 +45,8 @@ jobs:
       - name: Native build
         run: cargo build --locked --workspace --all-targets
       - name: Headless tests
-        run: |
-          # GPUI 0.3 has no Windows headless renderer. Run every non-pixel test there.
-          if [[ "$RUNNER_OS" == Windows ]]; then
-            cargo test --locked --workspace --no-fail-fast -- --skip headless_offscreen_fonts_and_phone_width_screenshot
-          else
-            cargo test --locked --workspace --no-fail-fast
-          fi
+        # tests/screenshot.rs skips itself on Windows (no headless renderer).
+        run: cargo test --locked --workspace --no-fail-fast
       - name: x86_64 macOS build
         if: runner.os == 'macOS'
         run: |

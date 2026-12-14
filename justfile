@@ -51,18 +51,18 @@ check-shard shard:
             cargo test -p ledger-gui --doc
             ;;
         gui-tests)
-            # Cargo's --test '*' also selects targets with unmet required-features.
+            # Include native interaction tests alongside each page’s model tests.
             targets=()
             for path in crates/ledger-gui/tests/*.rs; do
                 name=$(basename "$path" .rs)
                 [[ $name == gpui_* || $name == screens ]] || targets+=(--test "$name")
             done
-            cargo test -p ledger-gui "${targets[@]}"
+            cargo test --locked -p ledger-gui --features gpui-tests "${targets[@]}"
             ;;
         gpui)
             cargo clippy --locked -p ledger-gui --features gpui-tests --all-targets -- -D warnings
             cargo test --locked -p ledger-gui --features gpui-tests --lib ui::
-            cargo test --locked -p ledger-gui --features gpui-tests --test 'gpui_*' --test screens --test tin_copy
+            cargo test --locked -p ledger-gui --features gpui-tests --test 'gpui_*' --test screens
             ;;
         cli) cargo test -p ledger-cli ;;
         rest) cargo test --workspace --exclude ledger-gui --exclude ledger-cli ;;

@@ -30,6 +30,8 @@ use gpui::{
 };
 use ledger_core::AssetStatus;
 use rust_decimal::Decimal;
+use std::collections::BTreeMap;
+use std::ops::Range;
 
 /// The asset pages' state, per tab.
 #[derive(Default)]
@@ -42,6 +44,29 @@ pub struct State {
     pub invalid: bool,
     /// The row whose copy menu is open: (table, row).
     pub menu: Option<(&'static str, usize)>,
+    /// Each asset's page of its schedule (0 first). One past the end (the
+    /// schedule changed under it) draws as the last.
+    pub schedule_page: BTreeMap<u64, usize>,
+}
+
+/// Months of a schedule drawn at once: a long life has many thousands.
+const SCHEDULE_PAGE: usize = 120;
+
+/// The months of a `total`-month schedule on `page` (held to the last).
+fn page_rows(page: usize, total: usize) -> Range<usize> {
+    let start = page.min(total.saturating_sub(1) / SCHEDULE_PAGE) * SCHEDULE_PAGE;
+    start..total.min(start + SCHEDULE_PAGE)
+}
+
+/// What the pager says is shown: `121–240 of 400 months`.
+pub(super) fn pager_range(page: usize, total: usize) -> String {
+    let rows = page_rows(page, total);
+    format!(
+        "{}–{} of {}",
+        rows.start + 1,
+        rows.end,
+        fmt::count(total, "month", "months")
+    )
 }
 
 /// Open account `id`'s register on its default dates.
@@ -170,6 +195,67 @@ fn fact(label: impl Into<SharedString>, value: AnyElement, p: &Palette) -> AnyEl
 
 fn text(t: impl Into<SharedString>, color: gpui::Hsla) -> AnyElement {
     div().text_color(color).child(t.into()).into_any_element()
+}
+
+/// The buttons that turn a long schedule's pages, around what is shown.
+fn pager(id: u64, page: usize, total: usize, p: &Palette, cx: &mut Context<WbApp>) -> AnyElement {
+    let shown = page_rows(page, total);
+    let page = shown.start / SCHEDULE_PAGE;
+    let last = total.saturating_sub(1) / SCHEDULE_PAGE;
+    let turn = |key: &'static str, label: &'static str, to: usize| {
+        kit::button(
+            key,
+            label,
+            Tone::Plain,
+            p,
+            cx.listener(move |this, _, _, cx| {
+                if to != page
+                    && let Some(t) = this.tab_mut()
+                {
+                    t.pages.assets.schedule_page.insert(id, to);
+                    // Its copy menu, if open, was on the page left.
+                    t.pages.assets.menu = None;
+                    cx.notify();
+                }
+            }),
+        )
+        .when(to == page, |d| {
+            d.text_color(p.faint)
+                .cursor_default()
+                .aria_label(format!("{label} (nothing to go to)"))
+        })
+    };
+    let first = turn("month-first", "First", 0);
+    let prev = turn("month-prev", "Previous", page.saturating_sub(1));
+    let next = turn("month-next", "Next", (page + 1).min(last));
+    let end = turn("month-last", "Last", last);
+    let range = pager_range(page, total);
+    div()
+        .id("month-pager")
+        .debug_selector(|| "month-pager".to_string())
+        .role(Role::Group)
+        .aria_label("Schedule pages")
+        .w_full()
+        .flex()
+        .flex_row()
+        .flex_wrap()
+        .items_center()
+        .gap(px(8.0))
+        .child(first)
+        .child(prev)
+        .child(
+            div()
+                .id("month-range")
+                .debug_selector(|| "month-range".to_string())
+                .role(Role::Status)
+                .aria_label(range.clone())
+                .text_size(px(12.5))
+                .text_color(p.muted)
+                .child(range),
+        )
+        .child(next)
+        .child(end)
+        .into_any_element()
 }
 
 /// An amount with its copy button (the exact figure, as egui's copyable).
@@ -1079,8 +1165,13 @@ pub fn render_asset(pc: &PageCx<'_>, id: u64, cx: &mut Context<WbApp>) -> AnyEle
             head.push((String::new(), 16.0, false, p.muted));
         }
         head.push(("In the books".into(), 0.0, false, p.muted));
+        // Only a page of months is drawn, or routed: each row keeps its
+        // number in the whole schedule.
+        let page_no = pc.state.assets.schedule_page.get(&id).copied().unwrap_or(0);
+        let shown = page_rows(page_no, lines.len());
+        let start = shown.start;
         let view = cx.entity().downgrade();
-        let routes: Vec<Option<Route>> = lines
+        let routes: Vec<Option<Route>> = lines[shown.clone()]
             .iter()
             .map(|(_, s)| match s {
                 MonthStatus::Posted(e) => Some(Route::Entry(*e)),
@@ -1088,7 +1179,7 @@ pub fn render_asset(pc: &PageCx<'_>, id: u64, cx: &mut Context<WbApp>) -> AnyEle
             })
             .collect();
         let pick: kit::OnPick = std::rc::Rc::new(move |i, _, cx| {
-            if let Some(Some(r)) = routes.get(i).cloned() {
+            if let Some(Some(r)) = routes.get(i - start).cloned() {
                 view.update(cx, |this, cx| this.go(r, cx)).ok();
             }
         });
@@ -1099,7 +1190,7 @@ pub fn render_asset(pc: &PageCx<'_>, id: u64, cx: &mut Context<WbApp>) -> AnyEle
             .flex()
             .flex_col()
             .child(cells_row("month", 0, head, None, true, &p, None));
-        for (i, (l, s)) in lines.iter().enumerate() {
+        for (i, (l, s)) in lines.iter().enumerate().take(shown.end).skip(start) {
             let month = NaiveDate::parse_from_str(&format!("{}-01", l.period), "%Y-%m-%d")
                 .map(fmt::month)
                 .unwrap_or_else(|_| l.period.clone());
@@ -1152,7 +1243,17 @@ pub fn render_asset(pc: &PageCx<'_>, id: u64, cx: &mut Context<WbApp>) -> AnyEle
                 cx,
             ));
         }
-        body.into_any_element()
+        if lines.len() > SCHEDULE_PAGE {
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(8.0))
+                .child(pager(id, page_no, lines.len(), &p, cx))
+                .child(body)
+                .into_any_element()
+        } else {
+            body.into_any_element()
+        }
     };
     let sched = kit::titled_card(
         "asset-schedule-card",

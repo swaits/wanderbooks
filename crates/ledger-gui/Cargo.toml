@@ -14,7 +14,7 @@ path = "src/main.rs"
 [features]
 # The GPUI viewer, off by default while the port from egui is under way. It
 # needs Rust 1.100 or newer (gpui-macros 0.3.0).
-gpui-ui = ["dep:gpui", "dep:gpui_platform"]
+gpui-ui = ["dep:gpui", "dep:gpui_platform", "dep:async-channel"]
 # GPUI's headless test support, as features so that no dev-dependency brings
 # GPUI into a build that did not ask for it (the server-only build's tests).
 gpui-tests = ["gpui-ui", "gpui/test-support", "gpui_platform/test-support"]
@@ -55,6 +55,9 @@ alacritty_terminal = "0.26"
 # to a text system that draws no glyphs.
 gpui = { version = "0.3.0", optional = true }
 gpui_platform = { version = "0.3.0", features = ["font-kit", "wayland", "x11"], optional = true }
+# The GPUI dock's wake from the PTY's threads to the UI thread (ui/dock.rs);
+# already in the build as a dependency of gpui.
+async-channel = { version = "2", optional = true }
 
 [target.'cfg(unix)'.dependencies]
 # The dock ends a dropped session's child that ignores the hang-up (dock.rs

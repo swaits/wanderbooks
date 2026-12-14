@@ -13,8 +13,8 @@
 use super::app::WbApp;
 use super::theme::Palette;
 use super::{
-    accounts, capital, cash, connect, kit, overview, parties, profit, projects, reconciliation,
-    reports,
+    accounts, capital, cash, connect, documents, kit, overview, parties, profit, projects,
+    reconciliation, reports,
 };
 use crate::books::Books;
 use crate::nav::Route;
@@ -67,6 +67,11 @@ pub struct PageState {
     pub parties: parties::State,
     /// The projects list's status filter and a project's snapshot span.
     pub projects: crate::pages::projects::State,
+    /// The documents list's filters and search, and a document's "Save
+    /// a copy" outcome.
+    pub documents: documents::State,
+    /// This tab's renders of receipts and documents.
+    pub receipts: super::receipts::Receipts,
 }
 
 /// The page for `pc.route`. Routes not ported yet say so (ui/app.rs
@@ -85,6 +90,8 @@ pub fn render(pc: &PageCx<'_>, cx: &mut Context<WbApp>) -> AnyElement {
         Route::Party(id) => parties::render_party(pc, *id, cx),
         Route::Projects => projects::render_list(pc, cx),
         Route::Project(id) => projects::render_project(pc, *id, cx),
+        Route::Documents => documents::render(pc, None, cx),
+        Route::Document(id) => documents::render(pc, Some(*id), cx),
         r => kit::unported(&title(r, Some(pc.books)), &pc.p).into_any_element(),
     }
 }

@@ -34,9 +34,11 @@ pub enum State {
     Failed(String),
 }
 
-/// What a render made: pages as pictures, or a text file's text.
-enum Rendered {
-    Pages(Vec<ColorImage>),
+/// What a render made: pages as pictures, or a text file's text. Pure
+/// (no toolkit): the egui viewer turns pages into textures, the GPUI
+/// viewer into images (ui/receipts.rs).
+pub enum Rendered {
+    Pages(Vec<image::RgbaImage>),
     Text { text: String, markdown: bool },
 }
 
@@ -205,7 +207,7 @@ impl Receipts {
                     .into_iter()
                     .enumerate()
                     .map(|(i, img)| {
-                        let img = fit_side(img, ctx.input(|i| i.max_texture_side));
+                        let img = fit_side(to_color_image(img), ctx.input(|i| i.max_texture_side));
                         ctx.load_texture(
                             format!(
                                 "{}-{}-{i}",
@@ -284,8 +286,14 @@ fn workers_for(
                     let result =
                         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                             match &job.thumb {
-                                Some(dir) => render_thumb(&job, dir.as_deref(), stop),
-                                None => render(&job),
+                                Some(dir) => render_thumb(
+                                    &job.root,
+                                    &job.sha,
+                                    &job.mime,
+                                    dir.as_deref(),
+                                    stop,
+                                ),
+                                None => render(&job.root, &job.sha, &job.mime),
                             }
                         }))
                         .unwrap_or_else(|_| Err("the renderer crashed on this file".into()));
@@ -311,15 +319,17 @@ fn workers_for(
 /// A text file's thumbnail is the start of its text, kept nowhere: it is
 /// cheaper to read than a picture. A thumbnail that can't be kept is
 /// still shown.
-fn render_thumb(
-    job: &Job,
+pub fn render_thumb(
+    root: &std::path::Path,
+    sha: &str,
+    mime: &str,
     dir: Option<&std::path::Path>,
     stop: &crate::jobs::Stop,
 ) -> Result<Rendered, String> {
-    let bytes = BlobStore::open_read_only(&job.root)
-        .get(&job.sha)
+    let bytes = BlobStore::open_read_only(root)
+        .get(sha)
         .map_err(|e| e.to_string())?;
-    if let Some(markdown) = text_kind(&job.mime)
+    if let Some(markdown) = text_kind(mime)
         && !bytes.starts_with(b"%PDF")
     {
         let mut text = text_of(bytes)?;
@@ -333,27 +343,27 @@ fn render_thumb(
         return Ok(Rendered::Text { text, markdown });
     }
     // A blob's hash names the file; anything else never names a path.
-    let named = job.sha.len() == 64 && job.sha.bytes().all(|b| b.is_ascii_hexdigit());
+    let named = sha.len() == 64 && sha.bytes().all(|b| b.is_ascii_hexdigit());
     let kept = dir
         .filter(|_| named)
-        .map(|d| d.join(format!("{}.png", job.sha)));
+        .map(|d| d.join(format!("{}.png", sha)));
     if let Some(path) = &kept
         && let Ok(png) = std::fs::read(path)
         && let Ok(img) = image::load_from_memory(&png)
     {
-        return Ok(Rendered::Pages(vec![to_color_image(img.to_rgba8())]));
+        return Ok(Rendered::Pages(vec![img.to_rgba8()]));
     }
-    let img = if job.mime == "application/pdf" || bytes.starts_with(b"%PDF") {
+    let img = if mime == "application/pdf" || bytes.starts_with(b"%PDF") {
         // A page rendered twice the tile's width, then cut down here: the
         // same pixels a picture is, and one extractor for every reader
         // (plan P6).
         let png = ledger_import::extract::page_png(&bytes, 0, (THUMB_PX * 2.0) as u32)
             .map_err(|e| e.to_string())?;
         image::load_from_memory(&png).map_err(|e| e.to_string())?
-    } else if job.mime.starts_with("image/") {
+    } else if mime.starts_with("image/") {
         image::load_from_memory(&bytes).map_err(|e| e.to_string())?
     } else {
-        return Err(format!("{} can't be previewed", job.mime));
+        return Err(format!("{} can't be previewed", mime));
     };
     let img = if img.width() as f32 > THUMB_PX {
         let h = (img.height() as f32 * THUMB_PX / img.width() as f32).max(1.0);
@@ -377,7 +387,7 @@ fn render_thumb(
             keep(path, &png);
         }
     }
-    Ok(Rendered::Pages(vec![to_color_image(img.to_rgba8())]))
+    Ok(Rendered::Pages(vec![img.to_rgba8()]))
 }
 
 /// Write a thumbnail into the cache: its directory made private to the
@@ -417,14 +427,16 @@ fn keep(path: &std::path::Path, png: &[u8]) {
     }
 }
 
-fn render(job: &Job) -> Result<Rendered, String> {
-    let bytes = BlobStore::open_read_only(&job.root)
-        .get(&job.sha)
+/// A blob rendered in full, read through the verifying store (a
+/// corrupt or missing file is an error, never a picture).
+pub fn render(root: &std::path::Path, sha: &str, mime: &str) -> Result<Rendered, String> {
+    let bytes = BlobStore::open_read_only(root)
+        .get(sha)
         .map_err(|e| e.to_string())?;
-    let is_pdf = job.mime == "application/pdf" || bytes.starts_with(b"%PDF");
+    let is_pdf = mime == "application/pdf" || bytes.starts_with(b"%PDF");
     if is_pdf {
         render_pdf(&bytes).map(Rendered::Pages)
-    } else if job.mime.starts_with("image/") {
+    } else if mime.starts_with("image/") {
         let img = image::load_from_memory(&bytes).map_err(|e| e.to_string())?;
         // Past a texture's side, scaled down to fit (aspect kept).
         let img = if img.width().max(img.height()) as f32 > MAX_SIDE {
@@ -436,12 +448,12 @@ fn render(job: &Job) -> Result<Rendered, String> {
         } else {
             img
         };
-        Ok(Rendered::Pages(vec![to_color_image(img.to_rgba8())]))
-    } else if let Some(markdown) = text_kind(&job.mime) {
+        Ok(Rendered::Pages(vec![img.to_rgba8()]))
+    } else if let Some(markdown) = text_kind(mime) {
         let text = text_of(bytes)?;
         Ok(Rendered::Text { text, markdown })
     } else {
-        Err(format!("{} can't be previewed", job.mime))
+        Err(format!("{} can't be previewed", mime))
     }
 }
 
@@ -483,14 +495,14 @@ pub fn text_of(bytes: Vec<u8>) -> Result<String, String> {
 /// A PDF's pages, in order, through the one extractor (`ledger-import`,
 /// plan P6): each at most [`PAGE_PX`] pixels on its longest side, at most
 /// [`ledger_import::extract::MAX_PAGES`] pages.
-fn render_pdf(bytes: &[u8]) -> Result<Vec<ColorImage>, String> {
+fn render_pdf(bytes: &[u8]) -> Result<Vec<image::RgbaImage>, String> {
     let pages = ledger_import::extract::page_count(bytes).map_err(|e| e.to_string())?;
     let mut out = Vec::new();
     for page in 0..pages.min(ledger_import::extract::MAX_PAGES) {
         let png =
             ledger_import::extract::page_png(bytes, page, PAGE_PX).map_err(|e| e.to_string())?;
         let img = image::load_from_memory(&png).map_err(|e| e.to_string())?;
-        out.push(to_color_image(img.to_rgba8()));
+        out.push(img.to_rgba8());
     }
     if out.is_empty() {
         return Err("the PDF has no pages".into());
@@ -560,13 +572,13 @@ mod tests {
         let named = cache.join(format!("{}.png", job.sha));
 
         // Closed: it is still drawn (the render is whole) but never kept.
-        let gone = render_thumb(&job, Some(&cache), &Stop::given());
+        let gone = render_thumb(&job.root, &job.sha, &job.mime, Some(&cache), &Stop::given());
         assert!(matches!(gone, Ok(Rendered::Pages(_))));
         assert!(!named.exists(), "a closed tab wrote into the shared cache");
         assert!(!cache.exists(), "a closed tab made the shared cache folder");
 
         // Open: kept, as before.
-        let open = render_thumb(&job, Some(&cache), &Stop::never());
+        let open = render_thumb(&job.root, &job.sha, &job.mime, Some(&cache), &Stop::never());
         assert!(matches!(open, Ok(Rendered::Pages(_))));
         assert!(named.is_file(), "an open tab's thumbnail is kept");
     }

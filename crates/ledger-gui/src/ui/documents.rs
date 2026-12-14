@@ -11,7 +11,7 @@ use super::kit::{self, Tone};
 use super::page::PageCx;
 use super::parties::{chip, chip_row, page_column};
 use super::receipts::Shown;
-use super::theme::Palette;
+use super::theme::{MONO_FONT_FAMILY, Palette, mono_font};
 use crate::books::Books;
 use crate::fmt;
 use crate::nav::Route;
@@ -19,12 +19,22 @@ use crate::pages::documents::{self as model, file_icon, subject_icon};
 use egui_phosphor::regular as icon;
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    AnyElement, AppContext, Context, Div, Entity, FontWeight, InteractiveElement, IntoElement,
-    ObjectFit, ParentElement, SharedString, StatefulInteractiveElement, Styled, StyledImage, div,
-    img, px,
+    AnyElement, App, AppContext, Bounds, ClipboardItem, Context, CursorStyle, DispatchPhase, Div,
+    Element, ElementId, Entity, FocusHandle, FontStyle, FontWeight, GlobalElementId,
+    HighlightStyle, Hitbox, HitboxBehavior, Hsla, InspectorElementId, InteractiveElement,
+    IntoElement, KeyDownEvent, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    ObjectFit, ParentElement, Pixels, Role, SharedString, StatefulInteractiveElement,
+    StrikethroughStyle, Styled, StyledImage, StyledText, TextAlign, UnderlineStyle, Window, div,
+    fill, img, point, px,
 };
 use ledger_store::{Attachment, Subject};
+use std::cell::RefCell;
+use std::ops::Range;
 use std::path::PathBuf;
+use std::rc::Rc;
+
+/// Wider than this, an open document sits beside the list.
+const SPLIT_MIN: f32 = 900.0;
 
 #[derive(Default)]
 pub struct State {
@@ -37,6 +47,8 @@ pub struct State {
     pub said: Option<(u64, Result<String, String>)>,
     /// Where copies go (tests: an isolated folder; else Downloads).
     pub downloads: Option<PathBuf>,
+    /// What was last copied on the Document page (`(doc_id, field)`).
+    pub copied: Option<(u64, &'static str)>,
 }
 
 fn ensure_search(this: &mut WbApp, cx: &mut Context<WbApp>) {
@@ -65,31 +77,74 @@ fn ensure_search(this: &mut WbApp, cx: &mut Context<WbApp>) {
     cx.notify();
 }
 
-/// The list, with `selected`'s detail beside it when wide (under it
+/// The list, with `selected`'s detail beside it when wide (in its place
 /// when narrow).
 pub fn render(pc: &PageCx<'_>, selected: Option<u64>, cx: &mut Context<WbApp>) -> AnyElement {
     let b = pc.books;
     let doc = selected.and_then(|id| b.attachments.iter().find(|a| a.id == id));
     match doc {
         None if selected.is_some() => page_column("document", "Document")
-            .child(kit::card(&pc.p).child(kit::empty(
-                icon::FILE,
-                "No such document",
-                "It isn't in these books.",
-                &pc.p,
-            )))
+            .child(
+                kit::card(&pc.p)
+                    .child(
+                        kit::link(
+                            "document-back",
+                            "← Documents",
+                            &pc.p,
+                            cx.listener(|this, _, _, cx| this.go(Route::Documents, cx)),
+                        )
+                        .aria_label("Back to Documents"),
+                    )
+                    .child(kit::empty(
+                        icon::FILE,
+                        "No such document",
+                        "It isn't in these books.",
+                        &pc.p,
+                    )),
+            )
             .into_any_element(),
-        None => render_list(pc, None, cx),
+        None => render_list(pc, None, pc.width, cx),
+        Some(a) if pc.width >= SPLIT_MIN => {
+            let detail_w = (pc.width * 0.5).max(440.0);
+            let list_w = (pc.width - detail_w - 16.0).max(1.0);
+            div()
+                .id("documents-split")
+                .debug_selector(|| "documents-split".to_string())
+                .w_full()
+                .flex()
+                .flex_row()
+                .items_start()
+                .gap(px(16.0))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .child(render_list(pc, Some(a.id), list_w, cx)),
+                )
+                .child(
+                    div().w(px(detail_w)).flex_shrink_0().child(
+                        page_column("document", "Document")
+                            .child(render_document(pc, a, detail_w, true, cx)),
+                    ),
+                )
+                .into_any_element()
+        }
         Some(a) => page_column("document", "Document")
-            .child(render_document(pc, a, cx))
+            .child(render_document(pc, a, pc.width, false, cx))
             .into_any_element(),
     }
 }
 
-fn render_list(pc: &PageCx<'_>, selected: Option<u64>, cx: &mut Context<WbApp>) -> AnyElement {
+fn render_list(
+    pc: &PageCx<'_>,
+    selected: Option<u64>,
+    width: f32,
+    cx: &mut Context<WbApp>,
+) -> AnyElement {
     let b = pc.books;
     let p = pc.p;
     let st = &pc.state.documents;
+    let list_narrow = width < 560.0;
     if st.search.is_none() {
         let e = cx.entity();
         cx.defer(move |cx| e.update(cx, ensure_search));
@@ -189,7 +244,11 @@ fn render_list(pc: &PageCx<'_>, selected: Option<u64>, cx: &mut Context<WbApp>) 
                     div()
                         .id("documents-search")
                         .debug_selector(|| "documents-search".to_string())
-                        .w(if pc.narrow { px(pc.width) } else { px(260.0) })
+                        .w(if list_narrow {
+                            px(width)
+                        } else {
+                            px(260.0_f32.min(width))
+                        })
                         .children(st.search.clone()),
                 )
                 .child(
@@ -246,8 +305,8 @@ fn render_list(pc: &PageCx<'_>, selected: Option<u64>, cx: &mut Context<WbApp>) 
             .into_any_element();
     }
     let gap = 16.0;
-    let per_row = kit::fit_columns(pc.width, 200.0, gap, usize::MAX);
-    let tile_w = ((pc.width - gap * (per_row as f32 - 1.0)) / per_row as f32).min(280.0);
+    let per_row = kit::fit_columns(width, 200.0, gap, usize::MAX);
+    let tile_w = ((width - gap * (per_row as f32 - 1.0)) / per_row as f32).min(280.0);
     let by_category = f.category.is_none();
     let mut page = page;
     for (category, files) in model::grouped(docs) {
@@ -315,8 +374,11 @@ fn tile(pc: &PageCx<'_>, a: &Attachment, w: f32, on: bool, cx: &mut Context<WbAp
                 None => kit::icon(icon::FILE, 28.0, p.faint).into_any_element(),
             },
             Shown::Text { text, .. } => div()
+                .id(SharedString::from(format!("doc-thumb-text-{id}")))
+                .debug_selector(move || format!("doc-thumb-text-{id}"))
                 .size_full()
                 .p(px(8.0))
+                .overflow_hidden()
                 .text_size(px(10.5))
                 .text_color(p.muted)
                 .child(text.lines().take(14).collect::<Vec<_>>().join("\n"))
@@ -333,12 +395,13 @@ fn tile(pc: &PageCx<'_>, a: &Attachment, w: f32, on: bool, cx: &mut Context<WbAp
         .debug_selector(move || format!("doc-tile-{id}"))
         .role(gpui::Role::Link)
         .aria_label(format!("{title}, {sub}"))
+        .aria_selected(on)
         .w(px(w))
         .p(px(10.0))
         .rounded(px(10.0))
         .bg(if on { p.selected } else { p.surface })
         .border_1()
-        .border_color(p.border)
+        .border_color(if on { p.accent } else { p.border })
         .hover(|s| s.border_color(p.accent))
         .cursor_pointer()
         .flex()
@@ -364,60 +427,160 @@ fn tile(pc: &PageCx<'_>, a: &Attachment, w: f32, on: bool, cx: &mut Context<WbAp
         .into_any_element()
 }
 
-fn fact(k: &str, v: impl Into<SharedString>, p: &Palette, narrow: bool) -> Div {
+fn fact_el(k: &str, v: impl IntoElement, p: &Palette, narrow: bool) -> Div {
     div()
         .w_full()
         .flex()
         .gap(px(if narrow { 2.0 } else { 20.0 }))
         .when(narrow, |d| d.flex_col())
-        .when(!narrow, |d| d.flex_row())
+        .when(!narrow, |d| d.flex_row().items_center())
         .child(
             div()
-                .w(px(if narrow { 0.0 } else { 120.0 }))
                 .when(narrow, |d| d.w_full())
-                .flex_shrink_0()
+                .when(!narrow, |d| d.w(px(120.0)).flex_shrink_0())
                 .text_size(px(12.5))
                 .text_color(p.muted)
                 .child(k.to_string()),
         )
         .child(
             div()
-                .flex_1()
+                .when(narrow, |d| d.w_full())
+                .when(!narrow, |d| d.flex_1())
                 .min_w(px(0.0))
                 .text_size(px(13.0))
                 .text_color(p.text)
-                .child(v.into()),
+                .child(v),
         )
 }
 
-fn render_document(pc: &PageCx<'_>, a: &Attachment, cx: &mut Context<WbApp>) -> AnyElement {
+fn fact(k: &str, v: impl Into<SharedString>, p: &Palette, narrow: bool) -> Div {
+    fact_el(k, v.into(), p, narrow)
+}
+
+/// A value that copies `value` to the clipboard when clicked.
+#[allow(clippy::too_many_arguments)]
+fn copy_value(
+    id: &'static str,
+    doc_id: u64,
+    field: &'static str,
+    aria_what: &str,
+    display: Div,
+    value: String,
+    copied: Option<(u64, &'static str)>,
+    p: &Palette,
+    cx: &mut Context<WbApp>,
+) -> AnyElement {
+    let is_copied = copied == Some((doc_id, field));
+    let aria = if is_copied {
+        format!("{aria_what}: {value}, copied")
+    } else {
+        format!("{aria_what}: {value}")
+    };
+    let hover = p.hover;
+    div()
+        .id(id)
+        .debug_selector(move || id.to_string())
+        .role(Role::Button)
+        .aria_label(aria)
+        .aria_description("Click to copy")
+        .w_full()
+        .min_w(px(0.0))
+        .rounded(px(6.0))
+        .px(px(4.0))
+        .py(px(1.0))
+        .mx(px(-4.0))
+        .cursor_pointer()
+        .hover(move |s| s.bg(hover))
+        .on_click(cx.listener(move |this, _, _, cx| {
+            cx.write_to_clipboard(ClipboardItem::new_string(value.clone()));
+            if let Some(t) = this.tab_mut() {
+                t.pages.documents.copied = Some((doc_id, field));
+            }
+            cx.notify();
+        }))
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(6.0))
+        .child(display)
+        .child(if is_copied {
+            div()
+                .flex_shrink_0()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(3.0))
+                .text_size(px(11.5))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(p.positive)
+                .child(kit::icon(icon::CHECK, 12.0, p.positive))
+                .child("Copied")
+                .into_any_element()
+        } else {
+            kit::icon(icon::COPY, 12.0, p.faint).into_any_element()
+        })
+        .into_any_element()
+}
+
+fn render_document(
+    pc: &PageCx<'_>,
+    a: &Attachment,
+    width: f32,
+    split: bool,
+    cx: &mut Context<WbApp>,
+) -> AnyElement {
     let b = pc.books;
     let p = pc.p;
     let st = &pc.state.documents;
     let id = a.id;
-    let top = div()
-        .w_full()
-        .flex()
-        .flex_row()
-        .flex_wrap()
-        .items_center()
-        .justify_between()
-        .gap(px(8.0))
-        .child(
-            kit::link(
+    let doc_narrow = pc.narrow || width < 500.0;
+    let top = if split {
+        div()
+            .w_full()
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .gap(px(8.0))
+            .child(
+                div()
+                    .text_size(px(12.5))
+                    .text_color(p.muted)
+                    .child(format!("Document {id}")),
+            )
+            .child(kit::icon_button(
                 "document-back",
-                "← Documents",
+                icon::X,
+                "Close document",
+                true,
                 &p,
                 cx.listener(|this, _, _, cx| this.go(Route::Documents, cx)),
+            ))
+    } else {
+        div()
+            .w_full()
+            .flex()
+            .flex_row()
+            .flex_wrap()
+            .items_center()
+            .justify_between()
+            .gap(px(8.0))
+            .child(
+                kit::link(
+                    "document-back",
+                    "← Documents",
+                    &p,
+                    cx.listener(|this, _, _, cx| this.go(Route::Documents, cx)),
+                )
+                .aria_label("Back to Documents"),
             )
-            .aria_label("Back to Documents"),
-        )
-        .child(
-            div()
-                .text_size(px(12.5))
-                .text_color(p.muted)
-                .child(format!("Document {id}")),
-        );
+            .child(
+                div()
+                    .text_size(px(12.5))
+                    .text_color(p.muted)
+                    .child(format!("Document {id}")),
+            )
+    };
     let actions = div()
         .flex()
         .flex_row()
@@ -455,20 +618,38 @@ fn render_document(pc: &PageCx<'_>, a: &Attachment, cx: &mut Context<WbApp>) -> 
             .text_color(color)
             .child(text)
     });
+    let sha_el = copy_value(
+        "document-sha",
+        id,
+        "sha",
+        "SHA-256",
+        div()
+            .flex_1()
+            .min_w(px(0.0))
+            .font(mono_font())
+            .text_size(px(11.5))
+            .text_color(p.text)
+            .truncate()
+            .child(a.blob_sha.clone()),
+        a.blob_sha.clone(),
+        st.copied,
+        &p,
+        cx,
+    );
     let mut facts = div()
         .w_full()
         .flex()
         .flex_col()
         .gap(px(6.0))
-        .child(fact("Category", fmt::label(&a.category), &p, pc.narrow))
+        .child(fact("Category", fmt::label(&a.category), &p, doc_narrow))
         .child(fact(
             "Type",
             format!("{} · {}", a.mime_type, fmt::bytes(a.size_bytes)),
             &p,
-            pc.narrow,
+            doc_narrow,
         ))
-        .child(fact("Filed", fmt::timestamp(&a.created_at), &p, pc.narrow))
-        .child(fact("SHA-256", a.blob_sha.clone(), &p, pc.narrow));
+        .child(fact("Filed", fmt::timestamp(&a.created_at), &p, doc_narrow))
+        .child(fact_el("SHA-256", sha_el, &p, doc_narrow));
     if let Some(s) = b.statement(a.id) {
         facts = facts
             .child(fact(
@@ -480,32 +661,41 @@ fn render_document(pc: &PageCx<'_>, a: &Attachment, cx: &mut Context<WbApp>) -> 
                     fmt::date(s.period_end)
                 ),
                 &p,
-                pc.narrow,
+                doc_narrow,
             ))
             .child(fact(
                 "Opening",
                 fmt::dollars(s.opening_balance),
                 &p,
-                pc.narrow,
+                doc_narrow,
             ))
             .child(fact(
                 "Closing",
                 fmt::dollars(s.closing_balance),
                 &p,
-                pc.narrow,
+                doc_narrow,
             ));
     }
+    let name_el = copy_value(
+        "document-name",
+        id,
+        "name",
+        "File name",
+        div()
+            .flex_1()
+            .min_w(px(0.0))
+            .text_size(px(20.0))
+            .font_weight(FontWeight::BOLD)
+            .text_color(p.text)
+            .child(a.file_name.clone()),
+        a.file_name.clone(),
+        st.copied,
+        &p,
+        cx,
+    );
     let head = kit::card(&p)
         .child(top)
-        .child(
-            div()
-                .id("document-name")
-                .debug_selector(|| "document-name".to_string())
-                .text_size(px(20.0))
-                .font_weight(FontWeight::BOLD)
-                .text_color(p.text)
-                .child(a.file_name.clone()),
-        )
+        .child(name_el)
         .child(actions)
         .children(said)
         .child(facts)
@@ -526,7 +716,7 @@ fn render_document(pc: &PageCx<'_>, a: &Attachment, cx: &mut Context<WbApp>) -> 
         .flex_col()
         .gap(px(16.0))
         .child(head)
-        .child(kit::card(&p).child(preview(pc, a, "document", pc.width - 34.0)))
+        .child(kit::card(&p).child(preview(pc, a, "document", (width - 34.0).max(1.0))))
         .into_any_element()
 }
 
@@ -688,14 +878,21 @@ pub fn preview(pc: &PageCx<'_>, a: &Attachment, prefix: &str, width: f32) -> Any
             .flex_col()
             .gap(px(6.0))
             .children(if markdown {
-                markdown_blocks(&text, &p)
+                markdown_blocks(prefix, &text, &p)
             } else {
                 vec![
                     div()
-                        .font_family("monospace")
+                        .w_full()
+                        .min_w(px(0.0))
+                        .font(mono_font())
                         .text_size(px(12.5))
                         .text_color(p.text)
-                        .child(text)
+                        .child(selectable_text(
+                            format!("{prefix}-plain-text"),
+                            text.clone(),
+                            StyledText::new(SharedString::from(text)),
+                            p.selected,
+                        ))
                         .into_any_element(),
                 ]
             })
@@ -703,66 +900,886 @@ pub fn preview(pc: &PageCx<'_>, a: &Attachment, prefix: &str, width: f32) -> Any
     }
 }
 
-/// Markdown as blocks of text: headings, paragraphs, list items, code.
-/// No image or link is ever fetched: their text is shown.
-fn markdown_blocks(src: &str, p: &Palette) -> Vec<AnyElement> {
-    use pulldown_cmark::{Event, Parser, Tag, TagEnd};
-    let mut out = Vec::new();
-    let mut cur = String::new();
-    let mut level = 0usize;
-    let mut code = false;
-    let mut item = false;
-    let flush =
-        |out: &mut Vec<AnyElement>, cur: &mut String, level: usize, code: bool, item: bool| {
-            let text = std::mem::take(cur);
-            if text.trim().is_empty() {
-                return;
-            }
-            let d = div().text_color(p.text);
-            let d = if level > 0 {
-                d.text_size(px(if level == 1 { 20.0 } else { 16.0 }))
-                    .font_weight(FontWeight::SEMIBOLD)
-            } else if code {
-                d.font_family("monospace")
-                    .text_size(px(12.5))
-                    .bg(p.hover)
-                    .p(px(8.0))
-                    .rounded(px(6.0))
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct InlineStyle {
+    pub bold: bool,
+    pub italic: bool,
+    pub strike: bool,
+    pub code: bool,
+    pub link: bool,
+    pub image: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct InlineSpan {
+    pub range: Range<usize>,
+    pub style: InlineStyle,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) struct StyledRunText {
+    pub text: String,
+    pub spans: Vec<InlineSpan>,
+}
+
+impl StyledRunText {
+    fn push(&mut self, s: &str, style: InlineStyle) {
+        if s.is_empty() {
+            return;
+        }
+        let start = self.text.len();
+        self.text.push_str(s);
+        let end = self.text.len();
+        if let Some(last) = self.spans.last_mut()
+            && last.style == style
+            && last.range.end == start
+        {
+            last.range.end = end;
+        } else {
+            self.spans.push(InlineSpan {
+                range: start..end,
+                style,
+            });
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.text.trim().is_empty()
+    }
+
+    fn trim_end_ws(&mut self) {
+        let trimmed = self.text.trim_end().len();
+        if trimmed < self.text.len() {
+            self.text.truncate(trimmed);
+            self.spans.retain_mut(|s| {
+                if s.range.start >= trimmed {
+                    false
+                } else {
+                    s.range.end = s.range.end.min(trimmed);
+                    true
+                }
+            });
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum MdBlock {
+    Heading {
+        level: usize,
+        content: StyledRunText,
+        quote: usize,
+    },
+    Paragraph {
+        content: StyledRunText,
+        quote: usize,
+    },
+    ListItem {
+        depth: usize,
+        marker: String,
+        content: StyledRunText,
+        quote: usize,
+    },
+    CodeBlock {
+        text: String,
+        quote: usize,
+    },
+    Rule {
+        quote: usize,
+    },
+    Table {
+        alignments: Vec<pulldown_cmark::Alignment>,
+        headers: Vec<StyledRunText>,
+        rows: Vec<Vec<StyledRunText>>,
+        quote: usize,
+    },
+}
+
+enum ListKind {
+    Bullet,
+    Ordered(u64),
+}
+
+struct TableBuilder {
+    alignments: Vec<pulldown_cmark::Alignment>,
+    headers: Vec<StyledRunText>,
+    rows: Vec<Vec<StyledRunText>>,
+    cur_row: Vec<StyledRunText>,
+}
+
+#[derive(Default)]
+struct MdState {
+    strong: usize,
+    emphasis: usize,
+    strike: usize,
+    link: usize,
+    image: usize,
+    heading: usize,
+    code_block: bool,
+    quote: usize,
+    lists: Vec<ListKind>,
+    item_needs_marker: Vec<bool>,
+    cur: StyledRunText,
+    table: Option<TableBuilder>,
+    blocks: Vec<MdBlock>,
+}
+
+impl MdState {
+    fn inline_style(&self, code: bool) -> InlineStyle {
+        InlineStyle {
+            bold: self.strong > 0,
+            italic: self.emphasis > 0 || self.image > 0,
+            strike: self.strike > 0,
+            code,
+            link: self.link > 0,
+            image: self.image > 0,
+        }
+    }
+
+    fn flush_text_block(&mut self) {
+        let mut content = std::mem::take(&mut self.cur);
+        content.trim_end_ws();
+        if content.is_empty() {
+            return;
+        }
+        if self.heading > 0 {
+            self.blocks.push(MdBlock::Heading {
+                level: self.heading,
+                content,
+                quote: self.quote,
+            });
+        } else if self.code_block {
+            self.blocks.push(MdBlock::CodeBlock {
+                text: content.text,
+                quote: self.quote,
+            });
+        } else if !self.lists.is_empty() {
+            let marker = if self.item_needs_marker.last().copied().unwrap_or(false) {
+                if let Some(last) = self.item_needs_marker.last_mut() {
+                    *last = false;
+                }
+                match self.lists.last_mut() {
+                    Some(ListKind::Bullet) => "•".to_string(),
+                    Some(ListKind::Ordered(n)) => {
+                        let m = format!("{n}.");
+                        *n += 1;
+                        m
+                    }
+                    None => String::new(),
+                }
             } else {
-                d.text_size(px(13.5))
+                String::new()
             };
-            let text = if item {
-                format!("•  {}", text.trim())
-            } else {
-                text
-            };
-            out.push(d.child(text).into_any_element());
-        };
-    for ev in Parser::new(src) {
+            self.blocks.push(MdBlock::ListItem {
+                depth: self.lists.len(),
+                marker,
+                content,
+                quote: self.quote,
+            });
+        } else {
+            self.blocks.push(MdBlock::Paragraph {
+                content,
+                quote: self.quote,
+            });
+        }
+    }
+}
+
+/// Parse Markdown (tables, strikethrough, task lists, inline styling) into blocks.
+/// No image or link is ever fetched or executed.
+pub(super) fn parse_markdown(src: &str) -> Vec<MdBlock> {
+    use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
+    let src = src.strip_prefix('\u{feff}').unwrap_or(src);
+    let opts = Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS;
+    let mut st = MdState::default();
+    for ev in Parser::new_ext(src, opts) {
         match ev {
-            Event::Start(Tag::Heading { level: l, .. }) => level = l as usize,
-            Event::Start(Tag::CodeBlock(_)) => code = true,
-            Event::Start(Tag::Item) => item = true,
+            Event::Start(Tag::Heading { level, .. }) => {
+                st.flush_text_block();
+                st.heading = level as usize;
+            }
             Event::End(TagEnd::Heading(_)) => {
-                flush(&mut out, &mut cur, level, code, item);
-                level = 0;
+                st.flush_text_block();
+                st.heading = 0;
+            }
+            Event::Start(Tag::CodeBlock(_)) => {
+                st.flush_text_block();
+                st.code_block = true;
             }
             Event::End(TagEnd::CodeBlock) => {
-                flush(&mut out, &mut cur, level, code, item);
-                code = false;
+                st.flush_text_block();
+                st.code_block = false;
             }
-            Event::End(TagEnd::Paragraph) | Event::End(TagEnd::Item) => {
-                flush(&mut out, &mut cur, level, code, item);
-                item = false;
+            Event::Start(Tag::BlockQuote(_)) => {
+                st.flush_text_block();
+                st.quote += 1;
             }
-            Event::Text(t) | Event::Code(t) => cur.push_str(&t),
-            Event::SoftBreak => cur.push(' '),
-            Event::HardBreak => cur.push('\n'),
+            Event::End(TagEnd::BlockQuote(_)) => {
+                st.flush_text_block();
+                st.quote = st.quote.saturating_sub(1);
+            }
+            Event::Start(Tag::List(first)) => {
+                st.flush_text_block();
+                st.lists.push(match first {
+                    Some(n) => ListKind::Ordered(n),
+                    None => ListKind::Bullet,
+                });
+            }
+            Event::End(TagEnd::List(_)) => {
+                st.flush_text_block();
+                st.lists.pop();
+            }
+            Event::Start(Tag::Item) => {
+                st.flush_text_block();
+                st.item_needs_marker.push(true);
+            }
+            Event::End(TagEnd::Item) => {
+                st.flush_text_block();
+                st.item_needs_marker.pop();
+            }
+            Event::End(TagEnd::Paragraph) => {
+                if st.table.is_none() {
+                    st.flush_text_block();
+                }
+            }
+            Event::Start(Tag::Strong) => st.strong += 1,
+            Event::End(TagEnd::Strong) => st.strong = st.strong.saturating_sub(1),
+            Event::Start(Tag::Emphasis) => st.emphasis += 1,
+            Event::End(TagEnd::Emphasis) => st.emphasis = st.emphasis.saturating_sub(1),
+            Event::Start(Tag::Strikethrough) => st.strike += 1,
+            Event::End(TagEnd::Strikethrough) => st.strike = st.strike.saturating_sub(1),
+            Event::Start(Tag::Link { .. }) => st.link += 1,
+            Event::End(TagEnd::Link) => st.link = st.link.saturating_sub(1),
+            Event::Start(Tag::Image { .. }) => st.image += 1,
+            Event::End(TagEnd::Image) => st.image = st.image.saturating_sub(1),
+            Event::Start(Tag::Table(alignments)) => {
+                st.flush_text_block();
+                st.table = Some(TableBuilder {
+                    alignments,
+                    headers: Vec::new(),
+                    rows: Vec::new(),
+                    cur_row: Vec::new(),
+                });
+            }
+            Event::End(TagEnd::TableHead) => {
+                if let Some(t) = st.table.as_mut() {
+                    t.headers = std::mem::take(&mut t.cur_row);
+                }
+            }
+            Event::End(TagEnd::TableRow) => {
+                if let Some(t) = st.table.as_mut() {
+                    let row = std::mem::take(&mut t.cur_row);
+                    t.rows.push(row);
+                }
+            }
+            Event::End(TagEnd::TableCell) => {
+                let mut cell = std::mem::take(&mut st.cur);
+                cell.trim_end_ws();
+                if let Some(t) = st.table.as_mut() {
+                    t.cur_row.push(cell);
+                }
+            }
+            Event::End(TagEnd::Table) => {
+                if let Some(t) = st.table.take() {
+                    st.blocks.push(MdBlock::Table {
+                        alignments: t.alignments,
+                        headers: t.headers,
+                        rows: t.rows,
+                        quote: st.quote,
+                    });
+                }
+            }
+            Event::Rule => {
+                st.flush_text_block();
+                st.blocks.push(MdBlock::Rule { quote: st.quote });
+            }
+            Event::TaskListMarker(checked) => {
+                let s = if checked { "☑ " } else { "☐ " };
+                let style = st.inline_style(false);
+                st.cur.push(s, style);
+            }
+            Event::Text(t) => {
+                let style = st.inline_style(false);
+                st.cur.push(&t, style);
+            }
+            Event::Code(t) => {
+                let style = st.inline_style(true);
+                st.cur.push(&t, style);
+            }
+            Event::SoftBreak => {
+                let style = st.inline_style(false);
+                st.cur.push(if st.code_block { "\n" } else { " " }, style);
+            }
+            Event::HardBreak => {
+                let style = st.inline_style(false);
+                st.cur.push("\n", style);
+            }
             _ => {}
         }
     }
-    flush(&mut out, &mut cur, level, code, item);
+    st.flush_text_block();
+    st.blocks
+}
+
+fn build_styled_text(content: &StyledRunText, p: &Palette) -> StyledText {
+    let mut highlights = Vec::new();
+    let mut font_overrides = Vec::new();
+    for span in &content.spans {
+        let s = span.style;
+        let hl = HighlightStyle {
+            color: if s.link {
+                Some(p.accent)
+            } else if s.image {
+                Some(p.muted)
+            } else {
+                None
+            },
+            font_weight: s.bold.then_some(FontWeight::BOLD),
+            font_style: s.italic.then_some(FontStyle::Italic),
+            background_color: s.code.then_some(p.hover),
+            underline: s.link.then_some(UnderlineStyle {
+                thickness: px(1.0),
+                color: Some(p.accent),
+                wavy: false,
+            }),
+            strikethrough: s.strike.then_some(StrikethroughStyle {
+                thickness: px(1.0),
+                color: None,
+            }),
+            fade_out: None,
+        };
+        if hl != HighlightStyle::default() {
+            highlights.push((span.range.clone(), hl));
+        }
+        if s.code {
+            font_overrides.push((span.range.clone(), SharedString::from(MONO_FONT_FAMILY)));
+        }
+    }
+    let mut st = StyledText::new(SharedString::from(content.text.clone()));
+    if !highlights.is_empty() {
+        st = st.with_highlights(highlights);
+    }
+    if !font_overrides.is_empty() {
+        st = st.with_font_family_overrides(font_overrides);
+    }
+    st
+}
+
+fn wrap_quote(el: AnyElement, depth: usize, p: &Palette) -> AnyElement {
+    if depth == 0 {
+        return el;
+    }
+    div()
+        .w_full()
+        .border_l(px(3.0))
+        .border_color(p.border)
+        .pl(px(12.0))
+        .text_color(p.muted)
+        .child(el)
+        .into_any_element()
+}
+
+/// Markdown as blocks of styled selectable text and tables: headings,
+/// paragraphs, blockquotes, lists (bullet, ordered, task), code blocks,
+/// horizontal rules, and GFM tables. No image or link is ever fetched or
+/// automatically executed.
+fn markdown_blocks(prefix: &str, src: &str, p: &Palette) -> Vec<AnyElement> {
+    let blocks = parse_markdown(src);
+    let mut out = Vec::with_capacity(blocks.len());
+    let mut table_ix = 0usize;
+    for (idx, block) in blocks.into_iter().enumerate() {
+        let block_id = format!("{prefix}-md-{idx}");
+        let el = match block {
+            MdBlock::Heading {
+                level,
+                content,
+                quote,
+            } => {
+                let size = match level {
+                    1 => 20.0,
+                    2 => 17.0,
+                    3 => 15.0,
+                    _ => 13.5,
+                };
+                let weight = if level == 1 {
+                    FontWeight::BOLD
+                } else {
+                    FontWeight::SEMIBOLD
+                };
+                let styled = build_styled_text(&content, p);
+                let inner = div()
+                    .w_full()
+                    .min_w(px(0.0))
+                    .text_size(px(size))
+                    .font_weight(weight)
+                    .text_color(p.text)
+                    .child(selectable_text(block_id, content.text, styled, p.selected))
+                    .into_any_element();
+                wrap_quote(inner, quote, p)
+            }
+            MdBlock::Paragraph { content, quote } => {
+                let styled = build_styled_text(&content, p);
+                let inner = div()
+                    .w_full()
+                    .min_w(px(0.0))
+                    .text_size(px(13.5))
+                    .text_color(if quote > 0 { p.muted } else { p.text })
+                    .child(selectable_text(block_id, content.text, styled, p.selected))
+                    .into_any_element();
+                wrap_quote(inner, quote, p)
+            }
+            MdBlock::ListItem {
+                depth,
+                marker,
+                content,
+                quote,
+            } => {
+                let styled = build_styled_text(&content, p);
+                let indent = (depth.saturating_sub(1) as f32) * 16.0;
+                let inner = div()
+                    .w_full()
+                    .min_w(px(0.0))
+                    .pl(px(indent))
+                    .flex()
+                    .flex_row()
+                    .items_start()
+                    .gap(px(8.0))
+                    .child(
+                        div()
+                            .min_w(px(14.0))
+                            .flex_shrink_0()
+                            .text_size(px(13.5))
+                            .text_color(p.muted)
+                            .child(marker),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .text_size(px(13.5))
+                            .text_color(if quote > 0 { p.muted } else { p.text })
+                            .child(selectable_text(block_id, content.text, styled, p.selected)),
+                    )
+                    .into_any_element();
+                wrap_quote(inner, quote, p)
+            }
+            MdBlock::CodeBlock { text, quote } => {
+                let styled = StyledText::new(SharedString::from(text.clone()));
+                let inner = div()
+                    .w_full()
+                    .min_w(px(0.0))
+                    .font(mono_font())
+                    .text_size(px(12.5))
+                    .text_color(p.text)
+                    .bg(p.hover)
+                    .border_1()
+                    .border_color(p.border)
+                    .p(px(10.0))
+                    .rounded(px(6.0))
+                    .child(selectable_text(block_id, text, styled, p.selected))
+                    .into_any_element();
+                wrap_quote(inner, quote, p)
+            }
+            MdBlock::Rule { quote } => wrap_quote(kit::rule(p).into_any_element(), quote, p),
+            MdBlock::Table {
+                alignments,
+                headers,
+                rows,
+                quote,
+            } => {
+                let tid: SharedString = format!("{prefix}-md-table-{table_ix}").into();
+                table_ix += 1;
+                let tsel = tid.clone();
+                let cols = headers
+                    .len()
+                    .max(rows.iter().map(Vec::len).max().unwrap_or(0))
+                    .max(1);
+                let align_of = |c: usize| {
+                    alignments
+                        .get(c)
+                        .copied()
+                        .unwrap_or(pulldown_cmark::Alignment::None)
+                };
+                let render_row = |row_ix: usize,
+                                  cells: Vec<StyledRunText>,
+                                  header: bool|
+                 -> AnyElement {
+                    let row_cells = (0..cols).map(|c| {
+                        let cell = cells.get(c).cloned().unwrap_or_default();
+                        let cid = format!("{tid}-r{row_ix}-c{c}");
+                        let styled = build_styled_text(&cell, p);
+                        let mut d = div()
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .px(px(8.0))
+                            .py(px(6.0))
+                            .text_size(px(12.5))
+                            .text_color(p.text);
+                        if header {
+                            d = d.font_weight(FontWeight::SEMIBOLD);
+                        }
+                        d = match align_of(c) {
+                            pulldown_cmark::Alignment::Right => d.text_align(TextAlign::Right),
+                            pulldown_cmark::Alignment::Center => d.text_align(TextAlign::Center),
+                            _ => d.text_align(TextAlign::Left),
+                        };
+                        d.child(selectable_text(cid, cell.text, styled, p.selected))
+                    });
+                    div()
+                        .w_full()
+                        .flex()
+                        .flex_row()
+                        .items_start()
+                        .when(header, |d| {
+                            d.bg(p.hover).border_b_1().border_color(p.border)
+                        })
+                        .when(!header && row_ix > 0, |d| {
+                            d.border_t_1().border_color(p.border)
+                        })
+                        .children(row_cells)
+                        .into_any_element()
+                };
+                let mut table_div = div()
+                    .id(tid.clone())
+                    .debug_selector(move || tsel.to_string())
+                    .role(Role::Table)
+                    .w_full()
+                    .rounded(px(8.0))
+                    .border_1()
+                    .border_color(p.border)
+                    .overflow_hidden()
+                    .flex()
+                    .flex_col();
+                if !headers.is_empty() {
+                    table_div = table_div.child(render_row(0, headers, true));
+                }
+                for (ri, r) in rows.into_iter().enumerate() {
+                    table_div = table_div.child(render_row(ri, r, false));
+                }
+                wrap_quote(table_div.into_any_element(), quote, p)
+            }
+        };
+        out.push(el);
+    }
     out
+}
+
+#[derive(Default)]
+struct SelectableInner {
+    anchor: Option<usize>,
+    head: Option<usize>,
+    dragging: bool,
+    focus: Option<FocusHandle>,
+    raw: SharedString,
+}
+
+impl SelectableInner {
+    fn range(&self) -> Option<Range<usize>> {
+        let (a, b) = (self.anchor?, self.head?);
+        let (start, end) = if a <= b { (a, b) } else { (b, a) };
+        let start = snap_char_boundary(&self.raw, start);
+        let end = snap_char_boundary(&self.raw, end);
+        (start < end).then_some(start..end)
+    }
+}
+
+fn snap_char_boundary(s: &str, ix: usize) -> usize {
+    let mut i = ix.min(s.len());
+    while i > 0 && !s.is_char_boundary(i) {
+        i -= 1;
+    }
+    i
+}
+
+fn word_bounds(s: &str, ix: usize) -> Range<usize> {
+    let ix = snap_char_boundary(s, ix);
+    let is_word = |c: char| c.is_alphanumeric() || c == '_';
+    let mut start = ix;
+    for (i, ch) in s[..ix].char_indices().rev() {
+        if is_word(ch) {
+            start = i;
+        } else {
+            break;
+        }
+    }
+    let mut end = ix;
+    for (off, ch) in s[ix..].char_indices() {
+        if is_word(ch) {
+            end = ix + off + ch.len_utf8();
+        } else {
+            break;
+        }
+    }
+    start..end
+}
+
+fn selectable_text(
+    id: impl Into<SharedString>,
+    raw: impl Into<SharedString>,
+    styled: StyledText,
+    selection_bg: Hsla,
+) -> AnyElement {
+    let id: SharedString = id.into();
+    let sel = id.clone();
+    let raw: SharedString = raw.into();
+    let inner_id: SharedString = format!("{id}-sel").into();
+    div()
+        .id(ElementId::Name(id))
+        .debug_selector(move || sel.to_string())
+        .w_full()
+        .min_w(px(0.0))
+        .child(SelectableText {
+            id: ElementId::Name(inner_id),
+            raw,
+            styled,
+            selection_bg,
+        })
+        .into_any_element()
+}
+
+struct SelectableText {
+    id: ElementId,
+    raw: SharedString,
+    styled: StyledText,
+    selection_bg: Hsla,
+}
+
+impl Element for SelectableText {
+    type RequestLayoutState = ();
+    type PrepaintState = (Hitbox, Rc<RefCell<SelectableInner>>);
+
+    fn id(&self) -> Option<ElementId> {
+        Some(self.id.clone())
+    }
+
+    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
+        None
+    }
+
+    fn a11y_role(&self) -> Option<gpui::accesskit::Role> {
+        Some(gpui::accesskit::Role::Label)
+    }
+
+    fn write_a11y_info(&self, node: &mut gpui::accesskit::Node) {
+        node.set_value(self.raw.to_string());
+    }
+
+    fn request_layout(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        inspector_id: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, Self::RequestLayoutState) {
+        self.styled.request_layout(None, inspector_id, window, cx)
+    }
+
+    fn prepaint(
+        &mut self,
+        global_id: Option<&GlobalElementId>,
+        inspector_id: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        state: &mut Self::RequestLayoutState,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Self::PrepaintState {
+        self.styled
+            .prepaint(None, inspector_id, bounds, state, window, cx);
+        let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
+        let inner = window.with_element_state::<Rc<RefCell<SelectableInner>>, _>(
+            global_id.unwrap(),
+            |existing, window| {
+                let rc = existing.unwrap_or_default();
+                {
+                    let mut st = rc.borrow_mut();
+                    if st.raw != self.raw {
+                        st.anchor = None;
+                        st.head = None;
+                        st.dragging = false;
+                        st.raw = self.raw.clone();
+                    }
+                    let focus = st.focus.get_or_insert_with(|| cx.focus_handle()).clone();
+                    window.set_focus_handle(&focus, cx);
+                }
+                (rc.clone(), rc)
+            },
+        );
+        (hitbox, inner)
+    }
+
+    fn paint(
+        &mut self,
+        _global_id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        _bounds: Bounds<Pixels>,
+        _request: &mut Self::RequestLayoutState,
+        (hitbox, inner): &mut Self::PrepaintState,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        window.set_cursor_style(CursorStyle::IBeam, hitbox);
+        let text_layout = self.styled.layout().clone();
+        let _ = text_layout.paint_background(window, cx);
+
+        let focus = inner.borrow().focus.clone();
+        let focused = focus.as_ref().is_some_and(|f| f.is_focused(window));
+        if focused && let Some(sel) = inner.borrow().range() {
+            let line_height = text_layout.line_height();
+            let bounds = text_layout.bounds();
+            let mut y = bounds.origin.y;
+            let mut line_start = 0usize;
+            for line in text_layout.line_layouts() {
+                let line_len = line.len();
+                let wb = line.wrap_boundaries();
+                for row_ix in 0..=wb.len() {
+                    let row_start = if row_ix == 0 {
+                        0
+                    } else {
+                        let b = wb[row_ix - 1];
+                        line.runs()[b.run_ix].glyphs[b.glyph_ix].index
+                    };
+                    let row_end = if row_ix < wb.len() {
+                        let b = wb[row_ix];
+                        line.runs()[b.run_ix].glyphs[b.glyph_ix].index
+                    } else {
+                        line_len
+                    };
+                    let abs_start = line_start + row_start;
+                    let abs_end = line_start + row_end;
+                    if sel.end > abs_start && sel.start < abs_end {
+                        let a = sel.start.max(abs_start) - line_start;
+                        let b = sel.end.min(abs_end) - line_start;
+                        let row_x0 = line.unwrapped_layout.x_for_index(row_start);
+                        let x1 = bounds.origin.x + line.unwrapped_layout.x_for_index(a) - row_x0;
+                        let x2 = bounds.origin.x + line.unwrapped_layout.x_for_index(b) - row_x0;
+                        if x2 > x1 {
+                            window.paint_quad(fill(
+                                Bounds::from_corners(point(x1, y), point(x2, y + line_height)),
+                                self.selection_bg,
+                            ));
+                        }
+                    } else if row_ix == wb.len()
+                        && line_len == 0
+                        && sel.start <= line_start
+                        && sel.end > line_start
+                    {
+                        window.paint_quad(fill(
+                            Bounds::from_corners(
+                                point(bounds.origin.x, y),
+                                point(bounds.origin.x + px(6.0), y + line_height),
+                            ),
+                            self.selection_bg,
+                        ));
+                    }
+                    y += line_height;
+                }
+                line_start = line_start + line_len + 1;
+            }
+        }
+
+        let _ = text_layout.paint_foreground(window, cx);
+
+        {
+            let hitbox = hitbox.clone();
+            let layout = text_layout.clone();
+            let inner = inner.clone();
+            window.on_mouse_event(move |ev: &MouseDownEvent, phase, window, cx| {
+                if phase != DispatchPhase::Bubble
+                    || ev.button != MouseButton::Left
+                    || !hitbox.is_hovered(window)
+                {
+                    return;
+                }
+                let ix = match layout.index_for_position(ev.position) {
+                    Ok(i) | Err(i) => i,
+                };
+                let focus = {
+                    let mut st = inner.borrow_mut();
+                    let ix = snap_char_boundary(&st.raw, ix);
+                    if ev.click_count >= 3 {
+                        st.anchor = Some(0);
+                        st.head = Some(st.raw.len());
+                        st.dragging = false;
+                    } else if ev.click_count == 2 {
+                        let r = word_bounds(&st.raw, ix);
+                        st.anchor = Some(r.start);
+                        st.head = Some(r.end);
+                        st.dragging = false;
+                    } else {
+                        st.anchor = Some(ix);
+                        st.head = Some(ix);
+                        st.dragging = true;
+                    }
+                    st.focus.clone()
+                };
+                if let Some(f) = focus {
+                    window.focus(&f, cx);
+                }
+                cx.stop_propagation();
+                window.refresh();
+            });
+        }
+        {
+            let layout = text_layout.clone();
+            let inner = inner.clone();
+            window.on_mouse_event(move |ev: &MouseMoveEvent, phase, window, _cx| {
+                if phase != DispatchPhase::Bubble || !inner.borrow().dragging {
+                    return;
+                }
+                let ix = match layout.index_for_position(ev.position) {
+                    Ok(i) | Err(i) => i,
+                };
+                let mut st = inner.borrow_mut();
+                let ix = snap_char_boundary(&st.raw, ix);
+                if st.head != Some(ix) {
+                    st.head = Some(ix);
+                    window.refresh();
+                }
+            });
+        }
+        {
+            let inner = inner.clone();
+            window.on_mouse_event(move |ev: &MouseUpEvent, phase, window, _cx| {
+                if phase != DispatchPhase::Bubble || ev.button != MouseButton::Left {
+                    return;
+                }
+                let mut st = inner.borrow_mut();
+                if st.dragging {
+                    st.dragging = false;
+                    window.refresh();
+                }
+            });
+        }
+        if let Some(focus) = focus {
+            let inner = inner.clone();
+            window.on_key_event(move |ev: &KeyDownEvent, phase, window, cx| {
+                if phase != DispatchPhase::Bubble || !focus.is_focused(window) {
+                    return;
+                }
+                let m = ev.keystroke.modifiers;
+                if !(m.control || m.platform) || m.alt || m.shift {
+                    return;
+                }
+                match ev.keystroke.key.as_str() {
+                    "c" | "C" => {
+                        let st = inner.borrow();
+                        if let Some(r) = st.range() {
+                            cx.write_to_clipboard(ClipboardItem::new_string(st.raw[r].to_string()));
+                            cx.stop_propagation();
+                        }
+                    }
+                    "a" | "A" => {
+                        let mut st = inner.borrow_mut();
+                        st.anchor = Some(0);
+                        st.head = Some(st.raw.len());
+                        cx.stop_propagation();
+                        window.refresh();
+                    }
+                    _ => {}
+                }
+            });
+        }
+    }
 }
 
 /// "Save a copy" (and "Open"): a copy in Downloads, never over a file

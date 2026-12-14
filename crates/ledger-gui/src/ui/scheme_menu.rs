@@ -13,6 +13,7 @@
 //! ```
 
 use super::app::WbApp;
+use super::navigation::text_tooltip;
 use super::theme::{Mode, Palette};
 pub use crate::schemes::Filter as SchemeFilter;
 use crate::schemes::{self, Filter, Scheme};
@@ -21,13 +22,22 @@ pub use crate::schemes::{OWN, families, own};
 use egui_phosphor::regular as icon;
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    AnyElement, Context, Hsla, InteractiveElement, IntoElement, ParentElement, Rgba, Role,
-    SharedString, StatefulInteractiveElement, Styled, Window, div, px,
+    AnyElement, Context, Hsla, InteractiveElement, IntoElement, MouseButton, ParentElement, Rgba,
+    Role, SharedString, StatefulInteractiveElement, Styled, Window, div, px,
 };
+use std::time::Duration;
 
-/// The scheme in force, and the menu's state.
+/// How long the pointer rests on a scheme row (or off every scheme row)
+/// before that scheme (or the one in force) is worn live.
+const PREVIEW_AFTER: Duration = Duration::from_millis(50);
+
+/// The scheme in force, the one worn (possibly previewed on hover), and
+/// the menu's state.
 pub struct SchemeUi {
     scheme: &'static Scheme,
+    shown: &'static Scheme,
+    hovered: Option<&'static Scheme>,
+    preview_task: Option<gpui::Task<()>>,
     filter: Filter,
     open: bool,
     family: Option<&'static str>,
@@ -35,8 +45,12 @@ pub struct SchemeUi {
 
 impl Default for SchemeUi {
     fn default() -> Self {
+        let own = schemes::own(false);
         SchemeUi {
-            scheme: schemes::own(false),
+            scheme: own,
+            shown: own,
+            hovered: None,
+            preview_task: None,
             filter: Filter::All,
             open: false,
             family: None,
@@ -91,14 +105,30 @@ impl SchemeUi {
         self.scheme.key()
     }
 
+    /// The scheme currently worn ("Family/Variant"), including any live hover
+    /// preview while the menu is open.
+    pub fn shown_scheme_key(&self) -> String {
+        self.shown.key()
+    }
+
     /// Whether the menu is open.
     pub fn is_open(&self) -> bool {
         self.open
     }
 
-    /// The palette for `mode`: the scheme's when it is of that mode, else
-    /// the viewer's own (the hand-made palettes, exactly).
+    /// The palette for `mode`: a hovered preview's own palette while
+    /// previewing, else the scheme's when it is of that mode, else the
+    /// viewer's own (the hand-made palettes, exactly).
     pub fn palette(&self, mode: Mode) -> Palette {
+        if !std::ptr::eq(self.shown, self.scheme) {
+            return if self.shown.core.is_some() {
+                palette_of(self.shown)
+            } else if self.shown.dark {
+                Mode::Dark.palette()
+            } else {
+                Mode::Light.palette()
+            };
+        }
         let dark = mode == Mode::Dark;
         if self.scheme.dark == dark && self.scheme.core.is_some() {
             palette_of(self.scheme)
@@ -110,12 +140,18 @@ impl SchemeUi {
     /// Wear the viewer's own scheme of `mode` (INVARIANT 3).
     pub fn wear_own(&mut self, mode: Mode) {
         self.scheme = schemes::own(mode == Mode::Dark);
+        self.shown = self.scheme;
+        self.hovered = None;
+        self.preview_task = None;
     }
 
     /// Wear what was kept from last time (crate::scheme_menu `restored`):
     /// the window's mode is the scheme's.
     pub fn restore(&mut self, get: impl Fn(&str) -> Option<String>, system_dark: bool) -> Mode {
         (self.scheme, self.filter) = crate::scheme_menu::restored(get, system_dark);
+        self.shown = self.scheme;
+        self.hovered = None;
+        self.preview_task = None;
         if self.scheme.dark {
             Mode::Dark
         } else {
@@ -131,13 +167,43 @@ impl SchemeUi {
     pub fn close(&mut self) {
         self.open = false;
         self.family = None;
+        self.hovered = None;
+        self.preview_task = None;
+        self.shown = self.scheme;
     }
+}
+
+/// Schedule a hover preview of `target` (or restore to the in-force scheme
+/// when `target` is `None`) after [`PREVIEW_AFTER`].
+fn preview_hover(app: &mut WbApp, target: Option<&'static Scheme>, cx: &mut Context<WbApp>) {
+    let m = &mut app.nav_ui_mut().schemes;
+    if !m.open {
+        return;
+    }
+    m.hovered = target;
+    let want = target.unwrap_or(m.scheme);
+    if std::ptr::eq(want, m.shown) {
+        m.preview_task = None;
+        return;
+    }
+    let timer = cx.background_executor().clone();
+    m.preview_task = Some(cx.spawn(async move |this, cx| {
+        timer.timer(PREVIEW_AFTER).await;
+        let _ = this.update(cx, |app, cx| {
+            let m = &mut app.nav_ui_mut().schemes;
+            if m.open && std::ptr::eq(m.hovered.unwrap_or(m.scheme), want) {
+                m.shown = want;
+                cx.notify();
+            }
+        });
+    }));
 }
 
 /// Choose `s` (INVARIANT 2).
 pub fn choose(app: &mut WbApp, s: &'static Scheme, cx: &mut Context<WbApp>) {
-    app.nav_ui_mut().schemes.scheme = s;
-    app.nav_ui_mut().schemes.close();
+    let m = &mut app.nav_ui_mut().schemes;
+    m.scheme = s;
+    m.close();
     app.set_mode(if s.dark { Mode::Dark } else { Mode::Light }, cx);
 }
 
@@ -146,11 +212,12 @@ pub fn button(app: &WbApp, p: &Palette, compact: bool, cx: &mut Context<WbApp>) 
     let s = app.nav_ui().schemes.scheme;
     let open = app.nav_ui().schemes.open;
     let hover = p.hover;
+    let tip = format!("Color scheme: {}", s.label());
     div()
         .id("scheme-picker")
         .debug_selector(|| "scheme-picker".to_string())
         .role(Role::Button)
-        .aria_label(format!("Color scheme: {}", s.label()))
+        .aria_label(tip.clone())
         .aria_expanded(open)
         .h(px(28.0))
         .when(compact, |d| d.w(px(28.0)).justify_center())
@@ -162,10 +229,16 @@ pub fn button(app: &WbApp, p: &Palette, compact: bool, cx: &mut Context<WbApp>) 
         .gap(px(6.0))
         .cursor_pointer()
         .hover(move |st| st.bg(hover))
+        .tooltip(text_tooltip(tip, *p))
         .on_click(cx.listener(|this, _, _, cx| {
+            this.close_menus();
             let m = &mut this.nav_ui_mut().schemes;
-            m.open = !m.open;
-            m.family = None;
+            if m.open {
+                m.close();
+            } else {
+                m.open = true;
+                m.family = None;
+            }
             cx.notify();
         }))
         .child(super::kit::icon(
@@ -227,6 +300,11 @@ pub fn menu(
             .text_size(px(12.0))
             .whitespace_nowrap()
             .cursor_pointer()
+            .on_hover(cx.listener(|this, &on, _, cx| {
+                if on {
+                    preview_hover(this, None, cx);
+                }
+            }))
             .on_click(cx.listener(move |this, _, _, cx| {
                 cx.stop_propagation();
                 let m = &mut this.nav_ui_mut().schemes;
@@ -267,6 +345,22 @@ pub fn menu(
                 .items_center()
                 .gap(px(8.0))
                 .cursor_pointer()
+                .on_hover(cx.listener(move |this, &on, _, cx| {
+                    if single {
+                        if on {
+                            preview_hover(this, Some(first), cx);
+                        } else if this
+                            .nav_ui()
+                            .schemes()
+                            .hovered
+                            .is_some_and(|h| std::ptr::eq(h, first))
+                        {
+                            preview_hover(this, None, cx);
+                        }
+                    } else if on {
+                        preview_hover(this, None, cx);
+                    }
+                }))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     cx.stop_propagation();
                     if single {
@@ -281,7 +375,7 @@ pub fn menu(
                         cx.notify();
                     }
                 }))
-                .child(swatch(first))
+                .child(swatch(first, p))
                 .child(
                     div()
                         .flex_1()
@@ -293,6 +387,9 @@ pub fn menu(
                         .text_color(p.text)
                         .child(family),
                 )
+                .when(has_current, |d| {
+                    d.child(super::kit::icon(icon::CHECK, 11.0, p.accent))
+                })
                 .when(!single, |d| {
                     d.child(super::kit::icon(
                         if expanded {
@@ -328,11 +425,23 @@ pub fn menu(
                         .items_center()
                         .gap(px(8.0))
                         .cursor_pointer()
+                        .on_hover(cx.listener(move |this, &on, _, cx| {
+                            if on {
+                                preview_hover(this, Some(v), cx);
+                            } else if this
+                                .nav_ui()
+                                .schemes()
+                                .hovered
+                                .is_some_and(|h| std::ptr::eq(h, v))
+                            {
+                                preview_hover(this, None, cx);
+                            }
+                        }))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             cx.stop_propagation();
                             choose(this, v, cx)
                         }))
-                        .child(swatch(v))
+                        .child(swatch(v, p))
                         .child(
                             div()
                                 .whitespace_nowrap()
@@ -350,8 +459,13 @@ pub fn menu(
         .debug_selector(|| "scheme-menu".to_string())
         .role(Role::Menu)
         .aria_label("Color schemes")
-        .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .on_click(|_, _, cx| cx.stop_propagation())
+        .on_hover(cx.listener(|this, on: &bool, _, cx| {
+            if !*on {
+                preview_hover(this, None, cx);
+            }
+        }))
         .absolute()
         .left(px(side + 6.0))
         .bottom(px(8.0))
@@ -401,12 +515,14 @@ pub fn menu(
 }
 
 /// A few of a scheme's colors.
-fn swatch(s: &Scheme) -> impl IntoElement {
+fn swatch(s: &Scheme, p: &Palette) -> impl IntoElement {
     div()
         .flex()
         .flex_row()
         .flex_shrink_0()
         .rounded(px(3.0))
+        .border_1()
+        .border_color(p.border)
         .overflow_hidden()
         .children(s.swatch().map(|c| div().w(px(5.0)).h(px(12.0)).bg(hsla(c))))
 }

@@ -61,8 +61,10 @@ use gpui::{
     AnyElement, AppContext, Context, Entity, FocusHandle, Focusable, FontWeight,
     InteractiveElement, IntoElement, KeyDownEvent, MouseButton, NavigationDirection, ParentElement,
     Render, Role, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Subscription,
-    Window, div, px,
+    Window, WindowBounds, div, point, px, size,
 };
+use std::cell::Cell;
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -311,6 +313,14 @@ pub struct WbApp {
     /// The window has let its tabs go: nothing more is kept (INVARIANT 9).
     shut: bool,
     _autosave: Option<gpui::Task<()>>,
+    /// Remembered company names by book id (for "+" and loading tabs).
+    names: BTreeMap<String, String>,
+    /// Last known windowed size, only populated for real windows.
+    window_size: Option<(f32, f32)>,
+    _window_sub: Option<Subscription>,
+    /// Tab bar scroll handle and last (active, count) revealed.
+    tab_scroll: ScrollHandle,
+    tab_revealed: Cell<(usize, usize)>,
 }
 
 impl WbApp {
@@ -405,6 +415,7 @@ impl WbApp {
                 let plan = start_plan(start, &app.kept);
                 app.root = plan.root;
                 app.writes_open_list = plan.writes;
+                app.remember_names_from_kept();
                 let ids: Vec<String> = plan
                     .sources
                     .iter()
@@ -423,6 +434,55 @@ impl WbApp {
             }
         }
         app
+    }
+
+    /// Observe a real window's bounds so non-maximized, non-fullscreen
+    /// window sizes are persisted on save without disturbing tiling WMs.
+    pub fn track_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let record = |this: &mut Self, window: &Window| {
+            if !window.is_fullscreen()
+                && !window.is_maximized()
+                && matches!(window.window_bounds(), WindowBounds::Windowed(_))
+            {
+                let vp = window.viewport_size();
+                let (w, h) = (f32::from(vp.width), f32::from(vp.height));
+                if w >= 360.0 && h >= 400.0 {
+                    this.window_size = Some((w, h));
+                }
+            }
+        };
+        record(self, window);
+        self._window_sub = Some(cx.observe_window_bounds(window, move |this, window, _| {
+            record(this, window);
+        }));
+    }
+
+    fn remember_names_from_kept(&mut self) {
+        let Some(root) = self.root.clone() else {
+            return;
+        };
+        let Ok(r) = ledger_store::root::Root::find(Some(&root)) else {
+            return;
+        };
+        for id in super::menu::list_books(&root) {
+            if let Ok(book) = ledger_store::root::BookId::parse(&id)
+                && let Some(name) = self
+                    .kept
+                    .get(&crate::app::company_key(&r.book_dir(&book), "name"))
+            {
+                self.names.insert(id, name);
+            }
+        }
+    }
+
+    /// Remembered company name for `id` (from kept preferences or loaded tabs).
+    pub fn remembered_name(&self, id: &str) -> Option<&str> {
+        self.names.get(id).map(String::as_str)
+    }
+
+    /// Whether the tab bar is currently displayed.
+    pub fn has_tab_bar(&self) -> bool {
+        self.tabs.len() > 1 || (self.root.is_some() && !self.first_run)
     }
 
     /// An app over books already loaded, one tab each (tests,
@@ -460,6 +520,11 @@ impl WbApp {
             _update_look: None,
             shut: false,
             _autosave: None,
+            names: BTreeMap::new(),
+            window_size: None,
+            _window_sub: None,
+            tab_scroll: ScrollHandle::new(),
+            tab_revealed: Cell::new((0, 0)),
         }
     }
 
@@ -482,6 +547,11 @@ impl WbApp {
             &mut tab.nav,
             &mut tab.pages,
         );
+        if let Some(id) = crate::owner::book_id_of_dir(&tab.source.data_dir)
+            && let Some(name) = self.names.get(&id)
+        {
+            tab.company.set_fallback_name(name.clone());
+        }
         if let Some(owner) = self.owner.clone() {
             let agent = self
                 .tab()
@@ -734,6 +804,21 @@ impl WbApp {
             .set(DOCK_HEIGHT_KEY, format!("{}", self.dock_height));
         self.kept
             .set("dock_agent", self.dock_agent.key().to_string());
+        if let Some((w, h)) = self.window_size {
+            preferences::keep_window_size(size(px(w), px(h)), &mut self.kept);
+        }
+        if let Some(root) = self.root.clone()
+            && let Ok(r) = ledger_store::root::Root::find(Some(&root))
+        {
+            for (id, name) in &self.names {
+                if let Ok(book) = ledger_store::root::BookId::parse(id) {
+                    self.kept.set(
+                        &crate::app::company_key(&r.book_dir(&book), "name"),
+                        name.clone(),
+                    );
+                }
+            }
+        }
         if self.writes_open_list
             && let Some(root) = self.root.clone()
         {
@@ -775,6 +860,14 @@ impl WbApp {
         }
         for t in &mut self.tabs {
             any |= t.pump();
+            if let Some(b) = &t.books
+                && let Some(id) = crate::owner::book_id_of_dir(&t.source.data_dir)
+            {
+                let name = b.company_name().to_string();
+                if self.names.get(&id) != Some(&name) {
+                    self.names.insert(id, name);
+                }
+            }
         }
         any |= self.pump_assist();
         if matches!(self.dialog, Dialog::Held(_)) && self.holding().is_empty() {
@@ -844,12 +937,15 @@ impl WbApp {
     /// Open `which`, or close it when it is the one open.
     pub fn toggle_menu(&mut self, which: super::menu::Open, cx: &mut Context<Self>) {
         let same = std::mem::discriminant(&self.menu) == std::mem::discriminant(&which);
+        self.navui.schemes.close();
+        self.navui.status_menu = false;
         self.menu = if same { super::menu::Open::None } else { which };
         cx.notify();
     }
 
     pub fn close_menus(&mut self) {
         self.menu = super::menu::Open::None;
+        self.navui.status_menu = false;
     }
 
     pub fn close_menus_notify(&mut self, cx: &mut Context<Self>) {
@@ -933,6 +1029,7 @@ impl WbApp {
                 if let Ok(r) = ledger_store::root::Root::find(root.as_deref()) {
                     self.root = Some(r.path().to_path_buf());
                     self.writes_open_list = true;
+                    self.remember_names_from_kept();
                 }
                 self.open(Source { data_dir, today }, cx);
                 self.welcome = None;
@@ -959,6 +1056,7 @@ impl WbApp {
     pub fn activate(&mut self, i: usize, cx: &mut Context<Self>) {
         if i < self.tabs.len() {
             self.active = i;
+            self.navui.status_menu = false;
             cx.notify();
         }
     }
@@ -992,6 +1090,7 @@ impl WbApp {
                 .tab()
                 .is_some_and(|t| !matches!(t.owner.dialog, super::owner_dialogs::OwnerDialog::None))
             || self.web_prompt_visible()
+            || self.navui.status_menu
             || !matches!(self.menu, super::menu::Open::None)
             || self.navui.palette.is_some()
             || self.navui.schemes.is_open()
@@ -1025,7 +1124,7 @@ impl WbApp {
         if self.web_prompt_visible() {
             return;
         }
-        if !matches!(self.menu, super::menu::Open::None) {
+        if self.navui.status_menu || !matches!(self.menu, super::menu::Open::None) {
             self.close_menus_notify(cx);
             return;
         }
@@ -1125,6 +1224,14 @@ impl WbApp {
         let k = &ev.keystroke;
         let m = k.modifiers;
         match k.key.as_str() {
+            "escape" => {
+                if self.navui.schemes.is_open() {
+                    self.navui.schemes.close();
+                    cx.notify();
+                } else if self.navui.status_menu || !matches!(self.menu, super::menu::Open::None) {
+                    self.close_menus_notify(cx);
+                }
+            }
             "left" if m.alt => self.back(cx),
             "right" if m.alt => self.forward(cx),
             "[" if m.platform => self.back(cx),
@@ -1142,7 +1249,86 @@ impl WbApp {
         }
     }
 
-    fn tab_bar(&self, p: &Palette, cx: &mut Context<Self>) -> AnyElement {
+    fn tab_bar(&self, p: &Palette, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let reveal_key = (self.active, self.tabs.len());
+        if self.tab_revealed.get() != reveal_key {
+            self.tab_revealed.set(reveal_key);
+            if !self.tabs.is_empty() {
+                self.tab_scroll.scroll_to_item(self.active);
+            }
+        }
+        let vw = f32::from(window.viewport_size().width);
+        let avail_w = vw - 16.0 - if self.root.is_some() { 32.0 } else { 0.0 };
+        let total_tabs_w: f32 = self
+            .tabs
+            .iter()
+            .enumerate()
+            .map(|(i, t)| {
+                let title = t.title();
+                let run = gpui::TextRun {
+                    len: title.len(),
+                    font: ui_font(FontWeight::SEMIBOLD),
+                    color: p.text,
+                    background_color: None,
+                    underline: None,
+                    strikethrough: None,
+                };
+                let tw = f32::from(
+                    window
+                        .text_system()
+                        .layout_line(title, px(12.5), &[run], None)
+                        .width,
+                )
+                .ceil();
+                let s = self.status_of(i);
+                let mark_w = if s.serves && s.link != crate::connections::Link::Unknown {
+                    20.0
+                } else {
+                    0.0
+                };
+                (20.0 + mark_w + tw + 6.0 + 28.0 + 4.0).clamp(110.0, 240.0)
+            })
+            .fold(0.0_f32, |acc, w| acc + w)
+            + self.tabs.len().saturating_sub(1) as f32 * 4.0;
+        let max_x = self.tab_scroll.max_offset().x;
+        let off_x = self.tab_scroll.offset().x;
+        let overflows = total_tabs_w > avail_w + 0.5 || max_x > px(0.5);
+        let can_prev = overflows && off_x < px(-0.5);
+        let can_next = overflows && (max_x <= px(0.5) || off_x > -max_x + px(0.5));
+        let step_btn =
+            |id: &'static str, glyph: &'static str, label: &'static str, dir: f32, on: bool| {
+                let hover = p.hover;
+                div()
+                    .id(id)
+                    .debug_selector(move || id.to_string())
+                    .role(Role::Button)
+                    .aria_label(label)
+                    .w(px(22.0))
+                    .h(px(26.0))
+                    .mb(px(2.0))
+                    .flex_shrink_0()
+                    .rounded(px(6.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .when(on, |d| {
+                        d.cursor_pointer()
+                            .hover(move |s| s.bg(hover))
+                            .tooltip(super::navigation::text_tooltip(label, *p))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                let w = f32::from(this.tab_scroll.bounds().size.width) * 0.6;
+                                let step = w.max(120.0);
+                                let max = this.tab_scroll.max_offset().x;
+                                let x = (this.tab_scroll.offset().x + px(dir * step))
+                                    .max(-max)
+                                    .min(px(0.0));
+                                this.tab_scroll.set_offset(point(x, px(0.0)));
+                                cx.notify();
+                            }))
+                    })
+                    .child(kit::icon(glyph, 13.0, if on { p.muted } else { p.faint }))
+            };
         div()
             .id("tab-bar")
             .debug_selector(|| "tab-bar".to_string())
@@ -1159,65 +1345,141 @@ impl WbApp {
             .flex_row()
             .items_end()
             .gap(px(4.0))
-            .overflow_x_scroll()
-            .children(self.tabs.iter().enumerate().map(|(i, t)| {
-                let on = i == self.active;
-                let title: SharedString = t.title().into();
-                let hover = p.hover;
-                let held = t.jobs.holding();
-                let close_btn = kit::icon_button(
-                    format!("tab-close-{i}"),
-                    icon::X,
-                    format!("Close {title}"),
-                    held.is_none(),
-                    p,
-                    cx.listener(move |this, _, _, cx| {
-                        // The tab under it must not take the click.
-                        cx.stop_propagation();
-                        this.ask_close(i, cx)
-                    }),
-                );
-                let close_btn = match held {
-                    Some(why) => close_btn
-                        .aria_label(format!("Close {title}: {why}"))
-                        .aria_description(why)
-                        .on_click(|_, _, cx| cx.stop_propagation()),
-                    None => close_btn,
-                };
+            .when(overflows, |d| {
+                d.child(step_btn(
+                    "tab-prev",
+                    icon::CARET_LEFT,
+                    "Earlier tabs",
+                    1.0,
+                    can_prev,
+                ))
+            })
+            .child(
                 div()
-                    .id(("tab", i))
-                    .debug_selector(move || format!("tab-{i}"))
-                    .role(Role::Tab)
-                    .aria_label(title.clone())
-                    .aria_selected(on)
-                    .h(px(30.0))
-                    .px(px(10.0))
-                    .rounded_t(px(8.0))
-                    .when(on, |d| {
-                        d.bg(p.bg).border_1().border_b_0().border_color(p.border)
-                    })
-                    .when(!on, |d| d.hover(move |s| s.bg(hover)))
-                    .cursor_pointer()
+                    .id("tab-strip")
+                    .track_scroll(&self.tab_scroll)
+                    .flex_shrink(1.0)
+                    .min_w(px(0.0))
+                    .overflow_x_scroll()
                     .flex()
                     .flex_row()
-                    .items_center()
-                    .gap(px(6.0))
-                    .on_click(cx.listener(move |this, _, _, cx| this.activate(i, cx)))
-                    .children(self.tab_mark(i, p))
-                    .child(
+                    .items_end()
+                    .gap(px(4.0))
+                    .children(self.tabs.iter().enumerate().map(|(i, t)| {
+                        let on = i == self.active;
+                        let title: SharedString = t.title().into();
+                        let held = t.jobs.holding();
+                        let hover = p.hover;
+                        let mut detail = match crate::owner::book_id_of_dir(&t.source.data_dir) {
+                            Some(id) if id != title.as_ref() => format!("{title}\n{id}"),
+                            _ => title.to_string(),
+                        };
+                        let status = self.status_of(i);
+                        if status.serves && status.link != crate::connections::Link::Unknown {
+                            detail.push('\n');
+                            detail.push_str(&status.hover());
+                        }
+                        let close_tip = held.clone().unwrap_or_else(|| format!("Close {title}"));
+                        let close_btn = match held {
+                            None => kit::icon_button(
+                                format!("tab-close-{i}"),
+                                icon::X,
+                                format!("Close {title}"),
+                                true,
+                                p,
+                                cx.listener(move |this, _, _, cx| {
+                                    // The tab under it must not take the click.
+                                    cx.stop_propagation();
+                                    this.ask_close(i, cx)
+                                }),
+                            )
+                            .tooltip(super::navigation::text_tooltip(close_tip, *p)),
+                            Some(why) => div()
+                                .id(SharedString::from(format!("tab-close-{i}")))
+                                .debug_selector(move || format!("tab-close-{i}"))
+                                .role(Role::Button)
+                                .aria_label(format!("Close {title}: {why}"))
+                                .aria_description(why.clone())
+                                .on_click(|_, _, cx| cx.stop_propagation())
+                                .w(px(28.0))
+                                .h(px(28.0))
+                                .flex_shrink_0()
+                                .rounded(px(6.0))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .child(kit::icon(icon::X, 16.0, p.faint))
+                                .tooltip(super::navigation::text_tooltip(why, *p)),
+                        };
                         div()
-                            .text_size(px(12.5))
-                            .font_weight(if on {
-                                FontWeight::SEMIBOLD
-                            } else {
-                                FontWeight::NORMAL
+                            .id(("tab", i))
+                            .debug_selector(move || format!("tab-{i}"))
+                            .role(Role::Tab)
+                            .aria_label(title.clone())
+                            .aria_selected(on)
+                            .relative()
+                            .h(px(30.0))
+                            .min_w(px(110.0))
+                            .max_w(px(240.0))
+                            .flex_shrink_0()
+                            .px(px(10.0))
+                            .rounded_t(px(8.0))
+                            .overflow_hidden()
+                            .when(on, |d| {
+                                d.bg(p.bg).border_1().border_b_0().border_color(p.border)
                             })
-                            .text_color(if on { p.text } else { p.muted })
-                            .whitespace_nowrap()
-                            .child(title.clone()),
-                    )
-                    .child(close_btn)
-            }))
+                            .when(!on, |d| d.hover(move |s| s.bg(hover)))
+                            .cursor_pointer()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(6.0))
+                            .tooltip(super::navigation::text_tooltip(detail, *p))
+                            .on_click(cx.listener(move |this, _, _, cx| this.activate(i, cx)))
+                            .on_aux_click(cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.ask_close(i, cx);
+                            }))
+                            .when(on, |d| {
+                                d.child(
+                                    div()
+                                        .absolute()
+                                        .top_0()
+                                        .left_0()
+                                        .right_0()
+                                        .h(px(2.5))
+                                        .bg(p.accent),
+                                )
+                            })
+                            .children(self.tab_mark(i, p))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w(px(0.0))
+                                    .text_size(px(12.5))
+                                    .font_weight(if on {
+                                        FontWeight::SEMIBOLD
+                                    } else {
+                                        FontWeight::NORMAL
+                                    })
+                                    .text_color(if on { p.text } else { p.muted })
+                                    .whitespace_nowrap()
+                                    .overflow_x_hidden()
+                                    .text_ellipsis()
+                                    .child(title.clone()),
+                            )
+                            .child(close_btn)
+                    })),
+            )
+            .when(overflows, |d| {
+                d.child(step_btn(
+                    "tab-next",
+                    icon::CARET_RIGHT,
+                    "Later tabs",
+                    -1.0,
+                    can_next,
+                ))
+            })
             .when(self.root.is_some(), |d| {
                 d.child(super::menu::plus(self, p, cx))
             })
@@ -1253,7 +1515,12 @@ impl WbApp {
             };
         }
         let Some(t) = self.tab() else {
-            return kit::empty(icon::BUILDINGS, "No company open", "", p).into_any_element();
+            let sub = if self.root.is_some() {
+                "Open a company with the + at the top of the window."
+            } else {
+                ""
+            };
+            return kit::empty(icon::BUILDINGS, "No company is open", sub, p).into_any_element();
         };
         if let Some(b) = t.books.clone() {
             let route = t.nav.current.clone();
@@ -1597,8 +1864,8 @@ impl Render for WbApp {
         overlays.extend(super::menu::overlay(self, &p, window, cx));
         let height = f32::from(window.viewport_size().height);
         let server = self.server_notice_bar(&p, height, cx);
-        let tabs = if self.tabs.len() > 1 || (self.root.is_some() && !self.first_run) {
-            Some(self.tab_bar(&p, cx))
+        let tabs = if self.has_tab_bar() {
+            Some(self.tab_bar(&p, window, cx))
         } else {
             None
         };
@@ -1638,7 +1905,7 @@ impl Render for WbApp {
                     .w_full()
                     .flex()
                     .flex_row()
-                    .child(super::navigation::sidebar(self, &p, compact, cx))
+                    .child(super::navigation::sidebar(self, &p, compact, window, cx))
                     .child(
                         div()
                             .flex_1()

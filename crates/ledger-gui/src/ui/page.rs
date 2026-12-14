@@ -12,7 +12,10 @@
 
 use super::app::WbApp;
 use super::theme::Palette;
-use super::{accounts, capital, cash, connect, kit, overview, profit, reconciliation, reports};
+use super::{
+    accounts, capital, cash, connect, kit, overview, parties, profit, projects, reconciliation,
+    reports,
+};
 use crate::books::Books;
 use crate::nav::Route;
 use gpui::{AnyElement, Context, IntoElement};
@@ -59,6 +62,11 @@ pub struct PageState {
     pub capital: capital::State,
     /// The Connect page's memory (ui/connect.rs).
     pub connect: connect::State,
+    /// The party directory's filters and search, and the party page's
+    /// copies.
+    pub parties: parties::State,
+    /// The projects list's status filter and a project's snapshot span.
+    pub projects: crate::pages::projects::State,
 }
 
 /// The page for `pc.route`. Routes not ported yet say so (ui/app.rs
@@ -73,6 +81,10 @@ pub fn render(pc: &PageCx<'_>, cx: &mut Context<WbApp>) -> AnyElement {
         Route::Account(id) => accounts::render_account(pc, *id, cx),
         Route::Reconciliation(id) => reconciliation::render(pc, *id, cx),
         Route::Connect => connect::render(pc, cx),
+        Route::Parties => parties::render_list(pc, cx),
+        Route::Party(id) => parties::render_party(pc, *id, cx),
+        Route::Projects => projects::render_list(pc, cx),
+        Route::Project(id) => projects::render_project(pc, *id, cx),
         r => kit::unported(&title(r, Some(pc.books)), &pc.p).into_any_element(),
     }
 }

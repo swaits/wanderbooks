@@ -2548,3 +2548,363 @@ async fn a_host_with_the_default_port_is_the_same_host() {
     ));
     assert_eq!(parse(&raw(h.addr, &bytes).await).status, 200);
 }
+
+// ---- coherent approval + principal reads across set_post and revoke ----------------
+
+/// Install a one-shot `before_live_check` seam for `target_site`:
+/// - If `remote.inner` is NOT held (a split read), runs `action` to completion
+///   before `live_token` runs, deterministically exposing the stale `token_id`.
+/// - If `remote.inner` IS held (the coherent fix), starts `action` on a worker
+///   thread so it contends on `remote.inner` while `live_token` completes.
+fn arm_before_live_check_race<F>(
+    h: &H,
+    target_site: &'static str,
+    action: F,
+) -> std::sync::mpsc::Receiver<Response>
+where
+    F: FnOnce(&Arc<Books>) -> Response + Send + 'static,
+{
+    use std::sync::atomic::AtomicBool;
+    let (start_tx, start_rx) = std::sync::mpsc::channel::<()>();
+    let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
+    let (res_tx, res_rx) = std::sync::mpsc::channel::<Response>();
+    let books = h.books.clone();
+    std::thread::spawn(move || {
+        if start_rx.recv().is_err() {
+            return;
+        }
+        let resp = action(&books);
+        let _ = res_tx.send(resp);
+        let _ = done_tx.send(());
+    });
+    let fired = Arc::new(AtomicBool::new(false));
+    let start_tx = Mutex::new(Some(start_tx));
+    let done_rx = Mutex::new(Some(done_rx));
+    let remote = h.books.remote.clone();
+    h.books
+        .remote
+        .set_before_live_check(Some(Arc::new(move |site| {
+            if site != target_site || fired.swap(true, Ordering::SeqCst) {
+                return;
+            }
+            let split_read = remote.inner.try_lock().is_ok();
+            if let Some(tx) = start_tx.lock().unwrap().take() {
+                let _ = tx.send(());
+            }
+            if split_read && let Some(rx) = done_rx.lock().unwrap().take() {
+                let _ = rx.recv();
+            }
+        })));
+    res_rx
+}
+
+fn arm_after_finish_save_barrier<F>(h: &H, action: F) -> std::sync::mpsc::Receiver<Response>
+where
+    F: FnOnce(&Arc<Books>) -> Response + Send + 'static,
+{
+    use std::sync::atomic::AtomicBool;
+    let (reached_tx, reached_rx) = std::sync::mpsc::channel::<()>();
+    let (proceed_tx, proceed_rx) = std::sync::mpsc::channel::<()>();
+    let (res_tx, res_rx) = std::sync::mpsc::channel::<Response>();
+    let books = h.books.clone();
+    std::thread::spawn(move || {
+        if reached_rx.recv().is_err() {
+            return;
+        }
+        let resp = action(&books);
+        let _ = res_tx.send(resp);
+        let _ = proceed_tx.send(());
+    });
+    let fired = Arc::new(AtomicBool::new(false));
+    let reached_tx = Mutex::new(Some(reached_tx));
+    let proceed_rx = Mutex::new(Some(proceed_rx));
+    h.books.remote.set_after_finish_save(Some(Arc::new(move || {
+        if fired.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        if let Some(tx) = reached_tx.lock().unwrap().take() {
+            let _ = tx.send(());
+        }
+        if let Some(rx) = proceed_rx.lock().unwrap().take() {
+            let _ = rx.recv();
+        }
+    })));
+    res_rx
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn authenticate_stays_coherent_when_posting_toggles_before_principal_check() {
+    let h = harness().await;
+    let (_, access, _) = claude(&h, "acme").await;
+    let approval = approvals_of(&h, "acme").await[0].clone();
+    let approval_id = approval.id.clone();
+
+    let swapped = arm_before_live_check_race(&h, "authenticate", move |books| {
+        books.admin(Request::RemoteSetPost {
+            approval: approval_id,
+            post: true,
+        })
+    });
+    let resp = mcp(&h, Some(&access), "acme", initialize()).await;
+    h.books.remote.set_before_live_check(None);
+    assert_eq!(resp.status, 200, "{}", resp.body);
+    let set_resp = swapped.recv().unwrap();
+    assert!(
+        matches!(set_resp, Response::RemoteApprovals(ref a) if a.len() == 1 && a[0].may_post),
+        "{set_resp:?}"
+    );
+
+    // Next call uses the updated post scope (no stale scope); lowering revokes post again.
+    let post = call(
+        3,
+        "books.post_entry",
+        json!({"entry_id": 1, "confirmed": true, "request_key": "post-key-auth-1"}),
+    );
+    let after_raise = mcp(&h, Some(&access), "acme", post.clone()).await;
+    assert!(
+        !tool_text(&after_raise).contains("needs books:post"),
+        "{}",
+        after_raise.body
+    );
+    assert!(matches!(
+        admin(
+            &h.books,
+            Request::RemoteSetPost {
+                approval: approval.id.clone(),
+                post: false,
+            },
+        )
+        .await,
+        Response::RemoteApprovals(ref a) if a.len() == 1 && !a[0].may_post
+    ));
+    let after_lower = mcp(&h, Some(&access), "acme", post).await;
+    assert!(
+        tool_text(&after_lower).contains("books:post"),
+        "{}",
+        after_lower.body
+    );
+
+    // A real revoke still wins immediately.
+    let live = approvals_of(&h, "acme").await[0].clone();
+    assert!(matches!(
+        admin(
+            &h.books,
+            Request::TokenRevoke {
+                book: "acme".into(),
+                name: live.token_name,
+                id: Some(live.token_id),
+            },
+        )
+        .await,
+        Response::TokenRevoked(_)
+    ));
+    assert_eq!(
+        mcp(&h, Some(&access), "acme", initialize()).await.status,
+        401
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn approvals_list_does_not_drop_live_approval_during_set_post() {
+    let h = harness().await;
+    let (client, access, refresh_token) = claude(&h, "acme").await;
+    let approval = approvals_of(&h, "acme").await[0].clone();
+    let approval_id = approval.id.clone();
+
+    let swapped = arm_before_live_check_race(&h, "approvals", move |books| {
+        books.admin(Request::RemoteSetPost {
+            approval: approval_id,
+            post: true,
+        })
+    });
+    let listed = approvals_of(&h, "acme").await;
+    h.books.remote.set_before_live_check(None);
+    assert_eq!(listed.len(), 1, "{listed:?}");
+    assert_eq!(listed[0].id, approval.id);
+    let set_resp = swapped.recv().unwrap();
+    assert!(
+        matches!(set_resp, Response::RemoteApprovals(ref a) if a.len() == 1 && a[0].may_post),
+        "{set_resp:?}"
+    );
+
+    // Neither access nor refresh tokens were wrongly wiped.
+    assert_eq!(
+        mcp(&h, Some(&access), "acme", initialize()).await.status,
+        200
+    );
+    let refreshed = refresh(&h, &client, &refresh_token).await;
+    assert_eq!(refreshed.status, 200, "{}", refreshed.body);
+    assert!(
+        refreshed.json()["scope"]
+            .as_str()
+            .unwrap()
+            .contains("books:post")
+    );
+
+    // A real revoke still removes it.
+    let live = approvals_of(&h, "acme").await[0].clone();
+    assert!(matches!(
+        admin(
+            &h.books,
+            Request::TokenRevoke {
+                book: "acme".into(),
+                name: live.token_name,
+                id: Some(live.token_id),
+            },
+        )
+        .await,
+        Response::TokenRevoked(_)
+    ));
+    assert!(approvals_of(&h, "acme").await.is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn exchange_code_stays_coherent_when_posting_toggles_before_principal_check() {
+    let h = harness().await;
+    let c = register(&h, "Claude", &[CLAUDE_CB]).await;
+    let id = c["client_id"].as_str().unwrap().to_string();
+    let (code, verifier) = sign_in(&h, &id, CLAUDE_CB, "acme", 81, false).await;
+    let approval = approvals_of(&h, "acme").await[0].clone();
+    let approval_id = approval.id.clone();
+
+    let swapped = arm_before_live_check_race(&h, "exchange_code", move |books| {
+        books.admin(Request::RemoteSetPost {
+            approval: approval_id,
+            post: true,
+        })
+    });
+    let tok = exchange(&h, &id, &code, &verifier, CLAUDE_CB).await;
+    h.books.remote.set_before_live_check(None);
+    assert_eq!(tok.status, 200, "{}", tok.body);
+    let set_resp = swapped.recv().unwrap();
+    assert!(
+        matches!(set_resp, Response::RemoteApprovals(ref a) if a.len() == 1 && a[0].may_post),
+        "{set_resp:?}"
+    );
+    let body = tok.json();
+    assert!(
+        body["scope"].as_str().unwrap().contains("books:post"),
+        "{body}"
+    );
+    let access = body["access_token"].as_str().unwrap().to_string();
+    assert_eq!(
+        mcp(&h, Some(&access), "acme", initialize()).await.status,
+        200
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn decide_returns_live_approval_info_when_posting_toggles_before_info_read() {
+    let h = harness().await;
+    let c = register(&h, "Claude", &[CLAUDE_CB]).await;
+    let id = c["client_id"].as_str().unwrap().to_string();
+    let (_verifier, challenge) = pkce(82);
+    let page = http(
+        &h,
+        "GET",
+        &authorize_path(&id, CLAUDE_CB, &challenge, "acme", &[]),
+        &[],
+        "",
+    )
+    .await;
+    assert_eq!(page.status, 200);
+    let waiting = pending(&h).await;
+    assert_eq!(waiting.len(), 1);
+
+    let swapped = arm_before_live_check_race(&h, "decide", move |books| {
+        let Response::RemoteApprovals(list) = books.admin(Request::RemoteApprovals {
+            book: Some("acme".into()),
+        }) else {
+            panic!("expected approvals");
+        };
+        books.admin(Request::RemoteSetPost {
+            approval: list[0].id.clone(),
+            post: true,
+        })
+    });
+    let decided = decide(&h, &waiting[0].id, true, false).await;
+    h.books.remote.set_before_live_check(None);
+    let set_resp = swapped.recv().unwrap();
+    assert!(
+        matches!(set_resp, Response::RemoteApprovals(ref a) if a.len() == 1 && a[0].may_post),
+        "{set_resp:?}"
+    );
+    match decided {
+        Response::RemoteDecided {
+            approval: Some(_), ..
+        } => {}
+        other => panic!("expected Some(info), got {other:?}"),
+    }
+    let after = approvals_of(&h, "acme").await;
+    assert_eq!(after.len(), 1);
+    assert!(after[0].may_post, "{after:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn finish_revalidates_scope_and_revoke_after_async_save() {
+    let h = harness().await;
+    let c = register(&h, "Claude", &[CLAUDE_CB]).await;
+    let id = c["client_id"].as_str().unwrap().to_string();
+    let (code, verifier) = sign_in(&h, &id, CLAUDE_CB, "acme", 83, false).await;
+    let approval = approvals_of(&h, "acme").await[0].clone();
+
+    // 1. set_post raises posting while exchange_code's save_async is running:
+    //    finish revalidates and returns the live scope (not empty "").
+    let approval_id = approval.id.clone();
+    let raised = arm_after_finish_save_barrier(&h, move |books| {
+        books.admin(Request::RemoteSetPost {
+            approval: approval_id,
+            post: true,
+        })
+    });
+    let tok = exchange(&h, &id, &code, &verifier, CLAUDE_CB).await;
+    h.books.remote.set_after_finish_save(None);
+    assert!(matches!(
+        raised.recv().unwrap(),
+        Response::RemoteApprovals(_)
+    ));
+    assert_eq!(tok.status, 200, "{}", tok.body);
+    let body = tok.json();
+    let scope = body["scope"].as_str().unwrap();
+    assert!(scope.contains("books:post"), "stale/empty scope: {body}");
+    let r1 = body["refresh_token"].as_str().unwrap().to_string();
+
+    // 2. set_post lowers posting while refresh's save_async is running:
+    //    finish revalidates and returns the lowered scope (no stale books:post, not "").
+    let approval_id = approval.id.clone();
+    let lowered = arm_after_finish_save_barrier(&h, move |books| {
+        books.admin(Request::RemoteSetPost {
+            approval: approval_id,
+            post: false,
+        })
+    });
+    let ref_resp = refresh(&h, &id, &r1).await;
+    h.books.remote.set_after_finish_save(None);
+    assert!(matches!(
+        lowered.recv().unwrap(),
+        Response::RemoteApprovals(_)
+    ));
+    assert_eq!(ref_resp.status, 200, "{}", ref_resp.body);
+    let body = ref_resp.json();
+    assert_eq!(body["scope"], "books:read books:write", "{body}");
+    let r2 = body["refresh_token"].as_str().unwrap().to_string();
+
+    // 3. A real revoke during save_async wins: finish refuses instead of returning tokens.
+    let live = approvals_of(&h, "acme").await[0].clone();
+    let revoked = arm_after_finish_save_barrier(&h, move |books| {
+        books.admin(Request::TokenRevoke {
+            book: "acme".into(),
+            name: live.token_name,
+            id: Some(live.token_id),
+        })
+    });
+    let ref_after_revoke = refresh(&h, &id, &r2).await;
+    h.books.remote.set_after_finish_save(None);
+    assert!(matches!(revoked.recv().unwrap(), Response::TokenRevoked(_)));
+    assert_eq!(ref_after_revoke.status, 400, "{}", ref_after_revoke.body);
+    assert_eq!(ref_after_revoke.json()["error"], "invalid_grant");
+    assert!(approvals_of(&h, "acme").await.is_empty());
+    let inner = h.books.remote.inner();
+    assert!(inner.access.is_empty());
+    assert!(inner.refresh.is_empty());
+}

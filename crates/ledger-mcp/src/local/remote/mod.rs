@@ -420,6 +420,11 @@ impl OauthError {
     }
 }
 
+#[cfg(test)]
+type LiveCheckHook = Arc<dyn Fn(&'static str) + Send + Sync>;
+#[cfg(test)]
+type AfterSaveHook = Arc<dyn Fn() + Send + Sync>;
+
 /// What the remote door holds (invariants above).
 pub(super) struct Remote {
     inner: Mutex<Inner>,
@@ -430,6 +435,10 @@ pub(super) struct Remote {
     dir: Mutex<Option<PathBuf>>,
     version: AtomicU64,
     written: Mutex<u64>,
+    #[cfg(test)]
+    before_live_check: RwLock<Option<LiveCheckHook>>,
+    #[cfg(test)]
+    after_finish_save: RwLock<Option<AfterSaveHook>>,
 }
 
 fn sha_hex(text: &str) -> String {
@@ -676,6 +685,10 @@ impl Remote {
             dir: Mutex::new(None),
             version: AtomicU64::new(0),
             written: Mutex::new(0),
+            #[cfg(test)]
+            before_live_check: RwLock::new(None),
+            #[cfg(test)]
+            after_finish_save: RwLock::new(None),
         }
     }
 
@@ -697,6 +710,42 @@ impl Remote {
     #[cfg(test)]
     pub(super) fn set_docs(&self, docs: Arc<dyn ClientDocs>) {
         *self.docs.write().unwrap() = docs;
+    }
+
+    /// Test seam: invoked right before checking live principals for an approval.
+    #[cfg(test)]
+    pub(super) fn set_before_live_check(&self, hook: Option<LiveCheckHook>) {
+        *self.before_live_check.write().unwrap() = hook;
+    }
+
+    #[cfg(test)]
+    fn hit_before_live_check(&self, site: &'static str) {
+        let hook = self
+            .before_live_check
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        if let Some(f) = hook {
+            f(site);
+        }
+    }
+
+    /// Test seam: invoked right after `save_async` in `finish`.
+    #[cfg(test)]
+    pub(super) fn set_after_finish_save(&self, hook: Option<AfterSaveHook>) {
+        *self.after_finish_save.write().unwrap() = hook;
+    }
+
+    #[cfg(test)]
+    fn hit_after_finish_save(&self) {
+        let hook = self
+            .after_finish_save
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        if let Some(f) = hook {
+            f();
+        }
     }
 
     pub(super) fn door(&self) -> Option<Arc<Door>> {
@@ -1761,7 +1810,15 @@ impl Remote {
             }
         }
         self.save()?;
-        let info = self.approval_info(books, &approval);
+        let info = {
+            let inner = self.inner();
+            #[cfg(test)]
+            self.hit_before_live_check("decide");
+            inner
+                .approvals
+                .get(&approval.id)
+                .and_then(|a| Self::approval_info(books, a))
+        };
         Ok((
             format!("Allowed. {} can reach these books.", approval.label),
             info,
@@ -1905,14 +1962,18 @@ impl Remote {
         let _ = self.save();
     }
 
-    fn approval_info(&self, books: &Books, approval: &Approval) -> Option<ApprovalInfo> {
+    fn approval_info(books: &Books, approval: &Approval) -> Option<ApprovalInfo> {
         let token = super::live_token(
             books,
             &approval.book,
             &approval.token_name,
             &approval.token_id,
         )?;
-        Some(ApprovalInfo {
+        Some(Self::approval_info_of(approval, &token))
+    }
+
+    fn approval_info_of(approval: &Approval, token: &Token) -> ApprovalInfo {
+        ApprovalInfo {
             id: approval.id.clone(),
             book: approval.book.clone(),
             label: approval.label.clone(),
@@ -1921,34 +1982,47 @@ impl Remote {
             may_post: token.scopes.contains(&Scope::Post),
             created: approval.created,
             last_used: (approval.last_used > approval.created).then_some(approval.last_used),
-        })
+        }
     }
 
     /// The live approvals (those whose token still stands), for `book` or
     /// all; the ones revoked are forgotten, with their refresh tokens.
     pub(super) fn approvals(&self, books: &Books, book: Option<&str>) -> Vec<ApprovalInfo> {
         let _ = self.load(books);
-        let all: Vec<Approval> = self.inner().approvals.values().cloned().collect();
-        let mut gone = Vec::new();
-        let mut out = Vec::new();
-        for a in all {
-            match self.approval_info(books, &a) {
-                Some(info) => {
-                    if book.is_none_or(|b| b == a.book) {
-                        out.push(info);
-                    }
-                }
-                None => gone.push(a.id),
-            }
-        }
-        if !gone.is_empty() {
+        let (out, has_gone) = {
             let mut inner = self.inner();
-            for id in &gone {
-                inner.approvals.remove(id);
+            #[cfg(test)]
+            self.hit_before_live_check("approvals");
+            let guard = books.principals.read().unwrap_or_else(|e| e.into_inner());
+            let tokens = guard.as_ref().ok().map(|p| p.tokens());
+            let mut gone = Vec::new();
+            let mut out = Vec::new();
+            for a in inner.approvals.values() {
+                let live = tokens.and_then(|ts| {
+                    ts.iter()
+                        .find(|t| t.book == a.book && t.name == a.token_name && t.id == a.token_id)
+                });
+                match live {
+                    Some(token) => {
+                        if book.is_none_or(|b| b == a.book) {
+                            out.push(Self::approval_info_of(a, token));
+                        }
+                    }
+                    None => gone.push(a.id.clone()),
+                }
             }
-            inner.refresh.retain(|_, r| !gone.contains(&r.approval));
-            inner.access.retain(|_, r| !gone.contains(&r.approval));
-            drop(inner);
+            drop(guard);
+            let has_gone = !gone.is_empty();
+            if has_gone {
+                for id in &gone {
+                    inner.approvals.remove(id);
+                }
+                inner.refresh.retain(|_, r| !gone.contains(&r.approval));
+                inner.access.retain(|_, r| !gone.contains(&r.approval));
+            }
+            (out, has_gone)
+        };
+        if has_gone {
             let _ = self.save();
         }
         out
@@ -2163,23 +2237,28 @@ impl Remote {
                 return Err(bad("the PKCE verifier doesn't match"));
             }
         }
-        let approval = self
-            .inner()
-            .approvals
-            .get(&code.approval)
-            .cloned()
-            .filter(|a| a.book == code.book)
-            .ok_or_else(|| bad("that connection no longer exists"))?;
-        if !super::token_is_live(
-            books,
-            &approval.book,
-            &approval.token_name,
-            &approval.token_id,
-        ) {
-            return Err(bad("that connection was revoked"));
-        }
-        self.issue(books, door, client, &approval, &code.family, None)
-            .await
+        let (approval, minted) = {
+            let mut inner = self.inner();
+            let approval = inner
+                .approvals
+                .get(&code.approval)
+                .cloned()
+                .filter(|a| a.book == code.book)
+                .ok_or_else(|| bad("that connection no longer exists"))?;
+            #[cfg(test)]
+            self.hit_before_live_check("exchange_code");
+            if !super::token_is_live(
+                books,
+                &approval.book,
+                &approval.token_name,
+                &approval.token_id,
+            ) {
+                return Err(bad("that connection was revoked"));
+            }
+            let minted = self.mint(&mut inner, door, client, &approval, &code.family, None)?;
+            (approval, minted)
+        };
+        self.finish(books, &approval, minted).await
     }
 
     async fn refresh(
@@ -2356,26 +2435,10 @@ impl Remote {
         })
     }
 
-    /// [`Remote::mint`] under a hold of its own, then [`Remote::finish`].
-    async fn issue(
-        self: &Arc<Self>,
-        books: &Arc<Books>,
-        door: &Door,
-        client: &ClientRec,
-        approval: &Approval,
-        family: &str,
-        retire: Option<String>,
-    ) -> Result<serde_json::Value, OauthError> {
-        let minted = {
-            let mut inner = self.inner();
-            self.mint(&mut inner, door, client, approval, family, retire)?
-        };
-        self.finish(books, approval, minted).await
-    }
-
     /// Keep what was minted before it is given (a refresh token this server
     /// forgot would sign the person out): if it can't be kept, nothing was
-    /// made. Then the answer.
+    /// made. Then the answer, revalidating the current approval and live
+    /// token after the async save.
     async fn finish(
         self: &Arc<Self>,
         books: &Arc<Books>,
@@ -2399,20 +2462,37 @@ impl Remote {
             }
             return Err(OauthError::new(500, "server_error", e));
         }
-        let scope = super::live_token(
-            books,
-            &approval.book,
-            &approval.token_name,
-            &approval.token_id,
-        )
-        .map(|t| {
-            t.scopes
-                .iter()
-                .map(|s| s.as_str())
-                .collect::<Vec<_>>()
-                .join(" ")
-        })
-        .unwrap_or_default();
+        #[cfg(test)]
+        self.hit_after_finish_save();
+        let scope = {
+            let mut inner = self.inner();
+            let current = inner
+                .approvals
+                .get(&approval.id)
+                .filter(|a| a.book == approval.book)
+                .cloned();
+            let live = current
+                .as_ref()
+                .and_then(|a| super::live_token(books, &a.book, &a.token_name, &a.token_id));
+            match (current, live) {
+                (Some(_), Some(token)) => token
+                    .scopes
+                    .iter()
+                    .map(|s| s.as_str())
+                    .collect::<Vec<_>>()
+                    .join(" "),
+                (current, _) => {
+                    inner.refresh.remove(&new_hash);
+                    inner.access.remove(&sha_hex(&access));
+                    let msg = if current.is_none() {
+                        "that connection no longer exists"
+                    } else {
+                        "that connection was revoked"
+                    };
+                    return Err(OauthError::new(400, "invalid_grant", msg));
+                }
+            }
+        };
         Ok(serde_json::json!({
             "access_token": access,
             "token_type": "Bearer",
@@ -2454,9 +2534,9 @@ impl Remote {
             .ok_or_else(|| denied(crate::access::UNAUTHORIZED, "web assistants are off", false))?;
         let now = self.now();
         let mut token = if presented.starts_with("wba_") {
-            let (approval, rec) = {
-                let mut inner = self.inner();
-                self.sweep(&mut inner);
+            let mut inner = self.inner();
+            self.sweep(&mut inner);
+            let (rec_approval, rec_issuer, rec_book) = {
                 let rec = inner.access.get(&sha_hex(presented)).ok_or_else(|| {
                     denied(
                         crate::access::UNAUTHORIZED,
@@ -2471,18 +2551,16 @@ impl Remote {
                         true,
                     ));
                 }
-                let rec = (rec.approval.clone(), rec.issuer.clone(), rec.book.clone());
-                let approval = inner.approvals.get(&rec.0).cloned();
-                (approval, rec)
+                (rec.approval.clone(), rec.issuer.clone(), rec.book.clone())
             };
-            if rec.1 != door.issuer {
+            if rec_issuer != door.issuer {
                 return Err(denied(
                     crate::access::UNAUTHORIZED,
                     "that token was made for another address",
                     true,
                 ));
             }
-            let approval = approval.ok_or_else(|| {
+            let approval = inner.approvals.get_mut(&rec_approval).ok_or_else(|| {
                 denied(
                     crate::access::UNAUTHORIZED,
                     "that connection no longer exists",
@@ -2490,13 +2568,15 @@ impl Remote {
                 )
             })?;
             // The company the token was made for is the approval's, always.
-            if rec.2 != approval.book {
+            if rec_book != approval.book {
                 return Err(denied(
                     crate::access::UNAUTHORIZED,
                     "that token isn't for these books",
                     true,
                 ));
             }
+            #[cfg(test)]
+            self.hit_before_live_check("authenticate");
             let token = super::live_token(
                 books,
                 &approval.book,
@@ -2510,9 +2590,7 @@ impl Remote {
                     true,
                 )
             })?;
-            if let Some(a) = self.inner().approvals.get_mut(&approval.id) {
-                a.last_used = now;
-            }
+            approval.last_used = now;
             token
         } else {
             // A key the app made (rule 9): a principals' token, and only

@@ -3,7 +3,6 @@
 //! search, books.show, the journal, and "Needs attention" know assets.
 
 use chrono::{Datelike, Days, Months, NaiveDate};
-use egui_kittest::Harness;
 use ledger_core::{
     AccountType, AssetBasis, AssetId, BasisRule, Currency, EntryId, Money, NewAsset, Side,
     depreciation_schedule, fixed_asset_register,
@@ -12,8 +11,9 @@ use ledger_gui::books::Books;
 use ledger_gui::nav::{ReportKind, Route};
 use ledger_gui::pages::assets::{MonthStatus, TaxFacts, missing_tax_notice, notices, schedule};
 use ledger_gui::pages::journal::describe;
-use ledger_gui::{App, Source, attention, data, fmt, palette};
+use ledger_gui::{Source, attention, data, fmt, palette};
 use ledger_store::Store;
+#[cfg(feature = "gpui-tests")]
 use ledger_store::ops::ViewerTarget;
 use proptest::prelude::*;
 use rust_decimal::Decimal;
@@ -712,80 +712,87 @@ fn unregistered_equipment_is_flagged() {
     );
 }
 
-#[test]
-fn books_show_opens_assets() {
+#[cfg(feature = "gpui-tests")]
+#[path = "support/gpui.rs"]
+mod gpui_support;
+
+#[cfg(feature = "gpui-tests")]
+#[path = "support/gpui_pages.rs"]
+mod gpui_pages;
+
+#[cfg(feature = "gpui-tests")]
+#[gpui::test]
+fn books_show_opens_assets(cx: &mut gpui::TestAppContext) {
     let f = fixture("show");
     let laptop = f.laptop;
-    let books = f.books;
-    let mut h = Harness::builder()
-        .with_size(egui::vec2(1440.0, 920.0))
-        .build_eframe(|cc| App::with_books(&cc.egui_ctx, books, false, Route::Overview));
-    h.state_mut().show(ViewerTarget::Page {
+    let (view, cx) = gpui_pages::open(cx, f.books, Route::Overview, 1440.0, 920.0);
+    let show = |cx: &mut gpui::VisualTestContext, target: ViewerTarget| {
+        view.update(cx, |app, cx| {
+            app.tab_mut().unwrap().show(target);
+            cx.notify();
+        });
+        gpui_support::route(&view, cx)
+    };
+    let page = ViewerTarget::Page {
         page: "assets".into(),
-    });
-    h.run_steps(2);
-    assert_eq!(h.state_mut().route(), &Route::Assets);
-    h.state_mut().show(ViewerTarget::Asset { asset_id: laptop });
-    h.run_steps(2);
-    assert_eq!(h.state_mut().route(), &Route::Asset(laptop));
-    h.state_mut().show(ViewerTarget::Report {
+    };
+    assert_eq!(show(cx, page), Route::Assets);
+    gpui_support::require_bounds(cx, "assets");
+    let asset = ViewerTarget::Asset { asset_id: laptop };
+    assert_eq!(show(cx, asset), Route::Asset(laptop));
+    gpui_support::require_bounds(cx, "asset");
+    let report = ViewerTarget::Report {
         report: "fixed_asset_register".into(),
         start: None,
         end: Some("2026-06-30".into()),
         columns: None,
         compare: None,
-    });
-    h.run_steps(2);
-    assert_eq!(
-        h.state_mut().route(),
-        &Route::Reports(ReportKind::FixedAssetRegister)
-    );
-    assert!(matches!(
-        h.state_mut().state_mut().reports.range,
-        ledger_gui::pages::reports::Range::Custom(_, e) if e == d(2026, 6, 30)
-    ));
+    };
+    let register = Route::Reports(ReportKind::FixedAssetRegister);
+    assert_eq!(show(cx, report), register);
     // An unknown asset is ignored, not a crash.
-    h.state_mut().show(ViewerTarget::Asset { asset_id: 999 });
-    h.run_steps(1);
-    assert_eq!(
-        h.state_mut().route(),
-        &Route::Reports(ReportKind::FixedAssetRegister)
+    let unknown = ViewerTarget::Asset { asset_id: 999 };
+    assert_eq!(show(cx, unknown), register);
+    let range = view.read_with(cx, |app, _| app.tab().unwrap().pages.report_range);
+    assert!(
+        matches!(range, ledger_gui::pages::reports::Range::Custom(_, e) if e == d(2026, 6, 30)),
+        "{range:?}"
     );
 }
 
 /// The asset pages render at every width without panicking, and with no
 /// assets at all.
-#[test]
-fn asset_pages_render() {
+#[cfg(feature = "gpui-tests")]
+#[gpui::test]
+fn asset_pages_render(cx: &mut gpui::TestAppContext) {
     let f = fixture("render");
     let routes = [
-        Route::Assets,
-        Route::Asset(f.laptop),
-        Route::Asset(f.monitor),
-        Route::Asset(f.old),
-        Route::Asset(999),
-        Route::Reports(ReportKind::FixedAssetRegister),
+        (Route::Assets, "assets"),
+        (Route::Asset(f.laptop), "asset"),
+        (Route::Asset(f.monitor), "asset"),
+        (Route::Asset(f.old), "asset"),
+        (Route::Asset(999), "asset-missing"),
+        (Route::Reports(ReportKind::FixedAssetRegister), "report"),
     ];
-    for width in [420.0, 900.0, 1440.0] {
-        for route in &routes {
-            let books = load(&f._dir.0, today());
-            let mut h = Harness::builder()
-                .with_size(egui::vec2(width, 900.0))
-                .build_eframe(|cc| App::with_books(&cc.egui_ctx, books, true, route.clone()));
-            h.run_steps(3);
-        }
-    }
     let empty = TempDir::new("empty");
     drop(Store::create(&empty.0.join("books-data"), Currency::USD).unwrap());
-    for route in [
-        Route::Assets,
-        Route::Reports(ReportKind::FixedAssetRegister),
+    let mut next = cx.clone();
+    let (view, cx) = gpui_pages::open(cx, f.books, Route::Overview, 1440.0, 900.0);
+    for width in [420.0, 900.0, 1440.0] {
+        gpui_support::resize(cx, width, 900.0);
+        for (route, drawn) in &routes {
+            gpui_pages::go(&view, cx, route.clone());
+            gpui_support::require_bounds(cx, drawn);
+        }
+    }
+    let books = load(&empty.0, today());
+    let (view, cx) = gpui_pages::open(&mut next, books, Route::Overview, 1280.0, 800.0);
+    for (route, drawn) in [
+        (Route::Assets, "assets"),
+        (Route::Reports(ReportKind::FixedAssetRegister), "report"),
     ] {
-        let books = load(&empty.0, today());
-        let mut h = Harness::builder()
-            .with_size(egui::vec2(1280.0, 800.0))
-            .build_eframe(|cc| App::with_books(&cc.egui_ctx, books, false, route.clone()));
-        h.run_steps(3);
+        gpui_pages::go(&view, cx, route);
+        gpui_support::require_bounds(cx, drawn);
     }
 }
 

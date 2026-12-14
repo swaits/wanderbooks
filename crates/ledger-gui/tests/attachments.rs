@@ -6,12 +6,11 @@
 //! reconciliations.
 
 use chrono::NaiveDate;
-use egui_kittest::Harness;
 use ledger_core::{AccountType, Currency, EntryId, Money, NewAsset, PartyId, Role, Side};
 use ledger_gui::books::Books;
 use ledger_gui::nav::Route;
 use ledger_gui::pages::journal::describe;
-use ledger_gui::{App, Source, attention, data, palette};
+use ledger_gui::{Source, attention, data, palette};
 use ledger_store::{Statement, Store, Subject};
 use rust_decimal::Decimal;
 use std::path::{Path, PathBuf};
@@ -562,49 +561,65 @@ fn search_finds_statements_and_reconciliations() {
     assert!(!routes("statement savings").contains(&Route::Document(st)));
 }
 
-#[test]
-fn every_new_page_renders() {
+#[cfg(feature = "gpui-tests")]
+#[path = "support/gpui.rs"]
+mod gpui_support;
+
+#[cfg(feature = "gpui-tests")]
+#[path = "support/gpui_pages.rs"]
+mod gpui_pages;
+
+#[cfg(feature = "gpui-tests")]
+#[gpui::test]
+fn every_new_page_renders(cx: &mut gpui::TestAppContext) {
     let mut f = fixture("render");
     let (st, r) = reconcile(&mut f.store, f.checking, d(2026, 7, 1), d(2026, 7, 31));
-    for route in [
-        Route::Overview,
-        Route::Account(f.checking),
-        Route::Account(f.card),
-        Route::Reconciliation(r),
-        Route::Reconciliation(999),
-        Route::Document(st),
-        Route::Document(f.contract),
-        Route::Entry(f.software),
-        Route::Entry(f.linked_only),
-        Route::Party(f.party),
-        Route::Asset(f.asset),
-        Route::Company,
-        Route::Parties,
+    let (view, cx) = gpui_pages::open(cx, load(&f.dir.0), Route::Overview, 1100.0, 900.0);
+    for (route, drawn) in [
+        (Route::Overview, "overview"),
+        (Route::Account(f.checking), "account"),
+        (Route::Account(f.card), "account"),
+        (Route::Reconciliation(r), "reconciliation"),
+        (Route::Reconciliation(999), "reconciliation-missing"),
+        (Route::Document(st), "document"),
+        (Route::Document(f.contract), "document"),
+        (Route::Entry(f.software), "entry"),
+        (Route::Entry(f.linked_only), "entry"),
+        (Route::Party(f.party), "party"),
+        (Route::Asset(f.asset), "asset"),
+        (Route::Company, "company"),
+        (Route::Parties, "parties"),
     ] {
-        let books = load(&f.dir.0);
-        let mut h = Harness::builder()
-            .with_size(egui::vec2(1100.0, 900.0))
-            .build_eframe(|cc| App::with_books(&cc.egui_ctx, books, false, route.clone()));
-        h.run_steps(3);
-        assert_eq!(h.state_mut().route(), &route);
+        gpui_pages::go(&view, cx, route.clone());
+        assert_eq!(gpui_support::route(&view, cx), route);
+        gpui_support::require_bounds(cx, drawn);
     }
+    gpui_pages::settle(&view, cx);
 }
 
-#[test]
-fn books_show_opens_a_reconciliation() {
+#[cfg(feature = "gpui-tests")]
+#[gpui::test]
+fn books_show_opens_a_reconciliation(cx: &mut gpui::TestAppContext) {
     use ledger_store::ops::ViewerTarget;
     let mut f = fixture("show");
     let (_, r) = reconcile(&mut f.store, f.checking, d(2026, 7, 1), d(2026, 7, 31));
-    let books = load(&f.dir.0);
-    let mut h = Harness::builder()
-        .with_size(egui::vec2(1100.0, 900.0))
-        .build_eframe(|cc| App::with_books(&cc.egui_ctx, books, false, Route::Overview));
-    h.state_mut().show(ViewerTarget::Reconciliation { id: r });
-    h.run_steps(2);
-    assert_eq!(h.state_mut().route(), &Route::Reconciliation(r));
+    let (view, cx) = gpui_pages::open(cx, load(&f.dir.0), Route::Overview, 1100.0, 900.0);
+    view.update(cx, |app, cx| {
+        app.tab_mut()
+            .unwrap()
+            .show(ViewerTarget::Reconciliation { id: r });
+        cx.notify();
+    });
+    assert_eq!(gpui_support::route(&view, cx), Route::Reconciliation(r));
+    gpui_support::require_bounds(cx, "reconciliation");
     // An unknown one goes nowhere.
-    h.state_mut().show(ViewerTarget::Reconciliation { id: 999 });
-    assert_eq!(h.state_mut().route(), &Route::Reconciliation(r));
+    view.update(cx, |app, cx| {
+        app.tab_mut()
+            .unwrap()
+            .show(ViewerTarget::Reconciliation { id: 999 });
+        cx.notify();
+    });
+    assert_eq!(gpui_support::route(&view, cx), Route::Reconciliation(r));
 }
 
 /// ledger_store::reconcilable INVARIANT 1, the digest's rule: a liability

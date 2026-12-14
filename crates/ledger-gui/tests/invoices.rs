@@ -6,12 +6,14 @@
 //! the books have documents.
 
 use chrono::NaiveDate;
-use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
+#[cfg(feature = "gpui-tests")]
+use gpui::{Entity, TestAppContext, VisualTestContext};
 use ledger_core::arap::{InvoiceFields, SendKind, Sent, SentVia};
 use ledger_core::{AccountType, Currency, DocumentLine};
 use ledger_gui::nav::Route;
-use ledger_gui::{App, Source, data};
+#[cfg(feature = "gpui-tests")]
+use ledger_gui::ui::WbApp;
+use ledger_gui::{Source, data};
 use ledger_store::Store;
 use rust_decimal::Decimal;
 use std::path::PathBuf;
@@ -49,6 +51,7 @@ fn line(description: &str, cents: i64) -> DocumentLine {
     }
 }
 
+#[cfg(feature = "gpui-tests")]
 /// Today is 2026-03-15. Invoice 1 ($500, due Mar 1): $200 paid, then the
 /// payment reversed, so it owes $500 and is 14 days late. Invoice 2 ($80,
 /// due Apr 30): open. Invoice 3 ($40): paid in full. Bill 1 ($300, due
@@ -104,112 +107,104 @@ fn books(dir: &TempDir) -> (u64, u64) {
     (late, pay)
 }
 
-fn open(dir: &TempDir, route: Route) -> Harness<'static, App> {
+#[cfg(feature = "gpui-tests")]
+#[path = "support/gpui.rs"]
+mod gpui_support;
+
+#[cfg(feature = "gpui-tests")]
+#[path = "support/gpui_pages.rs"]
+mod gpui_pages;
+
+#[cfg(feature = "gpui-tests")]
+fn open<'a>(
+    cx: &'a mut TestAppContext,
+    dir: &TempDir,
+    route: Route,
+) -> (Entity<WbApp>, &'a mut VisualTestContext) {
     let books = data::load_once(&Source {
         data_dir: dir.0.join("books-data"),
         today: Some(d(2026, 3, 15)),
     })
     .unwrap();
-    let mut h = Harness::builder()
-        .with_size(egui::vec2(1200.0, 900.0))
-        .build_eframe(|cc| App::with_books(&cc.egui_ctx, books, false, route));
-    h.run_steps(4);
-    h
+    gpui_pages::open(cx, books, route, 1200.0, 2400.0)
 }
 
-/// SHOT_DIR set: the page as drawn, to look at.
-fn shot(h: &mut Harness<'static, App>, name: &str) {
-    if let Ok(out) = std::env::var("SHOT_DIR") {
-        let out = PathBuf::from(out);
-        std::fs::create_dir_all(&out).unwrap();
-        h.render()
-            .unwrap()
-            .save(out.join(format!("{name}.png")))
-            .unwrap();
-    }
+/// A node that says exactly `text`.
+#[cfg(feature = "gpui-tests")]
+#[track_caller]
+fn assert_says(cx: &mut VisualTestContext, text: &str) {
+    let said = gpui_pages::said(cx);
+    assert!(said.iter().any(|s| s == text), "{text:?} not in {said:#?}");
 }
 
-#[test]
-fn the_list_shows_the_ledgers_figures() {
+#[cfg(feature = "gpui-tests")]
+#[gpui::test]
+fn the_list_shows_the_ledgers_figures(cx: &mut TestAppContext) {
     let dir = TempDir::new("list");
     books(&dir);
-    let mut h = open(&dir, Route::Receivables);
-    shot(&mut h, "receivables");
+    let (view, cx) = open(cx, &dir, Route::Receivables);
     // Open: invoices 1 and 2 (3 is paid): $580 owed, $500 of it late.
-    assert!(h.query_by_label("$580.00").is_some());
-    assert!(h.query_by_label("$500.00").is_some());
-    assert!(
-        h.query_by_label("Invoice 1, Harbor Client, 14 days late, owes 500.00")
-            .is_some()
-    );
-    assert!(
-        h.query_by_label_contains("Invoice 2, Harbor Client, Open")
-            .is_some()
-    );
-    assert!(h.query_by_label_contains("Invoice 3,").is_none());
-    assert!(h.query_by_label_contains("with 1200").is_some());
+    gpui_pages::assert_shows(cx, ": $580.00");
+    gpui_pages::assert_shows(cx, ": $500.00");
+    let row = |cx: &mut VisualTestContext, parts: &[&str]| {
+        gpui_pages::said(cx)
+            .into_iter()
+            .any(|s| parts.iter().all(|p| s.contains(p)))
+    };
+    assert!(row(
+        cx,
+        &["Invoice 1", "Harbor Client", "14 days late", "500.00"]
+    ));
+    assert!(row(cx, &["Invoice 2", "Harbor Client", "Open"]));
+    assert!(!row(cx, &["Invoice 3", "Harbor Client"]));
+    gpui_pages::assert_shows(cx, "Ledger: Agrees");
     // All shows the paid one too.
-    h.get_by_label("All").click();
-    h.run_steps(2);
-    assert!(
-        h.query_by_label_contains("Invoice 3, Harbor Client, Paid")
-            .is_some()
-    );
-    let mut h = open(&dir, Route::Payables);
-    shot(&mut h, "payables");
+    gpui_support::click(cx, "filter-all");
+    assert!(row(cx, &["Invoice 3", "Harbor Client", "Paid"]));
     // The Money out list carries the discount-deadline column (blank
     // until terms are journaled, S4.3).
-    assert!(
-        h.query_by_label_contains("Bill 1, Clay Co, Open, owes 300.00")
-            .is_some()
-    );
+    gpui_pages::go(&view, cx, Route::Payables);
+    assert!(row(cx, &["Bill 1", "Clay Co", "Open", "300.00"]));
+    assert!(row(cx, &["Discount"]));
 }
 
-#[test]
-fn a_documents_page_shows_its_timeline() {
+#[cfg(feature = "gpui-tests")]
+#[gpui::test]
+fn a_documents_page_shows_its_timeline(cx: &mut TestAppContext) {
     let dir = TempDir::new("doc");
     let (late, pay) = books(&dir);
-    let mut h = open(&dir, Route::Invoice(late));
-    shot(&mut h, "invoice");
-    assert!(
-        h.query_by_label_contains("Payment (reversed later), entry #")
-            .is_some()
-    );
-    assert!(
-        h.query_by_label_contains("Payment reversed, entry #")
-            .is_some()
-    );
+    let (view, cx) = open(cx, &dir, Route::Invoice(late));
+    gpui_pages::assert_shows(cx, "Payment (reversed later)");
+    gpui_pages::assert_shows(cx, "Payment reversed");
     // Received: nothing stands.
-    assert!(h.query_by_label("$0.00").is_some());
+    gpui_pages::assert_shows(cx, ": $0.00");
     // An invoice can be saved as PDF (a bill can't: it is the vendor's).
-    assert!(h.query_by_label_contains("Save invoice PDF").is_some());
+    gpui_support::require_bounds(cx, "invoice-pdf-save");
     // A timeline row opens its entry.
-    h.get_by_label_contains(&format!("Payment (reversed later), entry #{pay},"))
-        .click();
-    h.run_steps(2);
-    assert_eq!(h.state_mut().route(), &Route::Entry(pay));
+    gpui_pages::click_containing(cx, "Payment (reversed later)");
+    assert_eq!(gpui_support::route(&view, cx), Route::Entry(pay));
 }
 
-#[test]
-fn the_overview_shows_what_is_owed_both_ways() {
+#[cfg(feature = "gpui-tests")]
+#[gpui::test]
+fn the_overview_shows_what_is_owed_both_ways(cx: &mut TestAppContext) {
     let dir = TempDir::new("overview");
     books(&dir);
-    let mut h = open(&dir, Route::Overview);
-    shot(&mut h, "overview");
-    assert!(h.query_by_label("Owed to you").is_some());
-    assert!(h.query_by_label("You owe on bills").is_some());
-    assert!(h.query_by_label("1 invoice overdue").is_some());
+    let (_view, cx) = open(cx, &dir, Route::Overview);
+    gpui_pages::assert_shows(cx, "Owed to you");
+    gpui_pages::assert_shows(cx, "You owe on bills");
+    gpui_pages::assert_shows(cx, "Problem: $500.00 overdue to collect");
 }
 
-#[test]
-fn books_without_documents_show_no_overview_tiles_for_them() {
+#[cfg(feature = "gpui-tests")]
+#[gpui::test]
+fn books_without_documents_show_no_overview_tiles_for_them(cx: &mut TestAppContext) {
     let dir = TempDir::new("none");
     Store::create(&dir.0.join("books-data"), Currency::USD).unwrap();
-    let h = open(&dir, Route::Overview);
-    assert!(h.query_by_label("Owed to you").is_none());
-    let mut h = open(&dir, Route::Receivables);
-    shot(&mut h, "receivables-empty");
-    assert!(h.query_by_label("No invoices").is_some());
+    let (view, cx) = open(cx, &dir, Route::Overview);
+    gpui_pages::assert_hides(cx, "Owed to you");
+    gpui_pages::go(&view, cx, Route::Receivables);
+    gpui_support::require_bounds(cx, "invoices-empty");
 }
 
 /// Books with one issued invoice (a number, so the sent-tracking items
@@ -259,8 +254,7 @@ fn attention_titles(dir: &TempDir) -> Vec<String> {
 
 /// Plan P4b S5, step 4 (R-F): an issued invoice nobody marked sent, past
 /// `invoicing.unsent_days` (2 by default), is a to-do that opens the
-/// invoice; recording a send clears it. The overview draws it (the
-/// screenshot is the R-F pattern's).
+/// invoice; recording a send clears it.
 #[test]
 fn an_unsent_invoice_is_listed_until_a_send_clears_it() {
     let dir = TempDir::new("attention-unsent");
@@ -272,12 +266,6 @@ fn an_unsent_invoice_is_listed_until_a_send_clears_it() {
             .any(|t| t == "Invoice INV-0001 was never sent"),
         "{titles:?}"
     );
-    let mut h = open(&dir, Route::Overview);
-    assert!(
-        h.query_by_label_contains("Invoice INV-0001 was never sent")
-            .is_some()
-    );
-    shot(&mut h, "attention-unsent-invoice");
     let mut s = Store::open(&dir.0.join("books-data")).unwrap();
     s.mark_sent(id, sent(d(2026, 2, 10))).unwrap();
     drop(s);
@@ -286,6 +274,16 @@ fn an_unsent_invoice_is_listed_until_a_send_clears_it() {
         !titles.iter().any(|t| t.contains("never sent")),
         "a send clears the item: {titles:?}"
     );
+}
+
+/// R-F: the overview draws the to-do.
+#[cfg(feature = "gpui-tests")]
+#[gpui::test]
+fn the_overview_draws_the_unsent_item(cx: &mut TestAppContext) {
+    let dir = TempDir::new("attention-unsent-drawn");
+    issued_invoice(&dir, d(2026, 4, 30));
+    let (_view, cx) = open(cx, &dir, Route::Overview);
+    gpui_pages::assert_shows(cx, "Invoice INV-0001 was never sent");
 }
 
 /// The legacy case: an invoice with no number (issued before
@@ -337,6 +335,7 @@ fn an_overdue_invoice_with_an_old_send_is_asked_to_remind() {
     assert!(item.prompt.contains("books.mark_sent"), "{}", item.prompt);
 }
 
+#[cfg(feature = "gpui-tests")]
 /// A written-off invoice (plan P4b S7): $500 issued, written off whole for
 /// a bad debt with its evidence, so it reads Written off owing nothing.
 fn write_off_books(dir: &TempDir) -> (u64, u64) {
@@ -373,22 +372,22 @@ fn write_off_books(dir: &TempDir) -> (u64, u64) {
 
 /// The write-off is on its invoice's timeline, reads "Written off", and
 /// opens its entry.
-#[test]
-fn a_write_off_shows_on_the_timeline() {
+#[cfg(feature = "gpui-tests")]
+#[gpui::test]
+fn a_write_off_shows_on_the_timeline(cx: &mut TestAppContext) {
     let dir = TempDir::new("write-off");
     let (inv, entry) = write_off_books(&dir);
-    let mut h = open(&dir, Route::Invoice(inv));
-    shot(&mut h, "invoice-written-off");
+    let (view, cx) = open(cx, &dir, Route::Invoice(inv));
+    // The status reads its label ("Written off"), not "late".
+    assert_says(cx, "Status: Written off");
     assert!(
-        h.query_by_label_contains("Written off, entry #").is_some(),
+        gpui_pages::said(cx)
+            .iter()
+            .any(|s| s.contains("Written off") && s.contains(&format!("#{entry}"))),
         "the timeline shows the write-off"
     );
-    // The status chip reads its label ("Written off"), not "late".
-    assert!(h.query_by_label("Written off").is_some());
-    h.get_by_label_contains(&format!("Written off, entry #{entry},"))
-        .click();
-    h.run_steps(2);
-    assert_eq!(h.state_mut().route(), &Route::Entry(entry));
+    gpui_pages::click_containing(cx, &format!("#{entry}"));
+    assert_eq!(gpui_support::route(&view, cx), Route::Entry(entry));
 }
 
 /// Books with an invoice issued the way `books.create_invoice` issues it
@@ -462,8 +461,8 @@ fn numbered_books(dir: &TempDir) -> (u64, u64) {
 #[test]
 fn a_numbered_invoice_shows_its_number_terms_bill_to_and_po() {
     let dir = TempDir::new("numbered");
-    let (numbered, legacy) = numbered_books(&dir);
-    let number = {
+    let (numbered, _) = numbered_books(&dir);
+    {
         let books = data::load_once(&Source {
             data_dir: dir.0.join("books-data"),
             today: Some(d(2026, 3, 15)),
@@ -496,32 +495,35 @@ fn a_numbered_invoice_shows_its_number_terms_bill_to_and_po() {
             get("Memo").as_deref(),
             Some("Thank you for the quick turnaround.")
         );
-        n
-    };
-    let mut h = open(&dir, Route::Invoice(numbered));
-    shot(&mut h, "invoice-numbered");
-    assert!(h.query_all_by_label_contains(&number).count() >= 1);
-    assert!(h.query_by_label("Net 30").is_some());
-    assert!(h.query_by_label("PO-4471").is_some());
-    assert!(
-        h.query_by_label_contains("Harbor Coffee Roasters, Inc., Ana Reyes")
-            .is_some()
-    );
-    assert!(h.query_by_label_contains("Save invoice PDF").is_some());
-    assert!(h.query_by_label_contains("Save issued copy").is_some());
+    }
+}
+
+/// The same facts drawn: the number on the page and in the list, the
+/// details, both PDF saves; a legacy invoice has neither.
+#[cfg(feature = "gpui-tests")]
+#[gpui::test]
+fn a_numbered_invoice_is_drawn_with_its_facts(cx: &mut TestAppContext) {
+    let dir = TempDir::new("numbered-drawn");
+    let (numbered, legacy) = numbered_books(&dir);
+    let (view, cx) = open(cx, &dir, Route::Invoice(numbered));
+    let number = view.read_with(cx, |app, _| {
+        let books = app.tab().unwrap().books.clone().unwrap();
+        books.ledger.get_invoice(numbered).unwrap().number.clone()
+    });
+    let number = number.expect("the issue numbered it");
+    gpui_pages::assert_shows(cx, &number);
+    gpui_support::require_bounds(cx, "invoice-details");
+    gpui_support::require_bounds(cx, "invoice-pdf-save");
+    gpui_support::require_bounds(cx, "invoice-issued-save");
 
     // The list names it by number; the legacy one keeps its old name.
-    let h = open(&dir, Route::Receivables);
-    assert!(h.query_all_by_label_contains(&number).count() >= 1);
-    assert!(
-        h.query_all_by_label_contains(&format!("Invoice {legacy}"))
-            .count()
-            >= 1
-    );
+    gpui_pages::go(&view, cx, Route::Receivables);
+    gpui_pages::assert_shows(cx, &number);
+    gpui_pages::assert_shows(cx, &format!("Invoice {legacy}"));
 
     // A legacy invoice: no details, and no issued copy to save.
-    let h = open(&dir, Route::Invoice(legacy));
-    assert!(h.query_by_label("Details").is_none());
-    assert!(h.query_by_label_contains("Save invoice PDF").is_some());
-    assert!(h.query_by_label_contains("Save issued copy").is_none());
+    gpui_pages::go(&view, cx, Route::Invoice(legacy));
+    assert!(gpui_support::bounds(cx, "invoice-details").is_none());
+    gpui_support::require_bounds(cx, "invoice-pdf-save");
+    assert!(gpui_support::bounds(cx, "invoice-issued-save").is_none());
 }

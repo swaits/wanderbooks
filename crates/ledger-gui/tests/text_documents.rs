@@ -3,11 +3,14 @@
 //! on its tile; a text file that isn't UTF-8 says so rather than show
 //! half of it.
 
-use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
+#![cfg(feature = "gpui-tests")]
+
+use gpui::{Entity, TestAppContext, VisualTestContext};
 use ledger_core::Currency;
 use ledger_gui::nav::Route;
-use ledger_gui::{App, Source, data};
+use ledger_gui::ui::WbApp;
+use ledger_gui::ui::receipts::Shown;
+use ledger_gui::{Source, data};
 use ledger_store::Store;
 use std::path::PathBuf;
 
@@ -31,36 +34,76 @@ impl Drop for TempDir {
 const PLAN: &str = "\u{feff}# Studio plan\n\nThe studio's goal is **ten apps** that earn.\n\n\
 - Chess openings\n- Route planner\n";
 
-fn open(dir: &TempDir, route: Route) -> Harness<'static, App> {
+#[path = "support/gpui.rs"]
+mod gpui_support;
+
+#[path = "support/gpui_pages.rs"]
+mod gpui_pages;
+
+/// The window on `route`, its thumbnails kept in the test's own folder
+/// (never the user's cache), everything asked for rendered.
+fn open<'a>(
+    cx: &'a mut TestAppContext,
+    dir: &TempDir,
+    route: Route,
+) -> (Entity<WbApp>, &'a mut VisualTestContext) {
     let books = data::load_once(&Source {
         data_dir: dir.0.join("books-data"),
         today: Some(chrono::NaiveDate::from_ymd_opt(2026, 10, 23).unwrap()),
     })
     .unwrap();
-    let mut h = Harness::builder()
-        .with_size(egui::vec2(1100.0, 900.0))
-        .build_eframe(|cc| App::with_books(&cc.egui_ctx, books, false, route));
-    h.run_steps(3);
-    let ctx = h.ctx.clone();
-    h.state_mut().settle(&ctx);
-    h.run_steps(3);
-    h
+    let (view, cx) = gpui_pages::open(cx, books, Route::Overview, 1100.0, 900.0);
+    let thumbs = dir.0.join("thumbs");
+    view.read_with(cx, |app, _| {
+        let tab = app.tab().unwrap();
+        tab.pages
+            .receipts
+            .attach(tab.jobs().spawner(), None, Some(thumbs));
+    });
+    gpui_pages::go(&view, cx, route);
+    gpui_pages::settle(&view, cx);
+    (view, cx)
 }
 
-/// SHOT_DIR set: the page as drawn, to look at.
-fn shot(h: &mut Harness<'static, App>, name: &str) {
-    if let Ok(out) = std::env::var("SHOT_DIR") {
-        let out = PathBuf::from(out);
-        std::fs::create_dir_all(&out).unwrap();
-        h.render()
-            .unwrap()
-            .save(out.join(format!("{name}.png")))
-            .unwrap();
-    }
+/// What document `id`'s page draws: (text, as Markdown).
+fn drawn_text(view: &Entity<WbApp>, cx: &mut VisualTestContext, id: u64) -> (String, bool) {
+    view.read_with(cx, |app, _| {
+        let tab = app.tab().unwrap();
+        let books = tab.books.as_ref().unwrap();
+        let a = books.attachments.iter().find(|a| a.id == id).unwrap();
+        match tab
+            .pages
+            .receipts
+            .full(&a.blob_sha, &a.mime_type, books.blob_root())
+        {
+            Shown::Text { text, markdown } => (text, markdown),
+            _ => panic!("document {id} is not drawn as text"),
+        }
+    })
 }
 
-#[test]
-fn a_markdown_document_is_drawn_as_formatted_text() {
+/// The size of the thumbnail the Documents page asked for.
+fn thumb_size(view: &Entity<WbApp>, cx: &mut VisualTestContext, sha: &str) -> Option<[i32; 2]> {
+    view.read_with(cx, |app, _| {
+        let tab = app.tab().unwrap();
+        let books = tab.books.as_ref().unwrap();
+        let a = books.attachments.iter().find(|a| a.blob_sha == sha)?;
+        match tab
+            .pages
+            .receipts
+            .thumb(sha, &a.mime_type, books.blob_root())
+        {
+            Shown::Pages(pages) => {
+                let s = pages.first()?.size(0);
+                Some([s.width.0, s.height.0])
+            }
+            _ => None,
+        }
+    })
+}
+
+#[gpui::test]
+fn a_markdown_document_is_drawn_as_formatted_text(cx: &mut TestAppContext) {
     let dir = TempDir::new("md");
     let mut s = Store::create(&dir.0.join("books-data"), Currency::USD).unwrap();
     let (md, _, _) = s
@@ -73,20 +116,19 @@ fn a_markdown_document_is_drawn_as_formatted_text() {
         )
         .unwrap();
     drop(s);
-    let mut h = open(&dir, Route::Document(md));
-    shot(&mut h, "markdown-document");
-    // The heading is its own text, without the "#" or the byte-order mark;
-    // the list items are there; nothing says it can't be shown.
-    assert!(h.query_by_label("Studio plan").is_some());
-    assert!(h.query_by_label_contains("# Studio").is_none());
-    assert!(h.query_by_label_contains("Chess openings").is_some());
-    assert!(h.query_by_label_contains("Route planner").is_some());
-    assert!(h.query_by_label_contains("can't be previewed").is_none());
-    assert!(h.query_by_label_contains("Can't show").is_none());
+    let (view, cx) = open(cx, &dir, Route::Document(md));
+    gpui_support::require_bounds(cx, "document-text");
+    // Drawn as Markdown, the byte-order mark dropped; nothing says it
+    // can't be shown.
+    let (text, markdown) = drawn_text(&view, cx, md);
+    assert!(markdown);
+    assert!(text.starts_with("# Studio plan"), "{text:?}");
+    assert!(text.contains("Chess openings") && text.contains("Route planner"));
+    assert!(gpui_support::bounds(cx, "document-error").is_none());
 }
 
-#[test]
-fn a_plain_text_document_is_its_text_and_bad_text_says_so() {
+#[gpui::test]
+fn a_plain_text_document_is_its_text_and_bad_text_says_so(cx: &mut TestAppContext) {
     let dir = TempDir::new("txt");
     let mut s = Store::create(&dir.0.join("books-data"), Currency::USD).unwrap();
     let (txt, _, _) = s
@@ -102,24 +144,32 @@ fn a_plain_text_document_is_its_text_and_bad_text_says_so() {
         .file_document("other", "bad.md", "text/markdown", b"caf\xe9", None)
         .unwrap();
     drop(s);
-    let h = open(&dir, Route::Document(txt));
-    assert!(h.query_by_label_contains("Meeting notes").is_some());
-    assert!(h.query_by_label_contains("Can't show").is_none());
-    let h = open(&dir, Route::Document(bad));
-    assert!(h.query_by_label_contains("the text isn't UTF-8").is_some());
+    let (view, cx) = open(cx, &dir, Route::Document(txt));
+    gpui_support::require_bounds(cx, "document-text");
+    let (text, markdown) = drawn_text(&view, cx, txt);
+    assert_eq!(
+        (text.as_str(), markdown),
+        ("Meeting notes\nall agreed", false)
+    );
+    assert!(gpui_support::bounds(cx, "document-error").is_none());
+    gpui_pages::go(&view, cx, Route::Document(bad));
+    gpui_pages::settle(&view, cx);
+    gpui_support::require_bounds(cx, "document-error");
+    gpui_pages::assert_shows(cx, "the text isn't UTF-8");
 }
 
-#[test]
-fn the_documents_page_draws_text_tiles() {
+#[gpui::test]
+fn the_documents_page_draws_text_tiles(cx: &mut TestAppContext) {
     let dir = TempDir::new("tiles");
     let mut s = Store::create(&dir.0.join("books-data"), Currency::USD).unwrap();
-    s.file_document("other", "plan.md", "text/markdown", PLAN.as_bytes(), None)
+    let (md, _, _) = s
+        .file_document("other", "plan.md", "text/markdown", PLAN.as_bytes(), None)
         .unwrap();
     drop(s);
-    let mut h = open(&dir, Route::Documents);
-    h.run_steps(2);
-    shot(&mut h, "text-tiles");
-    assert_eq!(h.state_mut().route(), &Route::Documents);
+    let (view, cx) = open(cx, &dir, Route::Documents);
+    gpui_support::require_bounds(cx, &format!("doc-tile-{md}"));
+    assert!(gpui_support::bounds(cx, &format!("doc-thumb-failed-{md}")).is_none());
+    assert_eq!(gpui_support::route(&view, cx), Route::Documents);
 }
 
 /// A PNG `w` by `h` pixels.
@@ -132,12 +182,11 @@ fn png(w: u32, h: u32) -> Vec<u8> {
     out
 }
 
-/// receipts.rs: every file's thumbnail is started when the books load,
-/// before its page is opened; it is kept on disk as `<sha>.png`, at most
+/// receipts.rs: a thumbnail is kept on disk as `<sha>.png`, at most
 /// 560 pixels wide (a smaller picture is never scaled up), and the next
 /// launch draws what was kept instead of the file.
-#[test]
-fn thumbnails_are_drawn_at_load_and_kept_by_hash() {
+#[gpui::test]
+fn thumbnails_are_drawn_and_kept_by_hash(cx: &mut TestAppContext) {
     let dir = TempDir::new("thumbs");
     let mut s = Store::create(&dir.0.join("books-data"), Currency::USD).unwrap();
     // The second of what filing gives is the file's SHA-256.
@@ -149,33 +198,26 @@ fn thumbnails_are_drawn_at_load_and_kept_by_hash() {
         .unwrap();
     drop(s);
     let thumbs = dir.0.join("thumbs");
-    // The overview, not the documents page: the thumbnails come anyway.
-    let mut h = open(&dir, Route::Overview);
-    h.state_mut().keep_thumbs_in(thumbs.clone());
-    let ctx = h.ctx.clone();
-    h.state_mut().settle(&ctx);
-    h.run_steps(2);
-    assert_eq!(h.state().thumb_size(&big_sha), Some([560, 280]));
-    assert_eq!(h.state().thumb_size(&small_sha), Some([300, 200]));
+    let mut next = cx.clone();
+    let (view, cx) = open(cx, &dir, Route::Documents);
+    assert_eq!(thumb_size(&view, cx, &big_sha), Some([560, 280]));
+    assert_eq!(thumb_size(&view, cx, &small_sha), Some([300, 200]));
     let kept = thumbs.join(format!("{big_sha}.png"));
     let img = image::open(&kept).unwrap();
     assert_eq!((img.width(), img.height()), (560, 280));
     assert!(thumbs.join(format!("{small_sha}.png")).exists());
     // What was kept is what the next launch draws.
     std::fs::write(&kept, png(7, 5)).unwrap();
-    let mut h = open(&dir, Route::Documents);
-    h.state_mut().keep_thumbs_in(thumbs.clone());
-    let ctx = h.ctx.clone();
-    h.state_mut().settle(&ctx);
-    assert_eq!(h.state().thumb_size(&big_sha), Some([7, 5]));
+    let (view, cx) = open(&mut next, &dir, Route::Documents);
+    assert_eq!(thumb_size(&view, cx, &big_sha), Some([7, 5]));
 }
 
 /// receipts.rs: a long picture's thumbnail is its top, at most 420
 /// pixels tall; a picture past a texture's side opens scaled to fit
 /// rather than crash the viewer; a file whose blob is gone shows as an
 /// error even with its thumbnail kept.
-#[test]
-fn long_and_huge_pictures_are_cut_or_scaled_and_a_lost_file_is_an_error() {
+#[gpui::test]
+fn long_and_huge_pictures_are_cut_or_scaled_and_a_lost_file_is_an_error(cx: &mut TestAppContext) {
     let dir = TempDir::new("long");
     let mut s = Store::create(&dir.0.join("books-data"), Currency::USD).unwrap();
     let (_, long_sha, _) = s
@@ -185,23 +227,19 @@ fn long_and_huge_pictures_are_cut_or_scaled_and_a_lost_file_is_an_error() {
         .file_document("photo", "huge.png", "image/png", &png(9000, 300), None)
         .unwrap();
     drop(s);
-    let thumbs = dir.0.join("thumbs");
-    let mut h = open(&dir, Route::Document(huge));
-    h.state_mut().keep_thumbs_in(thumbs.clone());
-    let ctx = h.ctx.clone();
-    h.state_mut().settle(&ctx);
-    h.run_steps(2);
-    assert_eq!(h.state().thumb_size(&long_sha), Some([400, 420]));
-    assert_eq!(h.state().thumb_size(&huge_sha), Some([560, 18]));
-    assert!(h.query_by_label_contains("Can't show").is_none());
+    let mut next = cx.clone();
+    let (view, cx) = open(cx, &dir, Route::Documents);
+    assert_eq!(thumb_size(&view, cx, &long_sha), Some([400, 420]));
+    assert_eq!(thumb_size(&view, cx, &huge_sha), Some([560, 18]));
+    gpui_pages::go(&view, cx, Route::Document(huge));
+    gpui_pages::settle(&view, cx);
+    gpui_support::require_bounds(cx, "document-pages");
+    assert!(gpui_support::bounds(cx, "document-error").is_none());
     // The blob gone: the kept thumbnail is not shown in its place.
     let blob = walk(&dir.0.join("books-data"), &long_sha).expect("the blob's file");
     std::fs::remove_file(blob).unwrap();
-    let mut h = open(&dir, Route::Documents);
-    h.state_mut().keep_thumbs_in(thumbs);
-    let ctx = h.ctx.clone();
-    h.state_mut().settle(&ctx);
-    assert_eq!(h.state().thumb_size(&long_sha), None);
+    let (view, cx) = open(&mut next, &dir, Route::Documents);
+    assert_eq!(thumb_size(&view, cx, &long_sha), None);
 }
 
 /// The file under `dir` named `name`.

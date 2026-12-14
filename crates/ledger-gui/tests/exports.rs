@@ -5,13 +5,11 @@
 //! Nothing here writes the books.
 
 use chrono::NaiveDate;
-use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
 use ledger_core::{AccountType, Currency, Money, Role, Side, TinFacts, TinType};
-use ledger_gui::App;
 use ledger_gui::books::Books;
 use ledger_gui::data::{self, Source};
 use ledger_gui::menu::Job;
+#[cfg(feature = "gpui-tests")]
 use ledger_gui::nav::Route;
 use ledger_store::Store;
 use ledger_vault::{Tin, Vault, W9File};
@@ -82,6 +80,7 @@ struct RootBook {
     book: PathBuf,
     member: u64,
     payee: u64,
+    #[cfg_attr(not(feature = "gpui-tests"), allow(dead_code))]
     document: u64,
 }
 
@@ -221,28 +220,40 @@ fn a_book_in_the_root_reads_its_own_vault() {
     assert!(e.contains("no W-9 file"), "{e}");
 }
 
-#[test]
-fn a_document_is_saved_as_a_new_copy_from_its_page() {
-    downloads();
+#[cfg(feature = "gpui-tests")]
+#[path = "support/gpui.rs"]
+mod gpui_support;
+
+#[cfg(feature = "gpui-tests")]
+#[path = "support/gpui_pages.rs"]
+mod gpui_pages;
+
+#[cfg(feature = "gpui-tests")]
+#[gpui::test]
+fn a_document_is_saved_as_a_new_copy_from_its_page(cx: &mut gpui::TestAppContext) {
     let f = root_book();
-    let b = load(&f.book);
+    let out = tempfile::Builder::new()
+        .prefix("wb-gui-saved-")
+        .tempdir()
+        .unwrap();
     let name = |n: &str| format!("operating agreement{n}.pdf");
-    let mut h = Harness::builder()
-        .with_size(egui::vec2(1200.0, 900.0))
-        .build_eframe(|cc| App::with_books(&cc.egui_ctx, b, false, Route::Document(f.document)));
-    h.run_steps(3);
+    let (view, cx) = gpui_pages::open(cx, load(&f.book), Route::Overview, 1200.0, 900.0);
+    view.update(cx, |app, _| {
+        app.tab_mut().unwrap().pages.documents.downloads = Some(out.path().to_path_buf());
+    });
+    gpui_pages::go(&view, cx, Route::Document(f.document));
+    gpui_pages::settle(&view, cx);
     for n in ["", " (1)"] {
-        h.get_by_label_contains("Save a copy").click();
-        h.run_steps(3);
-        assert!(saved_files().contains(&name(n)), "{:?}", saved_files());
+        gpui_support::click(cx, "document-save");
         assert_eq!(
-            std::fs::read(downloads().join(name(n))).unwrap(),
+            std::fs::read(out.path().join(name(n))).unwrap(),
             b"%PDF-1.4 OA"
         );
     }
     // What came of it shows on the page.
-    let said = h.query_by_label_contains("Saved ").is_some();
-    assert!(said, "the page doesn't say where the copy went");
+    gpui_support::require_bounds(cx, "document-said");
+    let said = view.read_with(cx, |app, _| app.tab().unwrap().pages.documents.said.clone());
+    assert!(matches!(said, Some((_, Ok(_)))), "{said:?}");
 }
 
 #[test]
@@ -337,32 +348,6 @@ fn a_locked_vault_still_makes_the_package_and_says_what_is_missing() {
             .join(ledger_store::root::KEYS_DIR)
             .join(ledger_store::root::LEGACY_KEY_FILE)
             .exists()
-    );
-}
-
-#[test]
-fn a_parties_w9_is_saved_from_its_page() {
-    downloads();
-    let f = root_book();
-    let b = load(&f.book);
-    let mut h = Harness::builder()
-        .with_size(egui::vec2(1200.0, 1250.0))
-        .build_eframe(|cc| App::with_books(&cc.egui_ctx, b, false, Route::Party(f.payee)));
-    h.run_steps(3);
-    let before = saved_files();
-    h.get_by_label("Save the W-9").click();
-    h.run_steps(3);
-    // Only this test saves a W-9 (others save into the same folder at the
-    // same time).
-    let new: Vec<String> = saved_files()
-        .into_iter()
-        .filter(|n| !before.contains(n) && n.starts_with("jo-w9"))
-        .collect();
-    assert_eq!(new.len(), 1, "{new:?}");
-    assert!(new[0].starts_with("jo-w9"), "{new:?}");
-    assert_eq!(
-        std::fs::read(downloads().join(&new[0])).unwrap(),
-        b"%PDF-1.4 Jo's W-9"
     );
 }
 

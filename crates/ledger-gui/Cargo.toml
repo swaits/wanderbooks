@@ -55,8 +55,7 @@ alacritty_terminal = "0.26"
 # to a text system that draws no glyphs.
 gpui = { version = "0.3.0", optional = true }
 gpui_platform = { version = "0.3.0", features = ["font-kit", "wayland", "x11"], optional = true }
-# Wakes the GPUI window from the loader's thread (jobs::Wake): already in the
-# tree through GPUI.
+# The loader and PTY use this channel to wake the GPUI event loop.
 async-channel = { version = "2", optional = true }
 
 [target.'cfg(unix)'.dependencies]

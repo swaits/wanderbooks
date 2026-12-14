@@ -361,6 +361,164 @@ impl Session {
         }
         out.join("\n")
     }
+
+    /// The program's application-cursor and bracketed-paste modes.
+    pub fn modes(&self) -> (bool, bool) {
+        let mode = *self.term.lock().mode();
+        (
+            mode.contains(TermMode::APP_CURSOR),
+            mode.contains(TermMode::BRACKETED_PASTE),
+        )
+    }
+
+    /// Send a key's bytes, the view back at the bottom first (typing
+    /// scrolls back down, as a terminal does).
+    pub fn type_key(&self, bytes: Vec<u8>) {
+        self.term.lock().scroll_display(Scroll::Bottom);
+        self.write(bytes);
+    }
+
+    /// Paste `text` as the program asked for it (bracketed or not).
+    pub fn paste(&self, text: &str) {
+        let (_, bracketed) = self.modes();
+        self.write(paste_bytes(text, bracketed));
+    }
+
+    /// Start a selection at a cell of the screen (`line` from the top).
+    pub fn select_from(&self, line: usize, col: usize) {
+        let mut term = self.term.lock();
+        let at = self.viewport_point(&term, line, col);
+        term.selection = Some(Selection::new(SelectionType::Simple, at, Side::Left));
+    }
+
+    /// Stretch the selection to a cell of the screen.
+    pub fn select_to(&self, line: usize, col: usize) {
+        let mut term = self.term.lock();
+        let at = self.viewport_point(&term, line, col);
+        if let Some(sel) = term.selection.as_mut() {
+            sel.update(at, Side::Right);
+        }
+    }
+
+    /// Drop the selection.
+    pub fn clear_selection(&self) {
+        self.term.lock().selection = None;
+    }
+
+    /// The selected text, if any.
+    pub fn selection_text(&self) -> Option<String> {
+        self.term.lock().selection_to_string()
+    }
+
+    /// Scroll the view by `lines` (up is positive).
+    pub fn scroll(&self, lines: i32) {
+        if lines != 0 {
+            self.term.lock().scroll_display(Scroll::Delta(lines));
+        }
+    }
+
+    fn viewport_point(&self, term: &Term<Proxy>, line: usize, col: usize) -> Point {
+        let col = col.min(self.cells.cols.saturating_sub(1) as usize);
+        let line = line.min(self.cells.rows.saturating_sub(1) as usize);
+        viewport_to_point(term.grid().display_offset(), Point::new(line, Column(col)))
+    }
+
+    /// The screen as it is to be drawn: every cell's character, colors and
+    /// look, the selection, and the cursor. Colors come from `fg` and `bg`
+    /// (the theme's) and the 16-color table for `dark`.
+    pub fn screen_cells(&self, dark: bool, fg: Rgb, bg: Rgb) -> Screen {
+        let term = self.term.lock();
+        let content = term.renderable_content();
+        let offset = content.display_offset;
+        let mut cells = Vec::new();
+        for cell_at in content.display_iter {
+            let Some(vp) = point_to_viewport(offset, cell_at.point) else {
+                continue;
+            };
+            let flags = cell_at.cell.flags;
+            if flags.contains(Flags::WIDE_CHAR_SPACER) {
+                continue;
+            }
+            let bold = flags.contains(Flags::BOLD);
+            let mut cfg = term_rgb(cell_at.cell.fg, dark, fg, bg, bold);
+            let mut cbg = term_rgb(cell_at.cell.bg, dark, fg, bg, false);
+            if flags.contains(Flags::INVERSE) {
+                std::mem::swap(&mut cfg, &mut cbg);
+            }
+            if flags.contains(Flags::DIM) {
+                cfg.1 *= 0.7;
+            }
+            let c = cell_at.cell.c;
+            cells.push(ScreenCell {
+                line: vp.line,
+                col: vp.column.0,
+                c: if c == '\0' || flags.contains(Flags::HIDDEN) {
+                    ' '
+                } else {
+                    c
+                },
+                fg: cfg,
+                bg: (cbg.0 != bg).then_some(cbg),
+                wide: flags.contains(Flags::WIDE_CHAR),
+                underline: flags.intersects(Flags::ALL_UNDERLINES),
+                selected: content
+                    .selection
+                    .is_some_and(|sel| sel.contains(cell_at.point)),
+            });
+        }
+        let cursor = (content.mode.contains(TermMode::SHOW_CURSOR))
+            .then(|| point_to_viewport(offset, content.cursor.point))
+            .flatten()
+            .map(|vp| (vp.line, vp.column.0));
+        Screen {
+            cells,
+            cursor,
+            size: self.cells,
+        }
+    }
+}
+
+/// One cell of the screen, as it is to be drawn ([`Session::screen_cells`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ScreenCell {
+    /// Its line, from the top of the view.
+    pub line: usize,
+    /// Its column.
+    pub col: usize,
+    /// The character (a blank for none or hidden).
+    pub c: char,
+    /// Its color and opacity.
+    pub fg: (Rgb, f32),
+    /// Its background, where not the terminal's own.
+    pub bg: Option<(Rgb, f32)>,
+    /// Two columns wide.
+    pub wide: bool,
+    /// Underlined.
+    pub underline: bool,
+    /// Inside the selection.
+    pub selected: bool,
+}
+
+/// The screen to draw: its cells, the cursor (line, column) where shown.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Screen {
+    /// The cells, line by line.
+    pub cells: Vec<ScreenCell>,
+    /// Where the cursor is, if it is shown.
+    pub cursor: Option<(usize, usize)>,
+    /// The terminal's size.
+    pub size: Cells,
+}
+
+/// What a paste sends: line ends as Return, wrapped in the bracketed-paste
+/// marks when the program asked for them.
+pub fn paste_bytes(text: &str, bracketed: bool) -> Vec<u8> {
+    let t = text.replace("\r\n", "\r").replace('\n', "\r");
+    if bracketed {
+        format!("\x1b[200~{t}\x1b[201~").into_bytes()
+    } else {
+        t.into_bytes()
+    }
 }
 
 impl Drop for Session {
@@ -376,6 +534,86 @@ impl Drop for Session {
 /// key's text comes separately as typed text). `app_cursor` is the
 /// program's application-cursor mode.
 pub fn key_bytes(key: Key, mods: Modifiers, app_cursor: bool) -> Option<Vec<u8>> {
+    let k = match key {
+        Key::Enter => TermKey::Enter,
+        Key::Backspace => TermKey::Backspace,
+        Key::Tab => TermKey::Tab,
+        Key::Escape => TermKey::Escape,
+        Key::ArrowUp => TermKey::Up,
+        Key::ArrowDown => TermKey::Down,
+        Key::ArrowRight => TermKey::Right,
+        Key::ArrowLeft => TermKey::Left,
+        Key::Home => TermKey::Home,
+        Key::End => TermKey::End,
+        Key::PageUp => TermKey::PageUp,
+        Key::PageDown => TermKey::PageDown,
+        Key::Insert => TermKey::Insert,
+        Key::Delete => TermKey::Delete,
+        Key::F1 => TermKey::F(1),
+        Key::F2 => TermKey::F(2),
+        Key::F3 => TermKey::F(3),
+        Key::F4 => TermKey::F(4),
+        Key::F5 => TermKey::F(5),
+        Key::F6 => TermKey::F(6),
+        Key::F7 => TermKey::F(7),
+        Key::F8 => TermKey::F(8),
+        Key::F9 => TermKey::F(9),
+        Key::F10 => TermKey::F(10),
+        Key::F11 => TermKey::F(11),
+        Key::F12 => TermKey::F(12),
+        Key::Space => TermKey::Space,
+        k => {
+            let name = k.name();
+            let c = name.chars().next().filter(|_| name.chars().count() == 1)?;
+            TermKey::Char(c)
+        }
+    };
+    term_key_bytes(
+        k,
+        TermMods {
+            shift: mods.shift,
+            alt: mods.alt,
+            ctrl: mods.ctrl,
+        },
+        app_cursor,
+    )
+}
+
+/// A key as a terminal knows it, whatever toolkit reported it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TermKey {
+    Enter,
+    Backspace,
+    Tab,
+    Escape,
+    Up,
+    Down,
+    Right,
+    Left,
+    Home,
+    End,
+    PageUp,
+    PageDown,
+    Insert,
+    Delete,
+    /// F1 to F12.
+    F(u8),
+    Space,
+    /// A key that types a character (its unshifted name).
+    Char(char),
+}
+
+/// The modifiers a terminal sends.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TermMods {
+    pub shift: bool,
+    pub alt: bool,
+    pub ctrl: bool,
+}
+
+/// The bytes a key sends to a program on a terminal (None: nothing, or the
+/// key's text comes separately as typed text).
+pub fn term_key_bytes(key: TermKey, mods: TermMods, app_cursor: bool) -> Option<Vec<u8>> {
     // xterm's modifier parameter: 1 + shift 1 + alt 2 + ctrl 4.
     let param = 1 + u8::from(mods.shift) + 2 * u8::from(mods.alt) + 4 * u8::from(mods.ctrl);
     let csi = |final_byte: char| -> Vec<u8> {
@@ -406,41 +644,34 @@ pub fn key_bytes(key: Key, mods: Modifiers, app_cursor: bool) -> Option<Vec<u8>>
         b
     };
     Some(match key {
-        Key::Enter if mods.shift => b"\n".to_vec(),
-        Key::Enter => with_alt(b"\r".to_vec()),
-        Key::Backspace if mods.ctrl => vec![0x08],
-        Key::Backspace => with_alt(vec![0x7f]),
-        Key::Tab if mods.shift => b"\x1b[Z".to_vec(),
-        Key::Tab => b"\t".to_vec(),
-        Key::Escape => vec![0x1b],
-        Key::ArrowUp => arrow('A'),
-        Key::ArrowDown => arrow('B'),
-        Key::ArrowRight => arrow('C'),
-        Key::ArrowLeft => arrow('D'),
-        Key::Home => arrow('H'),
-        Key::End => arrow('F'),
-        Key::PageUp => tilde(5),
-        Key::PageDown => tilde(6),
-        Key::Insert => tilde(2),
-        Key::Delete => tilde(3),
-        Key::F1 => b"\x1bOP".to_vec(),
-        Key::F2 => b"\x1bOQ".to_vec(),
-        Key::F3 => b"\x1bOR".to_vec(),
-        Key::F4 => b"\x1bOS".to_vec(),
-        Key::F5 => tilde(15),
-        Key::F6 => tilde(17),
-        Key::F7 => tilde(18),
-        Key::F8 => tilde(19),
-        Key::F9 => tilde(20),
-        Key::F10 => tilde(21),
-        Key::F11 => tilde(23),
-        Key::F12 => tilde(24),
-        Key::Space if mods.ctrl => vec![0],
+        TermKey::Enter if mods.shift => b"\n".to_vec(),
+        TermKey::Enter => with_alt(b"\r".to_vec()),
+        TermKey::Backspace if mods.ctrl => vec![0x08],
+        TermKey::Backspace => with_alt(vec![0x7f]),
+        TermKey::Tab if mods.shift => b"\x1b[Z".to_vec(),
+        TermKey::Tab => b"\t".to_vec(),
+        TermKey::Escape => vec![0x1b],
+        TermKey::Up => arrow('A'),
+        TermKey::Down => arrow('B'),
+        TermKey::Right => arrow('C'),
+        TermKey::Left => arrow('D'),
+        TermKey::Home => arrow('H'),
+        TermKey::End => arrow('F'),
+        TermKey::PageUp => tilde(5),
+        TermKey::PageDown => tilde(6),
+        TermKey::Insert => tilde(2),
+        TermKey::Delete => tilde(3),
+        TermKey::F(1) => b"\x1bOP".to_vec(),
+        TermKey::F(2) => b"\x1bOQ".to_vec(),
+        TermKey::F(3) => b"\x1bOR".to_vec(),
+        TermKey::F(4) => b"\x1bOS".to_vec(),
+        TermKey::F(n @ 5..=12) => tilde([15, 17, 18, 19, 20, 21, 23, 24][usize::from(n - 5)]),
+        TermKey::F(_) => return None,
+        TermKey::Space if mods.ctrl => vec![0],
+        TermKey::Space => return None,
         // Ctrl-A to Ctrl-Z (Ctrl-C included: it is the agent's, INVARIANT 4),
         // Alt adding the escape; text typed with Alt is the key's too.
-        k if mods.ctrl || mods.alt => {
-            let name = k.name();
-            let c = name.chars().next().filter(|_| name.chars().count() == 1)?;
+        TermKey::Char(c) if mods.ctrl || mods.alt => {
             if mods.ctrl && c.is_ascii_alphabetic() {
                 with_alt(vec![c.to_ascii_lowercase() as u8 - b'a' + 1])
             } else if mods.ctrl {
@@ -460,13 +691,13 @@ pub fn key_bytes(key: Key, mods: Modifiers, app_cursor: bool) -> Option<Vec<u8>>
                 with_alt(c.to_string().into_bytes())
             }
         }
-        _ => return None,
+        TermKey::Char(_) => return None,
     })
 }
 
 /// The 16 colors of the terminal's palette, dark or light.
-fn ansi16(dark: bool) -> [Color32; 16] {
-    let c = |r, g, b| Color32::from_rgb(r, g, b);
+pub fn ansi16_rgb(dark: bool) -> [Rgb; 16] {
+    let c = |r, g, b| Rgb { r, g, b };
     if dark {
         [
             c(0x1c, 0x1c, 0x22),
@@ -505,6 +736,49 @@ fn ansi16(dark: bool) -> [Color32; 16] {
             c(0x08, 0x91, 0xb2),
             c(0x9c, 0x9c, 0xa4),
         ]
+    }
+}
+
+/// The 16 colors, as egui draws them.
+fn ansi16(dark: bool) -> [Color32; 16] {
+    ansi16_rgb(dark).map(|Rgb { r, g, b }| Color32::from_rgb(r, g, b))
+}
+
+/// A color the terminal asks for, toolkit-free: the color and its opacity
+/// (dim colors are drawn see-through, as the egui dock draws them).
+pub fn term_rgb(c: TermColor, dark: bool, fg: Rgb, bg: Rgb, bold: bool) -> (Rgb, f32) {
+    let table = ansi16_rgb(dark);
+    let solid = |c: Rgb| (c, 1.0);
+    match c {
+        TermColor::Spec(rgb) => solid(rgb),
+        TermColor::Indexed(i) => solid(match i {
+            0..=7 if bold => table[i as usize + 8],
+            0..=15 => table[i as usize],
+            16..=231 => {
+                let n = i - 16;
+                let level = |v: u8| if v == 0 { 0 } else { 55 + 40 * v };
+                Rgb {
+                    r: level(n / 36),
+                    g: level(n % 36 / 6),
+                    b: level(n % 6),
+                }
+            }
+            _ => {
+                let v = 8 + 10 * (i - 232);
+                Rgb { r: v, g: v, b: v }
+            }
+        }),
+        TermColor::Named(n) => match n {
+            NamedColor::Foreground | NamedColor::BrightForeground | NamedColor::Cursor => solid(fg),
+            NamedColor::Background => solid(bg),
+            NamedColor::DimForeground => (fg, 0.6),
+            n if (n as usize) < 8 && bold => solid(table[n as usize + 8]),
+            n if (n as usize) < 16 => solid(table[n as usize]),
+            n => {
+                let i = (n as usize).saturating_sub(NamedColor::DimBlack as usize);
+                (table[i.min(7)], 0.7)
+            }
+        },
     }
 }
 
@@ -976,14 +1250,7 @@ fn terminal(
                 Event::Text(t) if !mods.alt && !mods.ctrl => {
                     session.write(t.into_bytes());
                 }
-                Event::Paste(t) => {
-                    let t = t.replace("\r\n", "\r").replace('\n', "\r");
-                    if bracketed {
-                        session.write(format!("\x1b[200~{t}\x1b[201~").into_bytes());
-                    } else {
-                        session.write(t.into_bytes());
-                    }
-                }
+                Event::Paste(t) => session.write(paste_bytes(&t, bracketed)),
                 Event::Key {
                     key,
                     pressed: true,

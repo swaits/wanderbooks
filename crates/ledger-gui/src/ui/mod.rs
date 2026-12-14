@@ -10,6 +10,7 @@
 
 pub mod app;
 pub mod charts;
+pub mod dock;
 pub mod input;
 pub mod kit;
 pub mod overview;

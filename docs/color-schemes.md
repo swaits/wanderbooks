@@ -6,7 +6,8 @@ popular editor schemes, each with all its variants: 80 schemes in all (78
 and the viewer's own two). The menu's filter narrows the list to light or
 dark schemes. Families are listed alphabetically, each one's variants too.
 A family with several variants opens in place to show them, one family at a
-time, and a family with one is chosen directly. A row's colors and name are
+time, and a family with one is chosen directly. A list taller than the
+window scrolls. A row's colors and name are
 one button. Resting the pointer on a row for 50 ms wears its scheme live, to
 sample schemes without choosing. Off the rows, the next one hovered or the
 scheme in force is worn again, and closing the menu without a click puts

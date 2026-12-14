@@ -986,10 +986,17 @@ mod tests {
             r#"#!/bin/bash
 echo "fake-agent in $(basename "$(pwd)")"
 trap 'echo got-interrupt' INT
-trap 'echo "size $(stty size)"' WINCH
+# Keep the signal handler free of subprocesses. Query the PTY from
+# the normal read loop, after the viewer sends the resize and probe.
+trap 'echo got-winch' WINCH
 echo ready
 while true; do
-  if read -r -t 1 line; then echo "you-said: $line"; fi
+  if read -r -t 1 line; then
+    case "$line" in
+      probe-size) echo "size $(stty size)" ;;
+      *) echo "you-said: $line" ;;
+    esac
+  fi
 done
 "#,
         )
@@ -1195,6 +1202,9 @@ done
             cx.read(|cx| dock.read(cx).cells()).unwrap().cols < before.cols
         });
         let after = cx.read(|cx| dock.read(cx).cells()).unwrap();
+        until_screen(&dock, cx, "got-winch");
+        cx.simulate_input("probe-size");
+        cx.simulate_keystrokes("enter");
         until_screen(&dock, cx, &format!("size {} {}", after.rows, after.cols));
 
         // Phone width: still drawn, at least two columns, header kept.

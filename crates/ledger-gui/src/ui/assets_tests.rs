@@ -434,3 +434,146 @@ fn every_page_draws_from_phone_to_desktop(cx: &mut TestAppContext) {
         }
     }
 }
+
+/// The demo books plus an asset living 400 months from January 2000, with
+/// one month of its second page posted: the books and the asset's id.
+fn long_life() -> (tempfile::TempDir, Arc<Books>, u64) {
+    let (dir, b, _) = books();
+    let demo = b.asset_register(today()).unwrap().rows[0].asset_id;
+    let like = b.ledger.get_asset(demo).unwrap().clone();
+    let data = dir.path().join("books-data");
+    let id = {
+        let mut s = ledger_store::Store::open(&data).unwrap();
+        let id = s
+            .register_asset(ledger_core::NewAsset {
+                description: "A long life".into(),
+                in_service_date: d(2000, 1, 1),
+                cost: like.cost,
+                salvage_value: like.salvage_value,
+                useful_life_months: 400,
+                cost_account: like.cost_account,
+                accum_depr_account: like.accum_depr_account,
+                expense_account: like.expense_account,
+            })
+            .unwrap();
+        s.run_depreciation(id, "2012-01").unwrap();
+        id
+    };
+    let src = Source {
+        data_dir: data,
+        today: Some(today()),
+    };
+    (dir, Arc::new(load_once(&src).expect("the books load")), id)
+}
+
+/// The schedule's rows drawn are exactly `from..to` of `n`.
+fn months_drawn(cx: &mut VisualTestContext, from: usize, to: usize, n: usize) {
+    cx.run_until_parked();
+    let got: Vec<usize> = (0..n)
+        .filter(|i| cx.debug_bounds(sel(&format!("month-{i}"))).is_some())
+        .collect();
+    assert_eq!(got, (from..to).collect::<Vec<_>>());
+}
+
+#[gpui::test]
+fn a_long_schedule_is_paged_and_every_month_stays_reachable(cx: &mut TestAppContext) {
+    let (_dir, b, id) = long_life();
+    let demo = b
+        .asset_register(today())
+        .unwrap()
+        .rows
+        .iter()
+        .map(|r| r.asset_id)
+        .find(|&a| a != id)
+        .unwrap();
+    let lines = crate::pages::assets::schedule(&b, id).unwrap();
+    assert_eq!(lines.len(), 400);
+    let MonthStatus::Posted(entry) = lines[144].1 else {
+        panic!("January 2012 is posted")
+    };
+    let (view, cx) = open(cx, b.clone(), 1440.0, 6000.0);
+
+    go(&view, cx, Route::Asset(id));
+    months_drawn(cx, 0, 120, 400);
+    for s in ["month-first", "month-prev", "month-next", "month-last"] {
+        assert!(drawn(cx, s), "{s}");
+    }
+    right_click(cx, "month-0");
+    click(cx, "copy-month-0-0");
+    assert_eq!(clipboard(cx), lines[0].0.amount.to_string());
+    // Nothing before the first page.
+    click(cx, "month-prev");
+    months_drawn(cx, 0, 120, 400);
+
+    click(cx, "month-last");
+    months_drawn(cx, 360, 400, 400);
+    assert!(!drawn(cx, "month-menu-0"), "a new page has no menu open");
+    right_click(cx, "month-399");
+    click(cx, "copy-month-399-1");
+    assert_eq!(clipboard(cx), lines[399].0.book_value.to_string());
+    click(cx, "month-next");
+    months_drawn(cx, 360, 400, 400);
+    click(cx, "month-prev");
+    months_drawn(cx, 240, 360, 400);
+    click(cx, "month-first");
+    months_drawn(cx, 0, 120, 400);
+
+    // A posted month past the first page: its entry, and Back to its page.
+    click(cx, "month-next");
+    months_drawn(cx, 120, 240, 400);
+    click(cx, "month-144");
+    assert_eq!(route(&view, cx), Route::Entry(entry));
+    mouse_back(cx);
+    assert_eq!(route(&view, cx), Route::Asset(id));
+    months_drawn(cx, 120, 240, 400);
+    right_click(cx, "month-144");
+    click(cx, "copy-month-144-0");
+    assert_eq!(clipboard(cx), lines[144].0.amount.to_string());
+
+    // Another asset starts at its own first month, with no pages to turn.
+    go(&view, cx, Route::Asset(demo));
+    assert!(drawn(cx, "month-0") && !drawn(cx, "month-pager"));
+    go(&view, cx, Route::Asset(id));
+    months_drawn(cx, 120, 240, 400);
+
+    // A page past the end (the books changed under it) is the last one.
+    view.update(cx, |v, cx| {
+        v.tab_mut()
+            .unwrap()
+            .pages
+            .assets
+            .schedule_page
+            .insert(id, 99);
+        cx.notify();
+    });
+    months_drawn(cx, 360, 400, 400);
+    click(cx, "month-prev");
+    months_drawn(cx, 240, 360, 400);
+
+    for w in [360.0, 1440.0] {
+        cx.simulate_resize(size(px(w), px(6000.0)));
+        cx.run_until_parked();
+        let pager = cx.debug_bounds("month-pager").expect("a pager");
+        for s in [
+            "month-first",
+            "month-prev",
+            "month-range",
+            "month-next",
+            "month-last",
+        ] {
+            let at = cx.debug_bounds(sel(s)).expect(s);
+            assert!(
+                at.left() >= pager.left() && at.right() <= pager.right() && at.right() <= px(w),
+                "{s} at {w}: {at:?} in {pager:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn the_pages_range_is_one_based_and_ends_at_the_total() {
+    use super::assets::pager_range;
+    assert_eq!(pager_range(0, 400), "1–120 of 400 months");
+    assert_eq!(pager_range(3, 400), "361–400 of 400 months");
+    assert_eq!(pager_range(999, 120_000), "119881–120000 of 120000 months");
+}

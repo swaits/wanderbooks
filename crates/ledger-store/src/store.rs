@@ -34,7 +34,7 @@ use crate::blob::BlobStore;
 use crate::error::StoreError;
 use crate::format::JournalFormat;
 use crate::journal::{
-    GENESIS_PREV, JournalLine, JournalWriter, read_and_verify_journal, sha256_hex,
+    GENESIS_PREV, JournalLine, JournalWriter, canonical_json, read_and_verify_journal, sha256_hex,
 };
 use crate::schema;
 use chrono::{Datelike, Months, NaiveDate};
@@ -7202,10 +7202,20 @@ fn parse_bill_fields(p: &Value) -> Result<arap::BillFields, StoreError> {
     })
 }
 
+/// A JSON value as the projection stores it: the journal's canonical
+/// text, keys sorted at every depth ([`canonical_json`]), whatever key
+/// order the value was built in. `Value::to_string` keeps insertion order
+/// when serde_json's `preserve_order` feature is unified into the build
+/// (GPUI enables it), so a value built live would differ byte for byte
+/// from the same value parsed back from the journal on a rebuild.
+fn json_text(v: &Value) -> String {
+    canonical_json(v)
+}
+
 /// A payload's optional value kept as its canonical JSON text (terms, a
 /// party snapshot): absent or null is SQL NULL.
 fn json_column(p: &Value, key: &str) -> Option<String> {
-    p.get(key).filter(|v| !v.is_null()).map(|v| v.to_string())
+    p.get(key).filter(|v| !v.is_null()).map(json_text)
 }
 
 /// A payload's optional string: absent or null is none, anything but a
@@ -8818,7 +8828,7 @@ fn apply_line_rows(conn: &Connection, line: &JournalLine) -> Result<(), StoreErr
             // means the same in both).
             let source = match p.get("source") {
                 None | Some(Value::Null) => None,
-                Some(v) => Some(v.to_string()),
+                Some(v) => Some(json_text(v)),
             };
             conn.execute(
                 "UPDATE assets SET tax_rule = ?, contributor_basis = ?, fmv_at_contribution = ?, sec704c_method = ?, basis_source_json = ? WHERE id = ?",
@@ -8924,7 +8934,7 @@ fn apply_line_rows(conn: &Connection, line: &JournalLine) -> Result<(), StoreErr
                         key,
                         kind,
                         reason,
-                        crate::meta::source_json(s).to_string(),
+                        json_text(&crate::meta::source_json(s)),
                     ],
                 )?;
             }
@@ -9197,7 +9207,7 @@ fn apply_line_rows(conn: &Connection, line: &JournalLine) -> Result<(), StoreErr
                     get_u64(p, "customer_id")? as i64,
                     get_str(p, "date")?,
                     get_str(p, "due_date")?,
-                    lines.to_string(),
+                    json_text(lines),
                     get_u64(p, "entry_id")? as i64,
                     opt_str(p, "number")?,
                     json_column(p, "terms"),
@@ -9219,7 +9229,7 @@ fn apply_line_rows(conn: &Connection, line: &JournalLine) -> Result<(), StoreErr
                     get_u64(p, "vendor_id")? as i64,
                     get_str(p, "date")?,
                     get_str(p, "due_date")?,
-                    lines.to_string(),
+                    json_text(lines),
                     get_u64(p, "entry_id")? as i64,
                     opt_str(p, "vendor_ref")?,
                     opt_str(p, "received_on")?,
@@ -9249,7 +9259,7 @@ fn apply_line_rows(conn: &Connection, line: &JournalLine) -> Result<(), StoreErr
                     get_str(p, "on")?,
                     get_str(p, "by")?,
                     get_str(p, "via")?,
-                    to.to_string(),
+                    json_text(to),
                     get_str(p, "kind")?,
                     p.get("reference").and_then(|v| v.as_str()),
                     p.get("note").and_then(|v| v.as_str()),
@@ -9345,12 +9355,12 @@ fn apply_line_rows(conn: &Connection, line: &JournalLine) -> Result<(), StoreErr
         }
         "settings.set" => {
             let (changes, source) = crate::meta::settings_set_of(p)?;
-            let source = crate::meta::source_json(&source).to_string();
+            let source = json_text(&crate::meta::source_json(&source));
             for c in &changes {
                 match &c.value {
                     Some(v) => conn.execute(
                         "INSERT INTO settings(key, value_json, seq, source_json) VALUES (?,?,?,?) ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json, seq=excluded.seq, source_json=excluded.source_json",
-                        params![c.key, v.to_string(), line.seq as i64, source],
+                        params![c.key, json_text(v), line.seq as i64, source],
                     )?,
                     None => conn.execute("DELETE FROM settings WHERE key = ?", params![c.key])?,
                 };
@@ -9365,8 +9375,8 @@ fn apply_line_rows(conn: &Connection, line: &JournalLine) -> Result<(), StoreErr
                     c.kind.key(),
                     c.title,
                     c.body_md,
-                    c.structured.as_ref().map(Value::to_string),
-                    crate::meta::source_json(&c.source).to_string(),
+                    c.structured.as_ref().map(json_text),
+                    json_text(&crate::meta::source_json(&c.source)),
                     line.seq as i64,
                 ],
             )?;
@@ -9377,7 +9387,7 @@ fn apply_line_rows(conn: &Connection, line: &JournalLine) -> Result<(), StoreErr
                 "UPDATE conventions SET retired_reason = ?, retired_source_json = ?, retired_seq = ? WHERE id = ?",
                 params![
                     reason,
-                    crate::meta::source_json(&source).to_string(),
+                    json_text(&crate::meta::source_json(&source)),
                     line.seq as i64,
                     id
                 ],
@@ -9387,7 +9397,7 @@ fn apply_line_rows(conn: &Connection, line: &JournalLine) -> Result<(), StoreErr
             let (id, source, _reason) = crate::meta::convention_source_revised_of(p)?;
             conn.execute(
                 "UPDATE conventions SET source_json = ? WHERE id = ?",
-                params![crate::meta::source_json(&source).to_string(), id],
+                params![json_text(&crate::meta::source_json(&source)), id],
             )?;
         }
         "decision.source_revised" => {
@@ -9406,7 +9416,7 @@ fn apply_line_rows(conn: &Connection, line: &JournalLine) -> Result<(), StoreErr
             let (id, source, _reason) = crate::meta::open_item_source_revised_of(p)?;
             conn.execute(
                 "UPDATE open_items SET source_json = ? WHERE id = ?",
-                params![crate::meta::source_json(&source).to_string(), id as i64],
+                params![json_text(&crate::meta::source_json(&source)), id as i64],
             )?;
         }
         "decision.recorded" => {
@@ -9441,7 +9451,7 @@ fn apply_line_rows(conn: &Connection, line: &JournalLine) -> Result<(), StoreErr
                     i.title,
                     i.detail_md,
                     i.due.map(|d| d.to_string()),
-                    crate::meta::source_json(&i.source).to_string(),
+                    json_text(&crate::meta::source_json(&i.source)),
                     line.seq as i64,
                 ],
             )?;
@@ -9452,7 +9462,7 @@ fn apply_line_rows(conn: &Connection, line: &JournalLine) -> Result<(), StoreErr
                 "UPDATE open_items SET resolution = ?, resolved_source_json = ?, resolved_seq = ? WHERE id = ?",
                 params![
                     resolution,
-                    crate::meta::source_json(&source).to_string(),
+                    json_text(&crate::meta::source_json(&source)),
                     line.seq as i64,
                     id as i64
                 ],
@@ -9468,7 +9478,7 @@ fn apply_line_rows(conn: &Connection, line: &JournalLine) -> Result<(), StoreErr
                     a.approver,
                     a.fingerprint,
                     a.note,
-                    crate::meta::source_json(&a.source).to_string(),
+                    json_text(&crate::meta::source_json(&a.source)),
                 ],
             )?;
         }
@@ -9476,7 +9486,7 @@ fn apply_line_rows(conn: &Connection, line: &JournalLine) -> Result<(), StoreErr
     }
     conn.execute(
         "INSERT INTO events(type, payload, created_at) VALUES (?,?,?)",
-        params![line.line_type, p.to_string(), line.ts],
+        params![line.line_type, json_text(p), line.ts],
     )?;
     conn.execute(
         "INSERT INTO meta(key, value) VALUES ('last_applied_seq', ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",

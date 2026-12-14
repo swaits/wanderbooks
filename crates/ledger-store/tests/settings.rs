@@ -1217,3 +1217,115 @@ fn an_unreadable_template_is_newer() {
         Err(StoreError::NewerJournal { .. })
     ));
 }
+
+/// Every JSON value the SQLite projection stores is the journal's canonical
+/// text, keys sorted at every depth, whatever order the value was built
+/// in. A build that unifies serde_json's `preserve_order` feature (the
+/// GPUI viewer's) once wrote values in insertion order as they were made
+/// live, but sorted when rebuilt from the journal, so fresh books checked
+/// as "Database differs" (fault #8). Run under
+/// `--features serde_json/preserve_order` too.
+///
+/// ```text
+/// GOAL: the projection a live store writes is byte for byte the one a
+///       rebuild from the journal writes, and the one older builds wrote.
+/// SOURCE: docs/receipt-store.md "Verification".
+/// SCENARIOS: a source with citation and note; a structured convention
+///       built out of key order; invoice lines; a decision; a post; each
+///       JSON cell equals its canonical form; verify and the viewer's
+///       disk check agree.
+/// ```
+#[test]
+fn every_json_cell_is_canonical_and_the_disk_matches_a_rebuild() {
+    let (dir, mut s) = books("canonical-json");
+    let cited = Source {
+        decided_by: "Avery".into(),
+        decided_on: d(2026, 10, 17),
+        citation: Some("Operating agreement §4".into()),
+        note: Some("first run".into()),
+    };
+    s.change_settings(&[set("invoicing.first_number", json!(5))], &cited)
+        .unwrap();
+    s.set_convention(&template("contribution")).unwrap();
+    s.set_convention(&NewConvention {
+        id: "over-500".into(),
+        kind: ConventionKind::ApprovalRule,
+        title: "Big spends".into(),
+        body_md: "Anything over 500 needs B's yes.".into(),
+        structured: Some(json!({"approver": "B", "amount_over": "500"})),
+        source: cited.clone(),
+    })
+    .unwrap();
+    s.record_decision(&NewDecision {
+        subject: "Materiality".into(),
+        decision_md: "Under 5 dollars is immaterial.".into(),
+        decided_by: vec!["Avery".into()],
+        decided_on: d(2026, 10, 17),
+        evidence_attachment: None,
+        supersedes: None,
+        citation: Some("Minutes, Oct 2026".into()),
+        projects: vec![],
+    })
+    .unwrap();
+    let c = s.add_customer("Fernhill Labs").unwrap();
+    s.create_invoice(
+        c,
+        d(2026, 10, 1),
+        d(2026, 11, 1),
+        vec![ledger_core::DocumentLine {
+            description: "Design".into(),
+            amount: Decimal::new(25_000, 2),
+            class_id: None,
+            account: None,
+            quantity: None,
+            unit_price: None,
+        }],
+    )
+    .unwrap();
+    let bank = s.ledger().chart().find_by_code("1000").unwrap().id;
+    let cap = s.ledger().chart().find_by_code("3000").unwrap().id;
+    let e = s.create_entry(d(2026, 10, 2), "Contribution").unwrap();
+    let usd = |n| Money::new(Decimal::from(n), Currency::USD);
+    s.add_line(e, bank, Side::Debit, usd(100)).unwrap();
+    s.add_line(e, cap, Side::Credit, usd(100)).unwrap();
+    s.post_entry(e).unwrap();
+
+    let conn = rusqlite::Connection::open(dir.join(ledger_store::db_file())).unwrap();
+    let tables: Vec<String> = conn
+        .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    let mut checked = 0;
+    for t in &tables {
+        let mut stmt = conn.prepare(&format!("SELECT * FROM \"{t}\"")).unwrap();
+        let names: Vec<String> = stmt.column_names().map(|c| c.to_string()).collect();
+        let mut rows = stmt.query([]).unwrap();
+        while let Some(r) = rows.next().unwrap() {
+            for (i, name) in names.iter().enumerate() {
+                let Ok(text) = r.get::<_, String>(i) else {
+                    continue;
+                };
+                let Ok(v) = serde_json::from_str::<Value>(&text) else {
+                    continue;
+                };
+                if v.is_object() || v.is_array() {
+                    checked += 1;
+                    assert_eq!(
+                        text,
+                        ledger_store::journal::canonical_json(&v),
+                        "{t}.{} is not canonical JSON",
+                        name
+                    );
+                }
+            }
+        }
+    }
+    assert!(checked >= 10, "only {checked} JSON cells seen");
+    drop(conn);
+    assert_every_reader_agrees(&dir, &s);
+    let snap = Snapshot::load(&dir).unwrap();
+    assert_eq!(snap.check_disk(), ledger_store::DiskCheck::Matches);
+}

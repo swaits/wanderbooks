@@ -193,7 +193,9 @@ fn fit_sidebar(
         };
     }
     let cramped = room < ROW_MIN;
-    let headless = cramped && {
+    let (actual_room, headless) = if !cramped {
+        (room, false)
+    } else {
         // The footer side by side: the picker's 28px row and, on the rail,
         // a row each for the menus and the checks.
         let footer = if compact {
@@ -204,7 +206,14 @@ fn fit_sidebar(
             pt_tight + 28.0
         };
         let py = if compact { 4.0 } else { py_tight };
-        avail_win - (2.0 * py + hdr_tight + col_gaps + footer) + 0.5 < ROW_MIN
+        let with_hdr = avail_win - (2.0 * py + hdr_tight + col_gaps + footer) + 0.5;
+        let headless = with_hdr < ROW_MIN;
+        let actual = if headless {
+            avail_win - (2.0 * py + col_gaps + footer) + 0.5
+        } else {
+            with_hdr
+        };
+        (actual, headless)
     };
     SidebarFit {
         folded: !compact,
@@ -212,7 +221,7 @@ fn fit_sidebar(
         row: ROW_MIN,
         gap: GAP_MIN,
         scroll: true,
-        beside: room < 2.0 * FADE_H,
+        beside: actual_room < 2.0 * FADE_H,
         cramped,
         headless,
     }
@@ -565,6 +574,13 @@ pub fn sidebar(
     let step_row = fit.row;
     let step_gap = fit.gap;
     let beside = fit.beside;
+    let arrow_h = if beside {
+        0.0
+    } else if compact {
+        14.0
+    } else {
+        16.0
+    };
     let chevron = |down: bool, cx: &mut Context<WbApp>| {
         let key = if down { "nav-more-down" } else { "nav-more-up" };
         let label = if down {
@@ -610,7 +626,9 @@ pub fn sidebar(
             .on_click(cx.listener(move |this, _, _, cx| {
                 cx.stop_propagation();
                 let h = f32::from(this.nav_ui().links.bounds().size.height);
-                let step = px((h - step_row - step_gap).max(step_row + step_gap));
+                // Account for both arrow heights, gap, and one whole row so no
+                // link can hide under a chevron or fall into the step gap.
+                let step = px((h - 2.0 * arrow_h - step_row - step_gap).max(1.0));
                 let max = this.nav_ui().links.max_offset().y;
                 let y = this.nav_ui().links.offset().y + if down { -step } else { step };
                 let y = y.max(-max).min(px(0.0));

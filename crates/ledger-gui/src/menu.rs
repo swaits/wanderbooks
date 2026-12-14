@@ -176,7 +176,7 @@ pub enum Job {
 }
 
 impl Job {
-    fn label(self) -> String {
+    pub fn label(self) -> String {
         match self {
             Job::Package => "The CPA package".to_string(),
             Job::Worksheet(y) => format!("The {y} 1099 worksheet"),

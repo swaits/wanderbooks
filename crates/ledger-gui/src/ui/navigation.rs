@@ -462,6 +462,14 @@ fn footer(app: &WbApp, p: &Palette, compact: bool, cx: &mut Context<WbApp>) -> A
                 .child(toggle)
                 .child(picker),
         )
+        .child(
+            div()
+                .flex()
+                .when(compact, |d| d.flex_col().items_center())
+                .when(!compact, |d| d.flex_row().flex_wrap().items_center())
+                .gap(px(6.0))
+                .children(super::menu::buttons(app, p, compact, cx)),
+        )
         .children(status.map(IntoElement::into_any_element))
         .children(integrity)
         .into_any_element()

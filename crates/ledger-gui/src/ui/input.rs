@@ -317,6 +317,18 @@ impl TextField {
         if self.masked { "" } else { &self.content }
     }
 
+    /// How many characters the field holds: a length, never the text, so a
+    /// masked field's rule (at least so many) can be checked.
+    pub fn char_count(&self) -> usize {
+        self.content.chars().count()
+    }
+
+    /// Whether this field holds the same text as `other` (a passphrase
+    /// typed twice): an answer, never the text.
+    pub fn same_text(&self, other: &TextField) -> bool {
+        self.content == other.content
+    }
+
     /// Moves the text out as a [`Secret`] and leaves the field empty.
     /// Works on a plain field too; emits `Changed` when it held text.
     pub fn take_secret(&mut self, cx: &mut Context<Self>) -> Secret {

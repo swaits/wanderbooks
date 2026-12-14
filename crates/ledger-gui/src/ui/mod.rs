@@ -14,6 +14,8 @@
 //! - `reports`: the Reports pages
 //! - `cash`, `profit`, `accounts` (chart and register), `reconciliation`:
 //!   the financial pages; `capital`: the party page's capital card
+//! - `menu`, `owner_dialogs`: the Books and Export menus, the "+", the
+//!   owner's dialogs and notices; `welcome`: the first run
 
 pub mod accounts;
 pub mod app;
@@ -25,8 +27,10 @@ pub mod dock;
 pub mod input;
 pub mod kit;
 pub mod lifecycle;
+pub mod menu;
 pub mod navigation;
 pub mod overview;
+pub mod owner_dialogs;
 pub mod page;
 pub mod palette;
 pub mod profit;
@@ -34,6 +38,7 @@ pub mod reconciliation;
 pub mod reports;
 pub mod scheme_menu;
 pub mod theme;
+pub mod welcome;
 
 #[cfg(all(test, feature = "gpui-tests", unix))]
 mod connect_tests;
@@ -41,6 +46,8 @@ mod connect_tests;
 mod financial_tests;
 #[cfg(all(test, feature = "gpui-tests", unix))]
 mod lifecycle_tests;
+#[cfg(all(test, feature = "gpui-tests"))]
+mod owner_tests;
 #[cfg(all(test, feature = "gpui-tests"))]
 mod tests;
 

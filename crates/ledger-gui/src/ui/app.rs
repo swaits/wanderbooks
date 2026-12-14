@@ -90,6 +90,8 @@ pub struct Tab {
     /// Its agent dock, when the viewer offers one (INVARIANT 5).
     pub dock: Option<Entity<AgentDock>>,
     _dock_events: Option<Subscription>,
+    /// Its Books menu's dialog, job and outcome (ui/owner_dialogs.rs).
+    pub owner: super::owner_dialogs::OwnerUi,
 }
 
 impl Tab {
@@ -109,6 +111,7 @@ impl Tab {
             updates: 0,
             dock: None,
             _dock_events: None,
+            owner: Default::default(),
         }
     }
 
@@ -130,6 +133,7 @@ impl Tab {
             updates: 0,
             dock: None,
             _dock_events: None,
+            owner: Default::default(),
         }
     }
 
@@ -151,7 +155,7 @@ impl Tab {
                 Update::Show(target) => self.show(target),
             }
         }
-        any
+        any | self.owner.poll()
     }
 
     fn can_reload(&self) -> bool {
@@ -222,8 +226,13 @@ impl Tab {
 pub enum Launch {
     /// Companies to show (app.rs Start).
     Start(crate::app::Start),
-    /// No books yet: the first-run page (welcome.rs), not ported yet.
-    FirstRun,
+    /// No books yet: the first-run page (ui/welcome.rs), standing at
+    /// `state`; `root` (`--root`) and `today` are for the books it opens.
+    FirstRun {
+        root: Option<PathBuf>,
+        today: Option<chrono::NaiveDate>,
+        state: crate::owner::FirstRun,
+    },
 }
 
 /// The window's root view.
@@ -259,6 +268,11 @@ pub struct WbApp {
     /// The jobs of tabs closed, waited for at the window's end.
     closed_jobs: Vec<Watch>,
     _dialog_watch: Option<gpui::Task<()>>,
+    /// The Books, Export or "+" popover open (ui/menu.rs).
+    menu: super::menu::Open,
+    /// The first-run page, while there are no books (ui/welcome.rs).
+    welcome: Option<super::welcome::WelcomeUi>,
+    _update_look: Option<gpui::Task<()>>,
 }
 
 impl WbApp {
@@ -280,6 +294,19 @@ impl WbApp {
         let kept = Kept::load(crate::prefs::prepare());
         let mut app = Self::new_kept(launch, crate::owner::current(), wake, kept, cx);
         app._pump = Some(pump);
+        // The update waiting and a newer version are looked at again now
+        // and then (owner_dialogs::UPDATE_LOOK), as the egui menu did.
+        if app.owner.is_some() {
+            let timer = cx.background_executor().clone();
+            app._update_look = Some(cx.spawn(async move |this, cx| {
+                loop {
+                    timer.timer(super::owner_dialogs::UPDATE_LOOK).await;
+                    if this.update(cx, |_, cx| cx.notify()).is_err() {
+                        break;
+                    }
+                }
+            }));
+        }
         app
     }
 
@@ -319,7 +346,11 @@ impl WbApp {
         let dock_open = kept.get("dock_open").is_some_and(|v| v == "true");
         app.kept = kept;
         match launch {
-            Launch::FirstRun => app.first_run = true,
+            Launch::FirstRun { root, today, state } => {
+                app.first_run = true;
+                let p = app.palette();
+                app.welcome = Some(super::welcome::WelcomeUi::new(state, root, today, &p, cx));
+            }
             Launch::Start(start) => {
                 let plan = start_plan(start, &app.kept);
                 app.root = plan.root;
@@ -374,6 +405,9 @@ impl WbApp {
             assist: super::connect::Assist::default(),
             closed_jobs: Vec::new(),
             _dialog_watch: None,
+            menu: super::menu::Open::None,
+            welcome: None,
+            _update_look: None,
         }
     }
 
@@ -661,9 +695,14 @@ impl WbApp {
         self.dock_height
     }
 
-    /// Take every tab's loader updates (INVARIANT 1).
+    /// Take every tab's loader updates (INVARIANT 1), the Books menu's
+    /// jobs' answers and the first run's.
     pub fn pump(&mut self, cx: &mut Context<Self>) {
         let mut any = false;
+        let owner = self.owner.clone();
+        if let Some(w) = self.welcome.as_mut() {
+            any |= w.poll(owner.as_ref());
+        }
         for t in &mut self.tabs {
             any |= t.pump();
         }
@@ -671,6 +710,142 @@ impl WbApp {
         if any {
             cx.notify();
         }
+    }
+
+    /// The owner the viewer was given, if any.
+    pub fn owner(&self) -> Option<Arc<dyn Owner>> {
+        self.owner.clone()
+    }
+
+    /// The wake the window's jobs end with.
+    pub fn waker(&self) -> Wake {
+        self.wake.clone()
+    }
+
+    /// The palette in force.
+    pub fn palette(&self) -> Palette {
+        self.navui.palette(self.mode)
+    }
+
+    /// The first-run page's state, while it is up.
+    pub fn welcome(&self) -> Option<&super::welcome::WelcomeUi> {
+        self.welcome.as_ref()
+    }
+
+    pub fn welcome_mut(&mut self) -> Option<&mut super::welcome::WelcomeUi> {
+        self.welcome.as_mut()
+    }
+
+    /// The popover open (ui/menu.rs).
+    pub fn menu_open(&self) -> &super::menu::Open {
+        &self.menu
+    }
+
+    /// Open `which`, or close it when it is the one open.
+    pub fn toggle_menu(&mut self, which: super::menu::Open, cx: &mut Context<Self>) {
+        let same = std::mem::discriminant(&self.menu) == std::mem::discriminant(&which);
+        self.menu = if same { super::menu::Open::None } else { which };
+        cx.notify();
+    }
+
+    pub fn close_menus(&mut self) {
+        self.menu = super::menu::Open::None;
+    }
+
+    pub fn close_menus_notify(&mut self, cx: &mut Context<Self>) {
+        self.close_menus();
+        cx.notify();
+    }
+
+    /// Make the export `job` of the front tab's books (crate::menu), as
+    /// one of its jobs.
+    pub fn export(&mut self, job: crate::menu::Job, cx: &mut Context<Self>) {
+        self.close_menus();
+        let wake = self.wake.clone();
+        let Some(t) = self.tab_mut() else { return };
+        let Some(books) = t.books.clone() else { return };
+        if t.owner.exporting() {
+            return;
+        }
+        let jobs = t.jobs.spawner();
+        t.owner.start_export(
+            &jobs,
+            wake,
+            job.label(),
+            Box::new(move |stop| job.run_until(&books, stop)),
+        );
+        cx.notify();
+    }
+
+    /// The data root's companies not open (the "+" list).
+    pub fn companies_not_open(&self) -> Vec<String> {
+        let open: Vec<String> = self
+            .tabs
+            .iter()
+            .filter_map(|t| crate::owner::book_id_of_dir(&t.source.data_dir))
+            .collect();
+        self.root
+            .as_deref()
+            .map(super::menu::list_books)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|id| !open.contains(id))
+            .collect()
+    }
+
+    /// Open the data root's company `id` in a tab (the "+").
+    pub fn open_company(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.close_menus();
+        let Some(root) = self.root.clone() else {
+            return;
+        };
+        let (Ok(book), Ok(r)) = (
+            ledger_store::root::BookId::parse(id),
+            ledger_store::root::Root::find(Some(&root)),
+        ) else {
+            return;
+        };
+        let today = self.tab().and_then(|t| t.source.today);
+        self.open(
+            Source {
+                data_dir: r.book_dir(&book),
+                today,
+            },
+            cx,
+        );
+        self.save(cx);
+    }
+
+    /// Open the books `id` the first run made (crate::app open_first_books):
+    /// the server starts with them, if the program runs one.
+    pub fn open_first_books(&mut self, id: &str, cx: &mut Context<Self>) {
+        let Some(w) = self.welcome.as_ref() else {
+            return;
+        };
+        let (root, today) = (w.root.clone(), w.today);
+        match crate::book_in_root(root.as_deref(), Some(id)) {
+            Ok(data_dir) => {
+                if !self.serving.is_on() {
+                    self.serving =
+                        crate::serving::Serving::start(self.owner.clone(), vec![id.to_string()]);
+                    self.start_polling(cx);
+                }
+                if let Ok(r) = ledger_store::root::Root::find(root.as_deref()) {
+                    self.root = Some(r.path().to_path_buf());
+                    self.writes_open_list = true;
+                }
+                self.open(Source { data_dir, today }, cx);
+                self.welcome = None;
+                self.first_run = false;
+                self.save(cx);
+            }
+            Err(why) => {
+                if let Some(w) = self.welcome.as_mut() {
+                    w.said = Some(Err(why));
+                }
+            }
+        }
+        cx.notify();
     }
 
     pub fn tabs(&self) -> &[Tab] {
@@ -872,13 +1047,39 @@ impl WbApp {
                         }),
                     ))
             }))
+            .when(self.root.is_some(), |d| {
+                d.child(super::menu::plus(self, p, cx))
+            })
             .into_any_element()
     }
 
-    fn body(&self, p: &Palette, width: f32, cx: &mut Context<Self>) -> AnyElement {
+    fn body(&mut self, p: &Palette, width: f32, cx: &mut Context<Self>) -> AnyElement {
+        let notices = if self.first_run {
+            Vec::new()
+        } else {
+            super::owner_dialogs::notices(self, p, cx)
+        };
+        let page = self.page(p, width, cx);
+        if notices.is_empty() {
+            return page;
+        }
+        div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap(px(12.0))
+            .children(notices)
+            .child(page)
+            .into_any_element()
+    }
+
+    fn page(&self, p: &Palette, width: f32, cx: &mut Context<Self>) -> AnyElement {
         let narrow = width < 560.0;
         if self.first_run {
-            return kit::unported("First-run setup", p).into_any_element();
+            return match &self.welcome {
+                Some(w) => super::welcome::page(w, p, cx),
+                None => kit::unported("First-run setup", p).into_any_element(),
+            };
         }
         let Some(t) = self.tab() else {
             return kit::empty(icon::BUILDINGS, "No company open", "", p).into_any_element();
@@ -1211,10 +1412,14 @@ impl Render for WbApp {
         window.set_window_title(&title);
         super::connect::prepare(self);
         let prompt = self.web_prompt(&p, cx);
+        super::owner_dialogs::tick(self, cx);
+        super::owner_dialogs::settle_backups(self, cx);
         let body = self.body(&p, width, cx);
         let dialog = self.dialog_view(&p, cx);
-        let overlays = super::navigation::overlays(self, &p, window, cx);
-        let tabs = if self.tabs.len() > 1 {
+        let owner_dialog = super::owner_dialogs::dialog(self, &p, cx);
+        let mut overlays = super::navigation::overlays(self, &p, window, cx);
+        overlays.extend(super::menu::overlay(self, &p, window, cx));
+        let tabs = if self.tabs.len() > 1 || (self.root.is_some() && !self.first_run) {
             Some(self.tab_bar(&p, cx))
         } else {
             None
@@ -1288,6 +1493,7 @@ impl Render for WbApp {
             )
             .children(overlays)
             .children(prompt)
+            .children(owner_dialog)
             .children(dialog)
     }
 }

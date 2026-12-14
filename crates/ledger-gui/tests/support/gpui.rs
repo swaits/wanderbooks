@@ -15,7 +15,7 @@ use ledger_core::Currency;
 use ledger_gui::books::Books;
 use ledger_gui::data::{Source, load_once};
 use ledger_gui::nav::Route;
-use ledger_gui::ui::{WbApp, input::bind_keys};
+use ledger_gui::ui::{WbApp, bind_keys};
 use ledger_store::Store;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;

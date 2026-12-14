@@ -1,10 +1,11 @@
 //! Headless GPUI shell, navigation, AccessKit, mouse Back, and responsive
 //! left-nav checks over synthetic/demo books (never real user books).
 //!
-//! Replaces the `sidenav.rs` and `breadcrumbs.rs` checks feasible against the
-//! current GPUI shell + Overview implementation; unported shell pieces
-//! (Books menu, integrity checks footer, scroll chevrons, and clickable
-//! multi-segment topbar breadcrumbs) are noted in the test comments.
+//! Ports the `sidenav.rs`, `breadcrumbs.rs` and `schemes.rs` checks to the
+//! GPUI shell: the rail and its chevrons, the current section kept in
+//! view, clickable breadcrumbs, the search palette (Ctrl+K), light/dark
+//! and the scheme picker, the integrity checks. The Books menu is not
+//! ported yet.
 
 #[path = "support/gpui.rs"]
 mod gpui_support;
@@ -270,13 +271,14 @@ fn accesskit_tree_roles_and_books_text_at_narrow_and_wide(cx: &mut TestAppContex
         after_nav.by_element_id("nav-cash").and_then(|n| n.selected),
         Some(true)
     );
-    let unported = after_nav
-        .by_element_id("unported")
-        .expect("unported notice exposes AccessKit Status node");
-    assert_eq!(unported.role, "Status");
+    // The breadcrumb's last crumb names the page, whatever the page draws.
+    let here = after_nav
+        .by_element_id("crumb-here")
+        .expect("the breadcrumb's current crumb is in the AccessKit tree");
+    assert_eq!(here.role, "Heading");
     assert_eq!(
-        unported.label.as_deref(),
-        Some("Cash: not in the new viewer yet")
+        here.label.as_deref(),
+        Some(page::title(&Route::Cash, Some(&books)).as_str())
     );
 }
 
@@ -394,11 +396,10 @@ fn simulated_navigation_mouse_back_and_crumb_titles(cx: &mut TestAppContext) {
         );
 
         // Mouse Back works regardless of where the pointer sits (top-bar, sidebar, page body).
-        // When Back leaves an unported page, Forward is issued over Overview/shell bounds.
         for (back_target, fwd_target) in [
             ("top-bar", "top-bar"),
             ("sidebar", "sidebar"),
-            ("unported", "overview"),
+            ("page-scroll", "page-scroll"),
         ] {
             gpui_support::mouse_back(cx, back_target);
             assert_eq!(
@@ -512,4 +513,278 @@ fn multi_tab_isolation_and_theme_switching(cx: &mut TestAppContext) {
     assert_eq!(view.read_with(cx, |v, _| v.mode()), Mode::Dark);
     gpui_support::click(cx, "theme-toggle");
     assert_eq!(view.read_with(cx, |v, _| v.mode()), Mode::Light);
+}
+
+/// Whether the window's focus is the app root's (the palette gave it back).
+fn root_focused(
+    view: &gpui::Entity<ledger_gui::ui::WbApp>,
+    cx: &mut gpui::VisualTestContext,
+) -> bool {
+    cx.update(|window, cx| view.read(cx).focus_handle_ref().is_focused(window))
+}
+
+#[gpui::test]
+fn app_root_role_and_rail_fits_360x400_with_chevrons(cx: &mut TestAppContext) {
+    let (_dir, books) = gpui_support::demo_books();
+    let (view, cx) = gpui_support::open_app(cx, books, size(px(360.0), px(400.0)));
+    let tree = gpui_support::a11y_tree(cx);
+    let root = tree
+        .by_element_id("app-root")
+        .expect("app-root is in the AccessKit tree");
+    assert_eq!(root.role, "Application");
+    assert_eq!(root.label.as_deref(), Some("Wanderbooks"));
+
+    // The light/dark control is one icon, never a wrapped word ("Lig ht").
+    let toggle = gpui_support::require_bounds(cx, "theme-toggle");
+    assert!(
+        toggle.size.height <= px(30.0) && toggle.right() <= px(RAIL_W + 0.5),
+        "rail toggle must be one line inside the rail: {toggle:?}"
+    );
+    let picker = gpui_support::require_bounds(cx, "scheme-picker");
+    assert!(picker.bottom() <= px(400.5) && picker.right() <= px(RAIL_W + 0.5));
+
+    // 13 links do not fit 400 px: a chevron says so, and no link is cut
+    // off without one (sidenav.rs: "never a clipped icon with no chevron").
+    let links = gpui_support::require_bounds(cx, "sidebar-links");
+    let last = format!("nav-{}", section_key(Section::Journal));
+    let journal = gpui_support::require_bounds(cx, &last);
+    assert!(
+        journal.bottom() > links.bottom(),
+        "the last link is below the fold"
+    );
+    let down = gpui_support::require_bounds(cx, "nav-more-down");
+    assert!(down.bottom() <= links.bottom() + px(0.5));
+    assert!(gpui_support::bounds(cx, "nav-more-up").is_none());
+
+    // The chevron scrolls; scrolled to the end, the up chevron shows.
+    for _ in 0..6 {
+        if gpui_support::bounds(cx, "nav-more-down").is_none() {
+            break;
+        }
+        gpui_support::click(cx, "nav-more-down");
+    }
+    let journal = gpui_support::require_bounds(cx, &last);
+    let links = gpui_support::require_bounds(cx, "sidebar-links");
+    assert!(
+        journal.bottom() <= links.bottom() + px(0.5),
+        "scrolled down, the last link is whole: {journal:?} in {links:?}"
+    );
+    assert!(gpui_support::bounds(cx, "nav-more-up").is_some());
+    assert!(gpui_support::bounds(cx, "nav-more-down").is_none());
+
+    // Going to a section scrolls it into view (sidenav.rs).
+    gpui_support::click(cx, &last);
+    assert_eq!(gpui_support::route(&view, cx), Route::Journal);
+    view.update(cx, |app, cx| app.go(Route::Overview, cx));
+    cx.run_until_parked();
+    cx.run_until_parked();
+    let overview = gpui_support::require_bounds(cx, "nav-overview");
+    let links = gpui_support::require_bounds(cx, "sidebar-links");
+    assert!(
+        overview.top() >= links.top() - px(0.5),
+        "the current section is scrolled into view: {overview:?} in {links:?}"
+    );
+}
+
+#[gpui::test]
+fn breadcrumbs_are_links_and_narrow_shows_the_last(cx: &mut TestAppContext) {
+    let (_dir, books) = gpui_support::demo_books();
+    let rec = books.reconciliations.first().cloned();
+    let entry = books.entries.first().map(|e| e.id).expect("demo entries");
+    let (view, cx) = gpui_support::open_route(
+        cx,
+        books.clone(),
+        Route::Entry(entry),
+        size(px(1440.0), px(920.0)),
+    );
+    let tree = gpui_support::a11y_tree(cx);
+    let first = tree.by_element_id("crumb-0").expect("section crumb");
+    assert_eq!(first.role, "Link");
+    let want = describe(&books, &Route::Entry(entry));
+    assert_eq!(
+        tree.by_element_id("crumb-here")
+            .and_then(|n| n.label.clone()),
+        Some(want)
+    );
+    gpui_support::click(cx, "crumb-0");
+    assert_eq!(
+        gpui_support::route(&view, cx),
+        Route::Entry(entry).section().home()
+    );
+    // Back returns to the entry: a crumb is ordinary history.
+    gpui_support::mouse_back(cx, "crumb");
+    assert_eq!(gpui_support::route(&view, cx), Route::Entry(entry));
+
+    if let Some(rec) = rec {
+        view.update(cx, |app, cx| app.go(Route::Reconciliation(rec.id), cx));
+        cx.run_until_parked();
+        assert!(
+            gpui_support::bounds(cx, "crumb-1").is_some(),
+            "account crumb"
+        );
+        gpui_support::click(cx, "crumb-1");
+        assert_eq!(
+            gpui_support::route(&view, cx),
+            Route::Account(rec.account_id)
+        );
+        view.update(cx, |app, cx| app.go(Route::Reconciliation(rec.id), cx));
+        cx.run_until_parked();
+    }
+
+    // Narrow: the current crumb alone, whole inside the bar.
+    gpui_support::resize(cx, 360.0, 400.0);
+    assert!(gpui_support::bounds(cx, "crumb-0").is_none());
+    let here = gpui_support::require_bounds(cx, "crumb-here");
+    let bar = gpui_support::require_bounds(cx, "top-bar");
+    assert!(here.right() <= bar.right() + px(0.5));
+    let search = gpui_support::require_bounds(cx, "search");
+    assert!(search.right() <= px(360.5), "search fits: {search:?}");
+}
+
+#[gpui::test]
+fn search_palette_typing_keys_click_focus_and_escape(cx: &mut TestAppContext) {
+    let (_dir, books) = gpui_support::demo_books();
+    let (view, cx) = gpui_support::open_app(cx, books.clone(), size(px(1440.0), px(920.0)));
+    assert!(root_focused(&view, cx));
+
+    gpui_support::keystrokes(cx, "ctrl-k");
+    assert!(
+        gpui_support::bounds(cx, "palette").is_some(),
+        "Ctrl+K opens"
+    );
+    assert!(!root_focused(&view, cx), "the search field has focus");
+    cx.simulate_input("balance");
+    let query = view.read_with(cx, |app, cx| app.nav_ui().search().map(|p| p.query(cx)));
+    assert_eq!(query.as_deref(), Some("balance"));
+    let want = ledger_gui::palette::search(&books, "balance");
+    assert!(want.len() >= 2, "demo books match `balance` twice or more");
+    assert!(gpui_support::bounds(cx, "palette-item-1").is_some());
+
+    // Clicking the field keeps focus in it (the root's focus-on-click
+    // must not take it back): typing still goes in.
+    gpui_support::click(cx, "palette-input");
+    cx.simulate_input(" ");
+    gpui_support::keystrokes(cx, "backspace");
+    let query = view.read_with(cx, |app, cx| app.nav_ui().search().map(|p| p.query(cx)));
+    assert_eq!(query.as_deref(), Some("balance"), "typing after a click");
+
+    // Down moves the selection, not the caret; Enter goes there.
+    gpui_support::keystrokes(cx, "down");
+    let sel = view.read_with(cx, |app, _| app.nav_ui().search().map(|p| p.selected()));
+    assert_eq!(sel, Some(1));
+    gpui_support::keystrokes(cx, "up");
+    gpui_support::keystrokes(cx, "down");
+    gpui_support::keystrokes(cx, "enter");
+    assert!(
+        gpui_support::bounds(cx, "palette").is_none(),
+        "a pick closes"
+    );
+    assert_eq!(gpui_support::route(&view, cx), want[1].route);
+    assert!(root_focused(&view, cx), "focus is given back");
+    // The pick is history: mouse Back returns.
+    gpui_support::mouse_back(cx, "top-bar");
+    assert_eq!(gpui_support::route(&view, cx), Route::Overview);
+
+    // The search button opens it too; Escape closes and gives focus back.
+    gpui_support::click(cx, "search");
+    assert!(gpui_support::bounds(cx, "palette").is_some());
+    cx.simulate_input("zzzzqqq");
+    assert!(gpui_support::a11y_tree(cx).has_label("Nothing matches."));
+    gpui_support::keystrokes(cx, "escape");
+    assert!(gpui_support::bounds(cx, "palette").is_none());
+    assert!(root_focused(&view, cx));
+    assert_eq!(gpui_support::route(&view, cx), Route::Overview);
+
+    // A click on a result goes there.
+    gpui_support::keystrokes(cx, "ctrl-k");
+    cx.simulate_input("journal");
+    let first = ledger_gui::palette::search(&books, "journal")
+        .into_iter()
+        .next()
+        .expect("a journal result");
+    gpui_support::click(cx, "palette-item-0");
+    assert_eq!(gpui_support::route(&view, cx), first.route);
+
+    // A click outside closes it, going nowhere.
+    gpui_support::keystrokes(cx, "ctrl-k");
+    let here = gpui_support::route(&view, cx);
+    let scrim = gpui_support::require_bounds(cx, "palette-scrim");
+    cx.simulate_click(
+        gpui::point(scrim.left() + px(4.0), scrim.bottom() - px(4.0)),
+        gpui::Modifiers::none(),
+    );
+    cx.run_until_parked();
+    assert!(gpui_support::bounds(cx, "palette").is_none());
+    assert_eq!(gpui_support::route(&view, cx), here);
+}
+
+#[gpui::test]
+fn scheme_picker_wears_a_scheme_and_light_dark_wears_our_own(cx: &mut TestAppContext) {
+    let (_dir, books) = gpui_support::demo_books();
+    let (view, cx) = gpui_support::open_app(cx, books, size(px(1440.0), px(920.0)));
+    gpui_support::click(cx, "scheme-picker");
+    assert!(gpui_support::bounds(cx, "scheme-menu").is_some());
+    gpui_support::click(cx, "scheme-filter-dark");
+    let fams =
+        ledger_gui::ui::scheme_menu::families(ledger_gui::ui::scheme_menu::SchemeFilter::Dark);
+    let (i, (_, variants)) = fams
+        .iter()
+        .enumerate()
+        .find(|(_, (f, _))| *f != ledger_gui::ui::scheme_menu::OWN)
+        .expect("a dark family besides ours");
+    gpui_support::click(cx, &format!("scheme-family-{i}"));
+    if variants.len() > 1 {
+        gpui_support::click(cx, &format!("scheme-{i}-0"));
+    }
+    let want = variants[0].key();
+    assert!(
+        gpui_support::bounds(cx, "scheme-menu").is_none(),
+        "a pick closes"
+    );
+    assert_eq!(
+        view.read_with(cx, |v, _| v.nav_ui().schemes().scheme_key()),
+        want
+    );
+    assert_eq!(view.read_with(cx, |v, _| v.mode()), Mode::Dark);
+    let tree = gpui_support::a11y_tree(cx);
+    assert!(tree.has_label_containing(&variants[0].label()));
+
+    // Light/dark wears our own scheme of the mode it switches to.
+    gpui_support::click(cx, "theme-toggle");
+    assert_eq!(view.read_with(cx, |v, _| v.mode()), Mode::Light);
+    assert_eq!(
+        view.read_with(cx, |v, _| v.nav_ui().schemes().scheme_key()),
+        ledger_gui::ui::scheme_menu::own(false).key()
+    );
+
+    // A click outside closes the menu.
+    gpui_support::click(cx, "scheme-picker");
+    gpui_support::click(cx, "page-scroll");
+    assert!(gpui_support::bounds(cx, "scheme-menu").is_none());
+}
+
+#[gpui::test]
+fn integrity_checks_and_tab_close_does_not_activate_the_tab(cx: &mut TestAppContext) {
+    let (_d1, a) = gpui_support::demo_books();
+    let (_d2, b) = gpui_support::demo_books();
+    let (_d3, c) = gpui_support::demo_books();
+    let (view, cx) = gpui_support::open_tabs(cx, vec![a, b, c], size(px(1440.0), px(920.0)));
+    let tree = gpui_support::a11y_tree(cx);
+    assert!(tree.has_label_containing("Journal chain verified"));
+    assert!(tree.by_element_id("integrity").is_some());
+    assert_eq!(view.read_with(cx, |v, _| v.active()), 0);
+    gpui_support::click(cx, "tab-close-1");
+    assert_eq!(view.read_with(cx, |v, _| v.tabs().len()), 2);
+    assert_eq!(
+        view.read_with(cx, |v, _| v.active()),
+        0,
+        "closing a background tab leaves the front tab in front"
+    );
+    // Narrow: the checks fold to one glyph with its label.
+    gpui_support::resize(cx, 360.0, 400.0);
+    let node = gpui_support::a11y_tree(cx)
+        .by_element_id("integrity")
+        .cloned()
+        .expect("rail integrity glyph");
+    assert_eq!(node.role, "Status");
 }

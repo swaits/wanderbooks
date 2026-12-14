@@ -2059,7 +2059,7 @@ fn summaries(failed: &[&str]) -> Vec<String> {
 }
 
 /// The integrity checks the sidebar shows: (ok, label, explanation).
-fn checks(b: &Books) -> Vec<(bool, String, String)> {
+pub(crate) fn checks(b: &Books) -> Vec<(bool, String, String)> {
     use ledger_store::DiskCheck;
     let mut out = vec![(
         true,

@@ -659,6 +659,9 @@ impl TextField {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // The field takes the press: an ancestor's mouse-down (the app
+        // root's focus-on-click) must not take focus straight back.
+        cx.stop_propagation();
         window.focus(&self.focus_handle, cx);
         window.request_virtual_keyboard();
         let at = self.index_at(event.position);

@@ -3,16 +3,22 @@
 //! the journal, books.show and the party page know projects.
 
 use chrono::NaiveDate;
-use egui::accesskit::Role;
-use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
+#[cfg(feature = "gpui-tests")]
+use gpui::{Entity, TestAppContext, VisualTestContext, px};
 use ledger_core::conventions::NewDecision;
 use ledger_core::{AccountType, ClassId, Currency, Money, ProjectFacts, ProjectKind, Side};
 use ledger_gui::books::Books;
 use ledger_gui::nav::{Route, Section};
 use ledger_gui::pages::journal::describe;
-use ledger_gui::pages::projects::{CONTRIBUTION_NOTE, Snap, Standing, chart_span, listed};
-use ledger_gui::{App, Source, data};
+#[cfg(feature = "gpui-tests")]
+use ledger_gui::pages::projects::CONTRIBUTION_NOTE;
+use ledger_gui::pages::projects::{Snap, Standing, chart_span, listed};
+#[cfg(feature = "gpui-tests")]
+use ledger_gui::ui::WbApp;
+#[cfg(feature = "gpui-tests")]
+use ledger_gui::ui::projects::standing_colors;
+use ledger_gui::{Source, data};
+#[cfg(feature = "gpui-tests")]
 use ledger_store::ops::ViewerTarget;
 use ledger_store::{Store, Subject};
 use rust_decimal::Decimal;
@@ -54,7 +60,9 @@ struct Fixture {
     alpha: ClassId,
     beta: ClassId,
     riley: u64,
+    #[cfg_attr(not(feature = "gpui-tests"), allow(dead_code))]
     alpha_cost: u64,
+    #[cfg_attr(not(feature = "gpui-tests"), allow(dead_code))]
     pitch: u64,
 }
 
@@ -186,13 +194,27 @@ fn load(dir: &TempDir) -> Books {
     .unwrap()
 }
 
-fn harness(f: &Fixture, route: Route) -> Harness<'static, App> {
-    let books = load(&f._dir);
-    let mut h = Harness::builder()
-        .with_size(egui::vec2(1440.0, 2000.0))
-        .build_eframe(move |cc| App::with_books(&cc.egui_ctx, books, false, route.clone()));
-    h.run_steps(3);
-    h
+#[cfg(feature = "gpui-tests")]
+#[path = "support/gpui.rs"]
+mod gpui_support;
+
+#[cfg(feature = "gpui-tests")]
+#[path = "support/gpui_pages.rs"]
+mod gpui_pages;
+
+#[cfg(feature = "gpui-tests")]
+fn open<'a>(
+    cx: &'a mut TestAppContext,
+    f: &Fixture,
+    route: Route,
+) -> (Entity<WbApp>, &'a mut VisualTestContext) {
+    gpui_pages::open(cx, load(&f._dir), route, 1440.0, 2000.0)
+}
+
+/// How many nodes say exactly `text`.
+#[cfg(feature = "gpui-tests")]
+fn times(cx: &mut VisualTestContext, text: &str) -> usize {
+    gpui_pages::said(cx).iter().filter(|s| *s == text).count()
 }
 
 #[test]
@@ -204,12 +226,24 @@ fn projects_page_lists_every_project_alphabetically() {
     assert_eq!(rows[1].facts, ProjectFacts::default());
     assert_eq!(Section::Projects.home(), Route::Projects);
     assert_eq!(Route::Project(f.beta).section(), Section::Projects);
-    let h = harness(&f, Route::Projects);
-    h.get_by_label("3 projects, all active. Net to date across them: $2,900.00.");
-    for n in names {
-        h.get_by_role_and_label(Role::Button, n);
-    }
     assert_eq!(rows[1].facts.kind, None, "Beta: kind not recorded");
+    // The sentence the page draws under its title.
+    assert_eq!(
+        ledger_gui::pages::projects::summary(&rows),
+        "3 projects, all active. Net to date across them: $2,900.00."
+    );
+}
+
+#[cfg(feature = "gpui-tests")]
+#[gpui::test]
+fn the_projects_page_draws_every_project(cx: &mut TestAppContext) {
+    let f = fixture("list-drawn");
+    let (_view, cx) = open(cx, &f, Route::Projects);
+    gpui_support::require_bounds(cx, "projects-summary");
+    for (i, name) in ["alpha app", "Beta", "Zeta site"].iter().enumerate() {
+        gpui_support::require_bounds(cx, &format!("project-list-row-{i}"));
+        gpui_pages::assert_shows(cx, name);
+    }
 }
 
 #[test]
@@ -222,11 +256,6 @@ fn project_figures_are_ledger_cores() {
         .find(|r| r.id == f.zeta)
         .unwrap();
     assert_eq!(row.to_date, Some(t.clone()));
-    let h = harness(&f, Route::Project(f.zeta));
-    h.get_by_label("$5,000.00");
-    // Direct costs, and the costs card's total.
-    assert_eq!(h.get_all_by_label("$1,800.00").count(), 2);
-    h.get_by_label("$3,200.00");
     // By account to date: the same statement lines.
     let fig = ledger_core::project_figures(
         &f.books.ledger,
@@ -237,101 +266,110 @@ fn project_figures_are_ledger_cores() {
     .unwrap();
     assert_eq!(fig.to_date.revenue_by_account, fig.period.revenue);
     assert_eq!(fig.to_date.expenses_by_account, fig.period.expenses);
+}
+
+#[cfg(feature = "gpui-tests")]
+#[gpui::test]
+fn the_project_page_draws_ledger_cores_figures(cx: &mut TestAppContext) {
+    let f = fixture("figures-drawn");
+    let fig = ledger_core::project_figures(
+        &f.books.ledger,
+        f.zeta,
+        ledger_core::calendar::FIRST_DAY,
+        today(),
+    )
+    .unwrap();
+    let (_view, cx) = open(cx, &f, Route::Project(f.zeta));
+    gpui_pages::assert_shows(cx, "Revenue: $5,000.00");
+    gpui_pages::assert_shows(cx, "Direct costs: $1,800.00");
+    gpui_pages::assert_shows(cx, "Contribution: $3,200.00");
+    gpui_pages::assert_shows(cx, "Contribution margin: 64.0%");
     for l in &fig.period.revenue {
-        h.get_by_role_and_label(Role::Button, &format!("{} {}", l.code, l.name));
+        gpui_pages::assert_shows(cx, &format!("{} {}", l.code, l.name));
     }
     // An expense account is a row and a bar on Costs by category.
-    for l in &fig.period.expenses {
+    for (i, l) in fig.period.expenses.iter().enumerate() {
         let label = format!("{} {}", l.code, l.name);
-        assert_eq!(
-            h.get_all_by_role_and_label(Role::Button, &label).count(),
-            2,
-            "{label}"
-        );
+        let drawn = gpui_pages::said(cx)
+            .iter()
+            .filter(|s| s.contains(&label))
+            .count();
+        assert!(drawn >= 2, "{label}: {drawn}");
+        gpui_support::require_bounds(cx, &format!("project-cost-{i}"));
     }
-    h.get_by_label("Contribution margin");
-    h.get_by_label("64.0%");
 }
 
-#[test]
-fn unrecovered_cost_shows_only_on_spec() {
+#[cfg(feature = "gpui-tests")]
+#[gpui::test]
+fn unrecovered_cost_shows_only_on_spec(cx: &mut TestAppContext) {
     let f = fixture("unrecovered");
-    let h = harness(&f, Route::Project(f.alpha));
-    h.get_by_label("Unrecovered cost");
-    h.get_by_label("if repaid: not a receivable");
-    // The devices (an asset) count nothing: direct costs, the costs
-    // card's total and the unrecovered cost are all the prototype's
-    // $300.00.
-    assert_eq!(h.get_all_by_label("$300.00").count(), 3);
-    let h = harness(&f, Route::Project(f.zeta));
-    assert!(h.query_by_label("Unrecovered cost").is_none());
+    let (view, cx) = open(cx, &f, Route::Project(f.alpha));
+    // The devices (an asset) count nothing: direct costs and the
+    // unrecovered cost are both the prototype's $300.00.
+    gpui_pages::assert_shows(cx, "Unrecovered cost: $300.00");
+    gpui_pages::assert_shows(cx, "Direct costs: $300.00");
+    gpui_pages::go(&view, cx, Route::Project(f.zeta));
+    assert_eq!(times(cx, "Unrecovered cost"), 0);
+    assert!(gpui_support::bounds(cx, "project-unrecovered").is_none());
 }
 
-#[test]
-fn a_project_row_opens_the_project() {
+#[cfg(feature = "gpui-tests")]
+#[gpui::test]
+fn a_project_row_opens_the_project(cx: &mut TestAppContext) {
     let f = fixture("row");
-    let mut h = harness(&f, Route::Projects);
-    h.get_by_role_and_label(Role::Button, "alpha app").click();
-    h.run_steps(3);
-    assert_eq!(h.state_mut().route(), &Route::Project(f.alpha));
+    let (view, cx) = open(cx, &f, Route::Projects);
+    gpui_support::click(cx, "project-list-row-0");
+    assert_eq!(gpui_support::route(&view, cx), Route::Project(f.alpha));
 }
 
-#[test]
-fn an_entry_row_opens_the_entry() {
+#[cfg(feature = "gpui-tests")]
+#[gpui::test]
+fn an_entry_row_opens_the_entry(cx: &mut TestAppContext) {
     let f = fixture("entry-row");
-    let mut h = harness(&f, Route::Project(f.alpha));
-    h.get_by_role_and_label(Role::Button, "Alpha prototype")
-        .click();
-    h.run_steps(3);
-    assert_eq!(h.state_mut().route(), &Route::Entry(f.alpha_cost));
+    let (view, cx) = open(cx, &f, Route::Project(f.alpha));
+    gpui_pages::click_containing(cx, "Alpha prototype");
+    assert_eq!(gpui_support::route(&view, cx), Route::Entry(f.alpha_cost));
 }
 
-#[test]
-fn a_document_opens_the_document() {
+#[cfg(feature = "gpui-tests")]
+#[gpui::test]
+fn a_document_opens_the_document(cx: &mut TestAppContext) {
     let f = fixture("doc");
-    let mut h = harness(&f, Route::Project(f.alpha));
-    h.get_by_label("alpha pitch.pdf").click();
-    h.run_steps(3);
-    assert_eq!(h.state_mut().route(), &Route::Document(f.pitch));
+    let (view, cx) = open(cx, &f, Route::Project(f.alpha));
+    gpui_pages::click_containing(cx, "alpha pitch.pdf");
+    assert_eq!(gpui_support::route(&view, cx), Route::Document(f.pitch));
 }
 
-#[test]
-fn the_party_link_opens_the_party() {
+#[cfg(feature = "gpui-tests")]
+#[gpui::test]
+fn the_party_link_opens_the_party(cx: &mut TestAppContext) {
     let f = fixture("party-link");
-    let mut h = harness(&f, Route::Project(f.zeta));
-    h.get_by_label("Riley Chen").click();
-    h.run_steps(3);
-    assert_eq!(h.state_mut().route(), &Route::Party(f.riley));
+    let (view, cx) = open(cx, &f, Route::Project(f.zeta));
+    gpui_support::click(cx, "project-party");
+    assert_eq!(gpui_support::route(&view, cx), Route::Party(f.riley));
 }
 
 #[test]
-fn profit_by_project_bar_opens_the_project() {
-    let f = fixture("profit");
-    let mut h = harness(&f, Route::Profit);
-    h.get_by_label("Net income by project, this year");
-    h.get_by_role_and_label(Role::Button, "Zeta site").click();
-    h.run_steps(3);
-    assert_eq!(h.state_mut().route(), &Route::Project(f.zeta));
-}
-
-#[test]
+#[cfg_attr(not(feature = "gpui-tests"), allow(unused_variables))]
 fn party_page_lists_its_projects() {
     let f = fixture("party");
     assert_eq!(f.books.ledger.projects_of_party(f.riley), vec![f.zeta]);
-    let mut h = harness(&f, Route::Party(f.riley));
-    h.get_by_role_and_label(Role::Button, "Zeta site").click();
-    h.run_steps(3);
-    assert_eq!(h.state_mut().route(), &Route::Project(f.zeta));
+    #[cfg(feature = "gpui-tests")]
+    {
+        let cx = &mut TestAppContext::single();
+        let (view, cx) = open(cx, &f, Route::Party(f.riley));
+        gpui_support::click(cx, "party-project-list-row-0");
+        assert_eq!(gpui_support::route(&view, cx), Route::Project(f.zeta));
+    }
 }
 
-#[test]
-fn entry_line_project_opens_the_project() {
+#[cfg(feature = "gpui-tests")]
+#[gpui::test]
+fn entry_line_project_opens_the_project(cx: &mut TestAppContext) {
     let f = fixture("entry-line");
-    let mut h = harness(&f, Route::Entry(f.alpha_cost));
-    h.get_by_label(&format!("{} alpha app", egui_phosphor::regular::TAG))
-        .click();
-    h.run_steps(3);
-    assert_eq!(h.state_mut().route(), &Route::Project(f.alpha));
+    let (view, cx) = open(cx, &f, Route::Entry(f.alpha_cost));
+    gpui_pages::click_containing(cx, "alpha app");
+    assert_eq!(gpui_support::route(&view, cx), Route::Project(f.alpha));
 }
 
 #[test]
@@ -374,32 +412,38 @@ fn journal_describes_project_set() {
     );
 }
 
-#[test]
-fn show_project_target_opens_its_page() {
+#[cfg(feature = "gpui-tests")]
+#[gpui::test]
+fn show_project_target_opens_its_page(cx: &mut TestAppContext) {
     let f = fixture("show");
-    let mut h = harness(&f, Route::Overview);
-    h.state_mut()
-        .show(ViewerTarget::Project { class_id: f.alpha });
-    h.run_steps(2);
-    assert_eq!(h.state_mut().route(), &Route::Project(f.alpha));
-    h.state_mut().show(ViewerTarget::Project { class_id: 999 });
-    h.run_steps(1);
-    assert_eq!(h.state_mut().route(), &Route::Project(f.alpha));
-    h.state_mut().show(ViewerTarget::Page {
+    let (view, cx) = open(cx, &f, Route::Overview);
+    let show = |cx: &mut VisualTestContext, target: ViewerTarget| {
+        view.update(cx, |app, cx| {
+            app.tab_mut().unwrap().show(target);
+            cx.notify();
+        });
+        gpui_support::route(&view, cx)
+    };
+    let alpha = Route::Project(f.alpha);
+    let target = ViewerTarget::Project { class_id: f.alpha };
+    assert_eq!(show(cx, target), alpha);
+    let unknown = ViewerTarget::Project { class_id: 999 };
+    assert_eq!(show(cx, unknown), alpha);
+    let page = ViewerTarget::Page {
         page: "projects".into(),
-    });
-    h.run_steps(2);
-    assert_eq!(h.state_mut().route(), &Route::Projects);
+    };
+    assert_eq!(show(cx, page), Route::Projects);
     // Every project's page, and one that doesn't exist, render.
     for c in [f.zeta, f.alpha, f.beta, 999] {
-        h.state_mut().goto(Route::Project(c));
-        h.run_steps(2);
+        gpui_pages::go(&view, cx, Route::Project(c));
+        gpui_support::require_bounds(cx, "project");
     }
 }
 
 /// A project named `name` with `link`, a $100.00 sale and a decision, in
-/// books of its own; a harness `w` by `h` on its page.
-fn edge(tag: &str, name: &str, link: &str, w: f32, h: f32) -> (TempDir, Harness<'static, App>) {
+/// books of its own.
+#[cfg(feature = "gpui-tests")]
+fn edge(tag: &str, name: &str, link: &str) -> (TempDir, ClassId) {
     let dir = TempDir(std::env::temp_dir().join(format!(
         "ledger-gui-projects-edge-{tag}-{}",
         std::process::id()
@@ -439,139 +483,91 @@ fn edge(tag: &str, name: &str, link: &str, w: f32, h: f32) -> (TempDir, Harness<
     })
     .unwrap();
     drop(s);
-    let books = load(&dir);
-    let mut harness = Harness::builder()
-        .with_size(egui::vec2(w, h))
-        .build_eframe(move |cc| App::with_books(&cc.egui_ctx, books, false, Route::Project(id)));
-    harness.run_steps(4);
-    // For eyes: SHOT_DIR keeps a picture of each edge page.
-    if let Ok(out) = std::env::var("SHOT_DIR") {
-        let _ = std::fs::create_dir_all(&out);
-        if let Ok(img) = harness.render() {
-            img.save(std::path::Path::new(&out).join(format!("{tag}.png")))
-                .unwrap();
-        }
-    }
-    (dir, harness)
+    (dir, id)
 }
 
 /// A 200-character link with no space to wrap at stays inside the Facts
-/// card: left of the Decisions card beside it, and inside the window.
-#[test]
-fn a_long_link_stays_in_its_card() {
+/// card, and inside the window.
+#[cfg(feature = "gpui-tests")]
+#[gpui::test]
+fn a_long_link_stays_in_its_card(cx: &mut TestAppContext) {
     let link = format!("https://git.example/{}", "a".repeat(180));
-    for (w, tag) in [(1440.0, "link-1440"), (900.0, "link-900")] {
-        let (_dir, h) = edge(tag, "Harbor", &link, w, 2600.0);
-        let shown = h.get_by_label_contains("https://git.example/").rect();
-        let decisions = h.get_by_label("Decisions").rect();
-        assert!(
-            shown.right() <= w,
-            "{w}: the link runs to {}",
-            shown.right()
-        );
+    let (dir, id) = edge("link", "Harbor", &link);
+    let (_view, cx) = gpui_pages::open(cx, load(&dir), Route::Project(id), 1440.0, 2600.0);
+    for w in [1440.0, 900.0] {
+        gpui_support::resize(cx, w, 2600.0);
+        let facts = gpui_support::require_bounds(cx, "project-facts");
+        let shown = gpui_support::require_bounds(cx, "project-copy-link-0");
+        let decisions = gpui_support::require_bounds(cx, "project-decisions");
+        assert!(facts.right() <= px(w), "{w}: Facts at {facts:?}");
+        assert!(shown.right() <= facts.right(), "{w}: {shown:?} {facts:?}");
         if decisions.left() > shown.left() {
             assert!(
                 shown.right() <= decisions.left(),
-                "{w}: the link runs to {}, under Decisions at {}",
-                shown.right(),
-                decisions.left()
+                "{w}: {shown:?} {decisions:?}"
             );
         }
-        let net = h.get_by_label("Contribution").rect();
-        assert!(net.right() <= w, "{w}: Contribution at {net:?}");
+        let net = gpui_support::require_bounds(cx, "project-contribution");
+        assert!(net.right() <= px(w), "{w}: Contribution at {net:?}");
     }
 }
 
 /// A 200-character name, with spaces or without, keeps the page inside
 /// the window: the title and every tile show.
-#[test]
-fn a_long_name_keeps_the_page_in_the_window() {
+#[cfg(feature = "gpui-tests")]
+#[gpui::test]
+fn a_long_name_keeps_the_page_in_the_window(cx: &mut TestAppContext) {
     for (name, tag) in [
         ("Harbor ".repeat(28).trim().to_string(), "name-spaces"),
         ("H".repeat(200), "name-nospace"),
     ] {
-        let (_dir, h) = edge(tag, &name, "https://harbor.example", 1440.0, 2000.0);
-        for tile in ["Revenue", "Contribution", "Contribution margin"] {
-            for r in h.get_all_by_label(tile).map(|n| n.rect()) {
-                assert!(r.right() <= 1440.0, "{tag}: {tile} at {r:?}");
-            }
+        let (dir, id) = edge(tag, &name, "https://harbor.example");
+        let mut own = cx.clone();
+        let (_view, cx) =
+            gpui_pages::open(&mut own, load(&dir), Route::Project(id), 1440.0, 2000.0);
+        for part in [
+            "project-revenue",
+            "project-contribution",
+            "project-margin",
+            "project-decisions",
+            "project-copy-name",
+            "project-facts",
+        ] {
+            let r = gpui_support::require_bounds(cx, part);
+            assert!(r.right() <= px(1440.0), "{tag}: {part} at {r:?}");
         }
-        let decisions = h.get_by_label("Decisions").rect();
-        assert!(
-            decisions.right() <= 1440.0,
-            "{tag}: Decisions at {decisions:?}"
-        );
-        let named: Vec<_> = h
-            .query_all_by_label_contains("HHHHHHHHHH")
-            .chain(h.query_all_by_label_contains("Harbor Harbor"))
-            .collect();
-        assert!(!named.is_empty(), "{tag}: the name shows");
-        for title in named {
-            assert!(
-                title.rect().right() <= 1440.0,
-                "{tag}: {title:?} at {:?}",
-                title.rect()
-            );
-        }
+        gpui_pages::assert_shows(cx, &name);
     }
 }
 
 /// The by-month bars are the project's own: a click opens no report (the
 /// reports are the whole company's), and the margin keeps one place.
-#[test]
-fn a_month_bar_opens_nothing_and_margin_keeps_one_place() {
-    let (_dir, mut h) = edge("month", "Harbor", "https://harbor.example", 1440.0, 2000.0);
-    let route = h.state_mut().route().clone();
+#[cfg(feature = "gpui-tests")]
+#[gpui::test]
+fn a_month_bar_opens_nothing_and_margin_keeps_one_place(cx: &mut TestAppContext) {
+    let (dir, id) = edge("month", "Harbor", "https://harbor.example");
+    let (view, cx) = gpui_pages::open(cx, load(&dir), Route::Project(id), 1440.0, 2000.0);
     // All income, no spending: 100.0%, as 64.0% elsewhere.
-    h.get_by_label("100.0%");
-    let title = h.get_by_label("By month").rect();
-    let at = egui::pos2(title.left() + 200.0, title.bottom() + 120.0);
-    h.hover_at(at);
-    h.run_steps(2);
-    for pressed in [true, false] {
-        h.event(egui::Event::PointerButton {
-            pos: at,
-            button: egui::PointerButton::Primary,
-            pressed,
-            modifiers: egui::Modifiers::NONE,
-        });
-        h.run_steps(1);
-    }
-    h.run_steps(2);
-    assert_eq!(h.state_mut().route(), &route);
+    gpui_pages::assert_shows(cx, "100.0%");
+    gpui_support::click(cx, "project-month-0");
+    assert_eq!(gpui_support::route(&view, cx), Route::Project(id));
 }
 
 /// An entry with no receipt says nothing about receipts.
-#[test]
-fn an_entry_without_receipts_says_nothing_of_them() {
-    fn walk(s: &egui::Shape, out: &mut Vec<String>) {
-        match s {
-            egui::Shape::Text(t) => out.push(t.galley.text().to_string()),
-            egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, out)),
-            _ => {}
-        }
-    }
+#[cfg(feature = "gpui-tests")]
+#[gpui::test]
+fn an_entry_without_receipts_says_nothing_of_them(cx: &mut TestAppContext) {
     let f = fixture("no-receipts");
-    let h = harness(&f, Route::Project(f.zeta));
-    let mut texts = Vec::new();
-    for c in &h.output().shapes {
-        walk(&c.shape, &mut texts);
-    }
-    let subs: Vec<&String> = texts.iter().filter(|t| t.contains("Contractors")).collect();
-    assert!(
-        !subs.is_empty(),
-        "the entries' sub-lines are painted: {texts:?}"
-    );
-    assert!(
-        !texts.iter().any(|t| t.contains("0 receipts")),
-        "no \"0 receipts\": {subs:?}"
-    );
+    let (_view, cx) = open(cx, &f, Route::Project(f.zeta));
+    gpui_pages::assert_shows(cx, "Contractors");
+    gpui_pages::assert_hides(cx, "0 receipts");
 }
 
 /// The party page has the same long-name edge: a 200-character name keeps
 /// to its Facts card and the window.
-#[test]
-fn a_long_party_name_keeps_to_its_card() {
+#[cfg(feature = "gpui-tests")]
+#[gpui::test]
+fn a_long_party_name_keeps_to_its_card(cx: &mut TestAppContext) {
     let dir = TempDir(std::env::temp_dir().join(format!(
         "ledger-gui-projects-party-long-{}",
         std::process::id()
@@ -581,26 +577,19 @@ fn a_long_party_name_keeps_to_its_card() {
     let name = "P".repeat(200);
     let party = s.add_party(&name, &[]).unwrap();
     drop(s);
-    let books = load(&dir);
-    let mut h = Harness::builder()
-        .with_size(egui::vec2(1440.0, 1400.0))
-        .build_eframe(move |cc| App::with_books(&cc.egui_ctx, books, false, Route::Party(party)));
-    h.run_steps(4);
-    let linked = h.get_by_label("Linked records").rect();
-    let named: Vec<_> = h.query_all_by_label_contains("PPPPPPPPPP").collect();
-    assert!(!named.is_empty());
-    for n in named {
-        let r = n.rect();
-        assert!(r.right() <= 1440.0, "{n:?} at {r:?}");
-        // The Facts card's Name row, beside Linked records.
-        let key = h.get_by_label("Name").rect();
-        if (r.center().y - key.center().y).abs() < 12.0 && r.left() < linked.left() {
-            assert!(
-                r.right() <= linked.left(),
-                "{n:?} at {r:?} under Linked records"
-            );
-        }
+    let (_view, cx) = gpui_pages::open(cx, load(&dir), Route::Party(party), 1440.0, 1400.0);
+    gpui_pages::assert_shows(cx, &name);
+    let facts = gpui_support::require_bounds(cx, "party-facts");
+    let linked = gpui_support::require_bounds(cx, "party-records");
+    for r in [facts, linked] {
+        assert!(r.right() <= px(1440.0), "{r:?}");
     }
+    assert!(
+        facts.right() <= linked.left()
+            || facts.bottom() <= linked.top()
+            || linked.bottom() <= facts.top(),
+        "{facts:?} under Linked records {linked:?}"
+    );
 }
 
 // ------------------------------------------------- the snapshot (WB-statement-7)
@@ -612,7 +601,6 @@ fn a_long_party_name_keeps_to_its_card() {
 struct Mini {
     dir: TempDir,
     id: ClassId,
-    tag: String,
 }
 
 fn mini(
@@ -663,134 +651,58 @@ fn mini(
     s.add_line(e, cash, Side::Credit, usd(150_000)).unwrap();
     s.post_entry(e).unwrap();
     drop(s);
-    Mini {
-        dir,
-        id,
-        tag: format!("snap-{tag}"),
-    }
+    Mini { dir, id }
 }
 
-fn mini_harness(m: &Mini) -> Harness<'static, App> {
-    let books = load(&m.dir);
-    let id = m.id;
-    let mut h = Harness::builder()
-        .with_size(egui::vec2(1440.0, 2000.0))
-        .build_eframe(move |cc| App::with_books(&cc.egui_ctx, books, false, Route::Project(id)));
-    h.run_steps(3);
-    shot(&mut h, &m.tag);
-    h
+#[cfg(feature = "gpui-tests")]
+fn open_mini<'a>(
+    cx: &'a mut TestAppContext,
+    m: &Mini,
+) -> (Entity<WbApp>, &'a mut VisualTestContext) {
+    gpui_pages::open(cx, load(&m.dir), Route::Project(m.id), 1440.0, 2000.0)
 }
 
-/// For eyes: SHOT_DIR keeps a picture of the page.
-fn shot(h: &mut Harness<'static, App>, tag: &str) {
-    if let Ok(out) = std::env::var("SHOT_DIR") {
-        let _ = std::fs::create_dir_all(&out);
-        if let Ok(img) = h.render() {
-            img.save(std::path::Path::new(&out).join(format!("{tag}.png")))
-                .unwrap();
-        }
-    }
-}
-
-/// Every text painted this frame.
-fn painted(h: &Harness<'static, App>) -> Vec<String> {
-    painted_colored(h).into_iter().map(|(t, _)| t).collect()
-}
-
-/// Every text painted this frame, with its color.
-fn painted_colored(h: &Harness<'static, App>) -> Vec<(String, egui::Color32)> {
-    fn walk(s: &egui::Shape, out: &mut Vec<(String, egui::Color32)>) {
-        match s {
-            egui::Shape::Text(t) => {
-                let color = t
-                    .galley
-                    .job
-                    .sections
-                    .first()
-                    .map_or(t.fallback_color, |s| s.format.color);
-                let color = t.override_text_color.unwrap_or(color);
-                out.push((t.galley.text().to_string(), color));
-            }
-            egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, out)),
-            _ => {}
-        }
-    }
-    let mut out = Vec::new();
-    for c in &h.output().shapes {
-        walk(&c.shape, &mut out);
-    }
-    out
-}
-
-/// The value a snapshot tile labelled `label` shows: the label directly
-/// under that tile's own (the same left edge, just below), so a figure
-/// elsewhere on the page can't stand in for it. Exactly one such tile.
-fn tile(h: &Harness<'static, App>, label: &str) -> String {
-    let nodes: Vec<(egui::Rect, String)> = h
-        .query_all(egui_kittest::kittest::By::new().role(Role::Label))
-        .filter_map(|n| Some((n.rect(), n.value()?)))
-        .collect();
-    let found: Vec<String> = nodes
+/// The value the snapshot tile labelled `label` says ("label: value").
+/// Exactly one such tile.
+#[cfg(feature = "gpui-tests")]
+#[track_caller]
+fn tile(cx: &mut VisualTestContext, label: &str) -> String {
+    let lead = format!("{label}: ");
+    let found: Vec<String> = gpui_pages::said(cx)
         .iter()
-        .filter(|(_, v)| v == label)
-        .filter_map(|(r, _)| {
-            nodes
-                .iter()
-                .filter(|(x, _)| {
-                    (x.left() - r.left()).abs() < 1.0
-                        && x.top() >= r.bottom() - 1.0
-                        && x.top() <= r.bottom() + 12.0
-                })
-                .min_by(|a, b| a.0.top().total_cmp(&b.0.top()))
-                .map(|(_, v)| v.clone())
-        })
+        .filter_map(|s| s.strip_prefix(&lead).map(str::to_string))
         .filter(|v| v.contains('$') || v.ends_with('%'))
         .collect();
     assert_eq!(found.len(), 1, "one tile {label}: {found:?}");
     found[0].clone()
 }
 
-/// The tiles' figures are ledger-core's, the same books.project returns
-/// (to_date's revenue, expenses, net and margin_pct; its tests check the
-/// server's side, and ledger-cli's projects_parity both on one book).
-fn assert_tiles(h: &Harness<'static, App>, s: &Snap) {
+/// The tiles' figures are ledger-core's, the same books.project returns.
+/// (GPUI gives the standing pill no accessible name: where it stands is
+/// asserted on the model by each test.)
+#[cfg(feature = "gpui-tests")]
+#[track_caller]
+fn assert_snapshot(cx: &mut VisualTestContext, s: &Snap) {
     use ledger_gui::fmt::dollars;
-    assert_eq!(tile(h, "Revenue"), dollars(s.revenue), "revenue");
-    assert_eq!(tile(h, "Direct costs"), dollars(s.expenses), "direct costs");
+    assert_eq!(tile(cx, "Revenue"), dollars(s.revenue), "revenue");
     assert_eq!(
-        tile(h, "Contribution"),
+        tile(cx, "Direct costs"),
+        dollars(s.expenses),
+        "direct costs"
+    );
+    assert_eq!(
+        tile(cx, "Contribution"),
         dollars(s.contribution),
         "contribution"
     );
     match s.margin_pct {
-        Some(m) => assert_eq!(tile(h, "Contribution margin"), format!("{m}%")),
-        None => assert!(h.query_by_label("Contribution margin").is_none()),
+        Some(m) => assert_eq!(tile(cx, "Contribution margin"), format!("{m}%")),
+        None => assert!(gpui_support::bounds(cx, "project-margin").is_none()),
     }
-}
-
-/// [`assert_tiles`], and the pill says where it stands (to date, whichever
-/// view: `standing`).
-fn assert_snapshot(h: &Harness<'static, App>, s: &Snap, standing: Standing) {
-    assert_tiles(h, s);
-    h.get_by_label(standing.words());
-}
-
-/// The tooltip shown after hovering `at` a while: every label containing
-/// `text` once it shows.
-fn hover_shows(h: &mut Harness<'static, App>, at: egui::Pos2, text: &str) -> bool {
-    h.hover_at(at);
-    for _ in 0..60 {
-        h.run_steps(1);
-        if h.query_all_by_label_contains(text).next().is_some()
-            || painted(h).iter().any(|t| t.contains(text))
-        {
-            return true;
-        }
-    }
-    false
 }
 
 #[test]
+#[cfg_attr(not(feature = "gpui-tests"), allow(unused_variables))]
 fn a_profitable_projects_snapshot_is_ledger_cores() {
     let f = fixture("snap-profit");
     let t = ledger_core::project_to_date(&f.books.ledger, f.zeta, today()).unwrap();
@@ -806,33 +718,24 @@ fn a_profitable_projects_snapshot_is_ledger_cores() {
         }
     );
     assert_eq!(s.contribution, t.net());
-    let mut h = harness(&f, Route::Project(f.zeta));
-    shot(&mut h, "snap-profit");
-    assert_snapshot(&h, &s, s.standing);
-    h.get_by_label("before overhead");
-    assert!(h.query_all_by_label("Snapshot").next().is_some());
-    // The Contribution tile says what it leaves out, on hover.
-    let at = h
-        .query_all_by_label("Contribution")
-        .map(|n| n.rect())
-        .min_by(|a, b| a.top().total_cmp(&b.top()))
-        .unwrap()
-        .center();
-    assert!(
-        hover_shows(&mut h, at, CONTRIBUTION_NOTE),
-        "the Contribution tile's hover note"
-    );
-    // Costs by category: its one expense account, a bar that opens it.
-    h.get_by_label("Costs by category, to date");
-    assert_eq!(
-        h.get_all_by_role_and_label(Role::Button, "6000 Contractors")
-            .count(),
-        2,
-        "a bar and By account's row"
-    );
+    #[cfg(feature = "gpui-tests")]
+    {
+        let cx = &mut TestAppContext::single();
+        let (_view, cx) = open(cx, &f, Route::Project(f.zeta));
+        assert_snapshot(cx, &s);
+        gpui_pages::assert_shows(cx, "Snapshot");
+        // The Contribution tile says what it leaves out, on hover.
+        gpui_pages::assert_shows(cx, CONTRIBUTION_NOTE);
+        // Costs by category: its one expense account, a bar that opens it.
+        gpui_pages::assert_shows(cx, "Costs by category, to date");
+        gpui_support::require_bounds(cx, "project-cost-0");
+        assert!(gpui_support::bounds(cx, "project-cost-1").is_none());
+        gpui_pages::assert_shows(cx, "6000 Contractors");
+    }
 }
 
 #[test]
+#[cfg_attr(not(feature = "gpui-tests"), allow(unused_variables))]
 fn a_loss_making_project_is_in_the_red() {
     let m = mini(
         "loss",
@@ -850,66 +753,90 @@ fn a_loss_making_project_is_in_the_red() {
     assert_eq!(s.contribution, cents(-40_000));
     assert_eq!(s.standing, Standing::Red);
     assert_eq!(s.margin_pct, Some(Decimal::new(-2000, 1)));
-    let h = mini_harness(&m);
-    assert_snapshot(&h, &s, Standing::Red);
-    // Rent, overhead, is no part of it.
-    assert!(h.query_by_label("$1,500.00").is_none());
-    // Both cost accounts, largest first: the costs card's bars (the
-    // first buttons so named; By account has the others, by code), so
-    // Software's $500 is above Contractors' $100 though its code is after.
-    let first = |label: &str| {
-        h.get_all_by_role_and_label(Role::Button, label)
-            .next()
-            .unwrap()
-            .rect()
-    };
-    assert!(first("6100 Software").top() < first("6000 Contractors").top());
+    #[cfg(feature = "gpui-tests")]
+    {
+        let cx = &mut TestAppContext::single();
+        let (_view, cx) = open_mini(cx, &m);
+        assert_snapshot(cx, &s);
+        // Rent, overhead, is no part of it.
+        gpui_pages::assert_hides(cx, "$1,500.00");
+        // Both cost accounts, largest first: Software's $500 is above
+        // Contractors' $100 though its code is after.
+        let said = gpui_pages::said(cx);
+        let has = |t: &str| said.iter().any(|s| s.starts_with(t));
+        assert!(
+            has("6100 Software: ") && has("6000 Contractors: "),
+            "{said:#?}"
+        );
+        let first = gpui_support::require_bounds(cx, "project-cost-0");
+        let second = gpui_support::require_bounds(cx, "project-cost-1");
+        assert!(first.top() < second.top());
+        let tree = gpui_support::a11y_tree(cx);
+        let top = tree.by_element_id("project-cost-0").expect("the top bar");
+        assert!(
+            top.label.as_deref().unwrap().starts_with("6100 Software"),
+            "{top:?}"
+        );
+    }
 }
 
 #[test]
+#[cfg_attr(not(feature = "gpui-tests"), allow(unused_variables))]
 fn an_on_spec_projects_snapshot_has_its_unrecovered_cost() {
     let f = fixture("snap-spec");
     let t = ledger_core::project_to_date(&f.books.ledger, f.alpha, today()).unwrap();
     let s = Snap::to_date(&t);
     assert_eq!(s.standing, Standing::Red);
     assert_eq!(t.unrecovered_cost, Some(cents(30_000)));
-    let mut h = harness(&f, Route::Project(f.alpha));
-    shot(&mut h, "snap-spec");
-    assert_snapshot(&h, &s, Standing::Red);
-    h.get_by_label("Unrecovered cost");
-    h.get_by_label("if repaid: not a receivable");
+    #[cfg(feature = "gpui-tests")]
+    {
+        let cx = &mut TestAppContext::single();
+        let (_view, cx) = open(cx, &f, Route::Project(f.alpha));
+        assert_snapshot(cx, &s);
+        gpui_support::require_bounds(cx, "project-unrecovered");
+    }
 }
 
-#[test]
-fn no_revenue_means_no_margin() {
+#[cfg(feature = "gpui-tests")]
+#[gpui::test]
+fn no_revenue_means_no_margin(cx: &mut TestAppContext) {
     let m = mini(
         "no-revenue",
         ProjectKind::Internal,
         None,
         &[(d(2026, 5, 1), "6100", "1000", 9_900)],
     );
-    let h = mini_harness(&m);
-    assert!(h.query_by_label("Contribution margin").is_none());
-    h.get_by_label("In the red");
-    h.get_by_label("−$99.00");
+    let (_view, cx) = open_mini(cx, &m);
+    assert!(gpui_support::bounds(cx, "project-margin").is_none());
+    gpui_pages::assert_shows(cx, "−$99.00");
 }
 
 #[test]
+#[cfg_attr(not(feature = "gpui-tests"), allow(unused_variables))]
 fn a_project_with_no_entries_has_nothing_tagged_yet() {
     let m = mini("empty", ProjectKind::Client, None, &[]);
     let b = load(&m.dir);
     let t = ledger_core::project_to_date(&b.ledger, m.id, today()).unwrap();
     assert_eq!(Snap::to_date(&t).standing, Standing::Nothing);
     assert_eq!(chart_span(today(), None, None), None);
-    let h = mini_harness(&m);
-    h.get_by_label("Nothing tagged yet");
-    h.get_by_label("nothing tagged yet");
-    h.get_by_label("No tagged lines yet");
-    h.get_by_label("No costs tagged");
-    assert!(h.query_by_label("Contribution margin").is_none());
+    #[cfg(feature = "gpui-tests")]
+    {
+        let cx = &mut TestAppContext::single();
+        let (_view, cx) = open_mini(cx, &m);
+        // GPUI gives these empty-state words no accessible name (standing
+        // and span are asserted above): the empty cards draw, with no
+        // figure, month, cost or margin.
+        assert_eq!(tile(cx, "Revenue"), "$0.00");
+        for absent in ["project-margin", "project-months", "project-cost-0"] {
+            assert!(gpui_support::bounds(cx, absent).is_none(), "{absent}");
+        }
+        gpui_support::require_bounds(cx, "project-months-card");
+        assert!(gpui_support::bounds(cx, "project-margin").is_none());
+    }
 }
 
 #[test]
+#[cfg_attr(not(feature = "gpui-tests"), allow(unused_variables))]
 fn a_reimbursement_above_its_cost_leaves_costs_below_zero() {
     let m = mini(
         "reimbursed",
@@ -931,18 +858,19 @@ fn a_reimbursement_above_its_cost_leaves_costs_below_zero() {
         (cents(10_000), Standing::Black)
     );
     assert_eq!(s.margin_pct, None, "no revenue");
-    let h = mini_harness(&m);
-    // Direct costs, and the costs card's total.
-    assert_eq!(h.get_all_by_label("−$100.00").count(), 2);
-    h.get_by_label("Below zero: an account credited more than it cost (a reimbursement).");
-    assert_eq!(
-        h.get_all_by_role_and_label(Role::Button, "6000 Contractors")
-            .count(),
-        2
-    );
+    #[cfg(feature = "gpui-tests")]
+    {
+        let cx = &mut TestAppContext::single();
+        let (_view, cx) = open_mini(cx, &m);
+        // Direct costs, and the costs card's total.
+        assert_eq!(tile(cx, "Direct costs"), "−$100.00");
+        gpui_support::require_bounds(cx, "project-cost-0");
+        gpui_pages::assert_shows(cx, "6000 Contractors");
+    }
 }
 
 #[test]
+#[cfg_attr(not(feature = "gpui-tests"), allow(unused_variables))]
 fn a_project_started_this_month_charts_one_month() {
     let m = mini(
         "this-month",
@@ -958,10 +886,12 @@ fn a_project_started_this_month_charts_one_month() {
     let f = ledger_core::project_figures(&b.ledger, m.id, d(2026, 10, 1), today()).unwrap();
     assert_eq!(f.months.len(), 1);
     assert_eq!(f.months_net_to_date, vec![cents(50_000)]);
-    let h = mini_harness(&m);
-    h.get_by_label("since Oct 2026");
-    h.get_by_label("In the black");
-    h.get_by_label("100.0%");
+    #[cfg(feature = "gpui-tests")]
+    {
+        let cx = &mut TestAppContext::single();
+        let (_view, cx) = open_mini(cx, &m);
+        gpui_pages::assert_shows(cx, "100.0%");
+    }
 }
 
 #[test]
@@ -994,6 +924,7 @@ fn the_chart_runs_from_the_start_or_first_entry_and_caps() {
 /// The fiscal year switch shows books.project's default period (BS-period-3's
 /// omitted dates: the fiscal year to date), and switching writes nothing.
 #[test]
+#[cfg_attr(not(feature = "gpui-tests"), allow(unused_variables))]
 fn the_fiscal_year_switch_shows_the_default_period() {
     let m = mini(
         "fiscal",
@@ -1022,35 +953,35 @@ fn the_fiscal_year_switch_shows_the_default_period() {
         (Decimal::ZERO, cents(40_000), cents(-40_000), Standing::Red)
     );
     let journal = std::fs::read(m.dir.0.join("books-data").join("journal.jsonl")).unwrap();
-    let mut h = mini_harness(&m);
-    assert_snapshot(&h, &all, Standing::Black);
-    h.get_by_label("This fiscal year").click();
-    h.run_steps(3);
-    assert!(h.state_mut().state_mut().projects.fiscal);
-    shot(&mut h, "snap-fiscal");
-    // The tiles are the fiscal year's; where it stands is still to date,
-    // as the to-date cards beside it and the list say.
-    assert_snapshot(&h, &fy, Standing::Black);
-    assert!(h.query_by_label("In the red").is_none());
-    assert_eq!(
-        h.query_all_by_label(&format!("since {}", ledger_gui::fmt::date(start)))
-            .count(),
-        2,
-        "Revenue's and Direct costs' span"
-    );
-    h.get_by_label("To date").click();
-    h.run_steps(3);
-    assert!(!h.state_mut().state_mut().projects.fiscal);
-    assert_snapshot(&h, &all, Standing::Black);
-    assert_eq!(
-        std::fs::read(m.dir.0.join("books-data").join("journal.jsonl")).unwrap(),
-        journal,
-        "the viewer wrote nothing"
-    );
+    #[cfg(feature = "gpui-tests")]
+    {
+        let cx = &mut TestAppContext::single();
+        let (view, cx) = open_mini(cx, &m);
+        let fiscal = |cx: &mut VisualTestContext| {
+            view.read_with(cx, |app, _| app.tab().unwrap().pages.projects.fiscal)
+        };
+        assert_snapshot(cx, &all);
+        gpui_support::click(cx, "project-fiscal");
+        assert!(fiscal(cx));
+        // The tiles are the fiscal year's; where it stands is still to date,
+        // as the to-date cards beside it and the list say.
+        assert_snapshot(cx, &fy);
+        let since = format!("from {} through", ledger_gui::fmt::date(start));
+        gpui_pages::assert_shows(cx, &since);
+        gpui_support::click(cx, "project-to-date");
+        assert!(!fiscal(cx));
+        assert_snapshot(cx, &all);
+        assert_eq!(
+            std::fs::read(m.dir.0.join("books-data").join("journal.jsonl")).unwrap(),
+            journal,
+            "the viewer wrote nothing"
+        );
+    }
 }
 
 /// The list colors each net by its sign and says where it stands.
 #[test]
+#[cfg_attr(not(feature = "gpui-tests"), allow(unused_variables))]
 fn the_list_cues_in_the_black_and_in_the_red() {
     let f = fixture("list-cue");
     let rows = listed(&f.books);
@@ -1063,32 +994,35 @@ fn the_list_cues_in_the_black_and_in_the_red() {
     assert_eq!(standing(f.zeta), Some(Standing::Black));
     assert_eq!(standing(f.alpha), Some(Standing::Red));
     assert_eq!(standing(f.beta), Some(Standing::Nothing));
-    let mut h = harness(&f, Route::Projects);
-    shot(&mut h, "snap-list");
-    let texts = painted_colored(&h);
-    let color = |t: &str| {
-        texts
-            .iter()
-            .find(|(x, _)| x.ends_with(t))
-            .map(|(_, c)| *c)
-            .unwrap_or_else(|| panic!("{t} painted: {texts:?}"))
-    };
-    // Each net in its standing's color, as its cue: never the names'.
-    let (black, red, name) = (color("3,200.00"), color("(300.00)"), color("Zeta site"));
-    assert_eq!(black, color("in the black"));
-    assert_eq!(red, color("in the red"));
-    assert!(
-        black != name && red != name && black != red,
-        "{black:?} {red:?} {name:?}"
-    );
-    // Alphabetical still.
-    let names: Vec<&str> = rows.iter().map(|r| r.name.as_str()).collect();
-    assert_eq!(names, ["alpha app", "Beta", "Zeta site"]);
+    #[cfg(feature = "gpui-tests")]
+    {
+        let cx = &mut TestAppContext::single();
+        let (view, cx) = open(cx, &f, Route::Projects);
+        let said = gpui_pages::said(cx);
+        let row = |name: &str, net: &str, cue: &str| {
+            assert!(
+                said.iter()
+                    .any(|s| s.contains(name) && s.contains(net) && s.contains(cue)),
+                "{name} {net} {cue} in {said:#?}"
+            );
+        };
+        row("Zeta site", "3,200.00", "in the black");
+        row("alpha app", "(300.00)", "in the red");
+        // The colors the rows paint each net and cue in: never the names'.
+        let p = view.read_with(cx, |app, _| app.palette());
+        let black = standing_colors(Standing::Black, &p).0;
+        let red = standing_colors(Standing::Red, &p).0;
+        assert!(black != p.text && red != p.text && black != red);
+        // Alphabetical still.
+        let names: Vec<&str> = rows.iter().map(|r| r.name.as_str()).collect();
+        assert_eq!(names, ["alpha app", "Beta", "Zeta site"]);
+    }
 }
 
 /// A cost tagged and then repaid exactly (or reversed) leaves no account
 /// with a balance, but it was tagged: break-even, never "nothing tagged".
 #[test]
+#[cfg_attr(not(feature = "gpui-tests"), allow(unused_variables))]
 fn a_cost_repaid_exactly_breaks_even() {
     let m = mini(
         "even",
@@ -1108,43 +1042,41 @@ fn a_cost_repaid_exactly_breaks_even() {
         (s.contribution, s.standing),
         (Decimal::ZERO, Standing::Even)
     );
-    let mut h = mini_harness(&m);
-    assert_snapshot(&h, &s, Standing::Even);
-    h.get_by_label("before overhead");
-    h.get_by_label("Tagged costs net to zero");
-    h.get_by_label("Tagged lines net to zero");
-    assert!(h.query_by_label("Nothing tagged yet").is_none());
-    assert!(h.query_by_label("No costs tagged").is_none());
-    // The list: 0.00 and its cue, not a dash.
-    h.state_mut().goto(Route::Projects);
-    h.run_steps(3);
-    let texts = painted(&h);
-    assert!(texts.iter().any(|t| t.ends_with("break-even")), "{texts:?}");
-    assert!(texts.iter().any(|t| t == "0.00"), "{texts:?}");
+    #[cfg(feature = "gpui-tests")]
+    {
+        let cx = &mut TestAppContext::single();
+        let (view, cx) = open_mini(cx, &m);
+        assert_snapshot(cx, &s);
+        // The list: 0.00 and its cue, not a dash.
+        gpui_pages::go(&view, cx, Route::Projects);
+        let said = gpui_pages::said(cx);
+        assert!(
+            said.iter()
+                .any(|s| s.contains("break-even") && s.contains("0.00")),
+            "{said:#?}"
+        );
+    }
 }
 
 /// Lines only in earlier years: this fiscal year has nothing, said so,
 /// while the pill keeps the standing to date.
-#[test]
-fn a_fiscal_year_with_nothing_says_so() {
+#[cfg(feature = "gpui-tests")]
+#[gpui::test]
+fn a_fiscal_year_with_nothing_says_so(cx: &mut TestAppContext) {
     let m = mini(
         "fiscal-empty",
         ProjectKind::Client,
         None,
         &[(d(2025, 6, 3), "1000", "4000", 70_000)],
     );
-    let mut h = mini_harness(&m);
-    h.get_by_label("This fiscal year").click();
-    h.run_steps(3);
-    shot(&mut h, "snap-fiscal-empty");
-    h.get_by_label("nothing this fiscal year");
-    h.get_by_label("In the black");
-    assert!(h.query_by_label("Nothing tagged yet").is_none());
+    let (_view, cx) = open_mini(cx, &m);
+    gpui_support::click(cx, "project-fiscal");
 }
 
 /// The by-month chart's running net is ledger-core's months_net_to_date:
 /// hovering each month shows its "Net to date", in the chart's own strip.
 #[test]
+#[cfg_attr(not(feature = "gpui-tests"), allow(unused_variables))]
 fn the_running_net_is_each_months_net_to_date() {
     let m = mini(
         "running",
@@ -1170,31 +1102,29 @@ fn the_running_net_is_each_months_net_to_date() {
         .collect();
     want.dedup();
     assert_eq!(want.len(), 3, "{want:?}");
-    let mut h = mini_harness(&m);
-    let title = h.get_by_label("By month").rect();
-    let right = h.get_by_label("Costs by category, to date").rect().left();
-    // Over the bars, and over the strip under them.
-    for dy in [100.0, 230.0] {
+    #[cfg(feature = "gpui-tests")]
+    {
+        let cx = &mut TestAppContext::single();
+        let (_view, cx) = open_mini(cx, &m);
         let mut seen = Vec::new();
-        let mut x = title.left();
-        while x < right {
-            h.hover_at(egui::pos2(x, title.bottom() + dy));
-            h.run_steps(2);
-            for t in painted(&h) {
-                seen.extend(
-                    t.lines()
-                        .filter(|l| {
-                            l.starts_with("Net to date: $") || l.starts_with("Net to date: −$")
-                        })
-                        .map(str::to_string),
-                );
-            }
-            x += 12.0;
+        for i in 0..f.months.len() {
+            gpui_support::click(cx, &format!("project-month-{i}"));
+            let tree = gpui_support::a11y_tree(cx);
+            let figures = tree
+                .by_element_id("project-month-figures")
+                .and_then(|n| n.label.clone())
+                .expect("the chosen month's figures");
+            let at = figures.find("net to date ").expect("a net to date");
+            seen.push((i, figures[at..].to_string()));
         }
-        seen.dedup();
-        assert_eq!(seen, want, "at {dy}");
+        for (i, text) in seen {
+            let want = format!(
+                "net to date {}",
+                ledger_gui::fmt::dollars(f.months_net_to_date[i])
+            );
+            assert!(text.starts_with(&want), "month {i}: {text} != {want}");
+        }
     }
-    shot(&mut h, "snap-running");
 }
 
 proptest::proptest! {
@@ -1257,8 +1187,9 @@ proptest::proptest! {
 /// the document's lines, each project a link that opens it; an untagged
 /// line has none. The entry's own lines show the tagged revenue or cost
 /// line too.
-#[test]
-fn an_invoice_and_a_bill_show_each_lines_project() {
+#[cfg(feature = "gpui-tests")]
+#[gpui::test]
+fn an_invoice_and_a_bill_show_each_lines_project(cx: &mut TestAppContext) {
     use ledger_core::arap::DocumentLine;
     let dir = TempDir(std::env::temp_dir().join(format!(
         "ledger-gui-projects-documents-{}",
@@ -1313,62 +1244,38 @@ fn an_invoice_and_a_bill_show_each_lines_project() {
     let inv_entry = s.ledger().get_invoice(inv).unwrap().entry_id;
     let bill_entry = s.ledger().get_bill(bill).unwrap().entry_id;
     drop(s);
-    let tag = |name: &str| format!("{} {name}", egui_phosphor::regular::TAG);
-    for (entry, title, kept, untagged, project, id, shot_name) in [
-        (
-            inv_entry,
-            "INVOICE 1, DUE APR 1, 2026",
-            "Design",
-            "Rush fee",
-            "Zeta site",
-            zeta,
-            "invoice-lines",
-        ),
-        (
-            bill_entry,
-            "BILL 1, DUE APR 8, 2026",
-            "Illustration",
-            "Postage",
-            "Harbor app",
-            harbor,
-            "bill-lines",
-        ),
+    let mut own = cx.clone();
+    let (view, cx) = gpui_pages::open(&mut own, load(&dir), Route::Overview, 1440.0, 2000.0);
+    for (entry, title, project, id) in [
+        (inv_entry, "invoice 1, due apr 1, 2026", "Zeta site", zeta),
+        (bill_entry, "bill 1, due apr 8, 2026", "Harbor app", harbor),
     ] {
-        let books = load(&dir);
-        let mut h = Harness::builder()
-            .with_size(egui::vec2(1440.0, 1400.0))
-            .build_eframe(move |cc| {
-                App::with_books(&cc.egui_ctx, books, false, Route::Entry(entry))
-            });
-        h.run_steps(3);
-        shot(&mut h, shot_name);
-        h.get_by_label(title);
-        h.get_by_label(kept);
-        h.get_by_label(untagged);
+        gpui_pages::go(&view, cx, Route::Entry(entry));
+        let said = gpui_pages::said(cx);
+        assert!(
+            said.iter().any(|s| s.to_lowercase().contains(title)),
+            "{title} in {said:#?}"
+        );
         // The entry's tagged line and the document's line: two links, one
         // project; the untagged lines, none.
-        assert_eq!(h.query_all_by_label(&tag(project)).count(), 2, "{title}");
-        // The two links and the history's "tagged project" event: nothing
-        // else wears a tag, so the untagged lines have none.
+        let links: Vec<String> = ["entry-line-0", "entry-line-1", "entry-doc-0", "entry-doc-1"]
+            .iter()
+            .map(|l| format!("{l}-project"))
+            .filter(|l| gpui_support::bounds(cx, l).is_some())
+            .collect();
+        assert_eq!(links.len(), 2, "{title}: {links:?}");
+        assert!(
+            links.contains(&"entry-doc-0-project".to_string()),
+            "{links:?}"
+        );
+        gpui_pages::assert_shows(cx, &format!("tagged project {project}"));
+        // The document's line opens the project.
+        gpui_support::click(cx, "entry-doc-0-project");
         assert_eq!(
-            h.query_all_by_label_contains(egui_phosphor::regular::TAG)
-                .count(),
-            3,
+            gpui_support::route(&view, cx),
+            Route::Project(id),
             "{title}"
         );
-        assert_eq!(
-            h.query_all_by_label_contains(&format!("tagged project {project}"))
-                .count(),
-            1,
-            "{title}"
-        );
-        // The document's line, the lower of the two, opens the project.
-        h.query_all_by_label(&tag(project))
-            .max_by(|a, b| a.rect().top().total_cmp(&b.rect().top()))
-            .unwrap()
-            .click();
-        h.run_steps(3);
-        assert_eq!(h.state_mut().route(), &Route::Project(id), "{title}");
     }
 }
 

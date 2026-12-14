@@ -12,13 +12,14 @@
 //! ```
 
 use chrono::{Datelike, NaiveDate};
-use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
 use ledger_core::parties::{EntryFlow, entry_flow, money_accounts};
 use ledger_core::{AccountType, Currency, Money, PartyShare, Role, Share, Side};
 use ledger_gui::books::{Books, PartyPeriod, share_of_what_for};
+#[cfg(feature = "gpui-tests")]
 use ledger_gui::nav::Route;
-use ledger_gui::{App, Source, attention, data};
+#[cfg(feature = "gpui-tests")]
+use ledger_gui::nav::Section;
+use ledger_gui::{Source, attention, data};
 use ledger_store::Store;
 use rust_decimal::Decimal;
 use std::path::PathBuf;
@@ -259,142 +260,132 @@ fn a_schedule_with_months_due_is_a_todo() {
     );
 }
 
-/// App::state_mut is the app's own state: what a test sets there is
-/// what the pages read.
-#[test]
-fn the_page_state_a_test_sets_is_the_apps() {
-    let f = fixture("state");
-    let mut h = Harness::builder()
-        .with_size(egui::vec2(800.0, 600.0))
-        .build_eframe(|cc| App::with_books(&cc.egui_ctx, f.books, false, Route::Overview));
-    h.state_mut().state_mut().parties.period = PartyPeriod::Year(2025);
-    assert_eq!(
-        h.state_mut().state_mut().parties.period,
-        PartyPeriod::Year(2025)
-    );
-    assert_eq!(
-        h.state_mut().state_mut().parties.period,
-        PartyPeriod::Year(2025)
-    );
-}
+#[cfg(feature = "gpui-tests")]
+#[path = "support/gpui.rs"]
+mod gpui_support;
 
-/// The sidebar link named `name` (the leftmost node of that name).
-fn sidebar_link(h: &Harness<'_, App>, name: &str) -> egui::Rect {
-    h.get_all_by_role_and_label(egui::accesskit::Role::Button, name)
-        .map(|n| n.rect())
-        .min_by(|a, b| a.left().total_cmp(&b.left()))
-        .unwrap_or_else(|| panic!("no {name} link"))
-}
+#[cfg(feature = "gpui-tests")]
+#[path = "support/gpui_pages.rs"]
+mod gpui_pages;
 
-/// A short window (owner, 2026-10-21: the links went under the status
-/// box): scrolled to its end, the last link stops above the box, folded
-/// to its one line there (tests/sidenav.rs has the whole grid).
-#[test]
-fn sidebar_links_never_draw_under_the_status_box() {
-    let f = fixture("sidebar-short");
-    let mut h = Harness::builder()
-        .with_size(egui::vec2(1440.0, 500.0))
-        .build_eframe(|cc| App::with_books(&cc.egui_ctx, f.books, false, Route::Overview));
-    h.run_steps(4);
-    h.get_all_by_role_and_label(egui::accesskit::Role::Button, "Journal")
-        .min_by(|a, b| a.rect().left().total_cmp(&b.rect().left()))
-        .unwrap()
-        .scroll_to_me();
-    h.run_steps(4);
-    let journal = sidebar_link(&h, "Journal");
-    let status = h.get_by_label_contains("event ").rect();
-    assert!(
-        journal.bottom() <= status.top(),
-        "Journal ends at {} under the status box at {}",
-        journal.bottom(),
-        status.top()
-    );
-}
+#[cfg(feature = "gpui-tests")]
+mod shell {
+    use super::*;
+    use gpui::{Entity, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext, point, px};
+    use ledger_gui::ui::WbApp;
+    use ledger_gui::ui::app::section_key;
 
-/// The rail's equivalent: its last link stops above its footer.
-#[test]
-fn rail_links_never_draw_under_its_footer() {
-    let f = fixture("rail-short");
-    let mut h = Harness::builder()
-        .with_size(egui::vec2(900.0, 420.0))
-        .build_eframe(|cc| App::with_books(&cc.egui_ctx, f.books, false, Route::Overview));
-    h.run_steps(4);
-    h.get_all_by_role_and_label(egui::accesskit::Role::Button, "Journal")
-        .min_by(|a, b| a.rect().left().total_cmp(&b.rect().left()))
-        .unwrap()
-        .scroll_to_me();
-    h.run_steps(4);
-    let journal = sidebar_link(&h, "Journal");
-    assert!(journal.right() <= 60.0, "the rail is drawn: {journal:?}");
-    let footer = h
-        .ctx
-        .data(|d| d.get_temp::<f32>(egui::Id::new("rail_footer_h")))
-        .expect("the rail's footer was measured");
-    // The rail's frame keeps 16 points under its footer.
-    let footer_top = 420.0 - 16.0 - footer;
-    assert!(
-        journal.bottom() <= footer_top,
-        "Journal ends at {} under the footer at {footer_top}",
-        journal.bottom()
-    );
-}
+    fn open(
+        cx: &mut TestAppContext,
+        f: Fixture,
+        w: f32,
+        h: f32,
+    ) -> (Entity<WbApp>, &mut VisualTestContext) {
+        gpui_pages::open(cx, f.books, Route::Overview, w, h)
+    }
 
-/// A window too short for the links and the status box together keeps
-/// one link whole above the box (the box gives way, off the bottom),
-/// sidebar and rail alike.
-#[test]
-fn a_very_short_window_keeps_one_link() {
-    for (w, h_px, tag) in [(1440.0, 220.0, "sidebar-tiny"), (900.0, 200.0, "rail-tiny")] {
-        let f = fixture(tag);
-        let mut h = Harness::builder()
-            .with_size(egui::vec2(w, h_px))
-            .build_eframe(|cc| App::with_books(&cc.egui_ctx, f.books, false, Route::Overview));
-        h.run_steps(4);
-        let first = sidebar_link(&h, "Overview");
+    /// What a test sets in a tab's page state is what the pages keep.
+    #[gpui::test]
+    fn the_page_state_a_test_sets_is_the_apps(cx: &mut TestAppContext) {
+        let (view, cx) = open(cx, fixture("state"), 800.0, 600.0);
+        view.update(cx, |app, _| {
+            app.tab_mut().unwrap().pages.parties.filter.period = PartyPeriod::Year(2025);
+        });
+        for route in [Route::Parties, Route::Overview, Route::Parties] {
+            gpui_pages::go(&view, cx, route);
+            let period =
+                view.read_with(cx, |app, _| app.tab().unwrap().pages.parties.filter.period);
+            assert_eq!(period, PartyPeriod::Year(2025));
+        }
+    }
+
+    /// Wheel the links down until they end.
+    fn scroll_links_to_end(cx: &mut VisualTestContext) {
+        let links = gpui_support::require_bounds(cx, "sidebar-links");
+        cx.simulate_event(ScrollEvent {
+            position: links.center(),
+            delta: ScrollDelta::Pixels(point(px(0.0), px(-2000.0))),
+            ..Default::default()
+        });
+        cx.run_until_parked();
+    }
+
+    /// Scrolled to its end, the last link is whole, in the links' own
+    /// space, which stops above `footer`.
+    #[track_caller]
+    fn last_link_stops_above(cx: &mut VisualTestContext, footer: &str) {
+        scroll_links_to_end(cx);
+        let last = *Section::ALL.last().unwrap();
+        let link = gpui_support::require_bounds(cx, &format!("nav-{}", section_key(last)));
+        let links = gpui_support::require_bounds(cx, "sidebar-links");
+        let foot = gpui_support::require_bounds(cx, footer);
         assert!(
-            // 22: the rows' least since there are 13 links (2026-10-24).
-            first.height() >= 22.0 && first.bottom() <= h_px,
-            "{tag}: Overview at {first:?}"
+            link.bottom() <= links.bottom() + px(0.5),
+            "{link:?} {links:?}"
         );
-        if let Some(status) = h.query_by_label_contains("event ") {
+        assert!(links.bottom() <= foot.top() + px(0.5), "{links:?} {foot:?}");
+    }
+
+    /// A short window (owner, 2026-10-21: the links went under the status
+    /// box).
+    #[gpui::test]
+    fn sidebar_links_never_draw_under_the_status_box(cx: &mut TestAppContext) {
+        let (_view, cx) = open(cx, fixture("sidebar-short"), 1440.0, 500.0);
+        last_link_stops_above(cx, "integrity");
+    }
+
+    /// The rail's equivalent: its last link stops above its footer.
+    #[gpui::test]
+    fn rail_links_never_draw_under_its_footer(cx: &mut TestAppContext) {
+        let (_view, cx) = open(cx, fixture("rail-short"), 900.0, 420.0);
+        let rail = gpui_support::require_bounds(cx, "sidebar");
+        assert!(rail.size.width <= px(60.0), "the rail is drawn: {rail:?}");
+        last_link_stops_above(cx, "theme-toggle");
+    }
+
+    /// A window too short for the links and the status box together keeps
+    /// one link whole above the box, sidebar and rail alike.
+    #[gpui::test]
+    fn a_very_short_window_keeps_one_link(cx: &mut TestAppContext) {
+        let (_view, cx) = open(cx, fixture("tiny"), 1440.0, 220.0);
+        for (w, h) in [(1440.0, 220.0), (900.0, 200.0)] {
+            gpui_support::resize(cx, w, h);
+            let first = gpui_support::require_bounds(cx, "nav-overview");
+            let links = gpui_support::require_bounds(cx, "sidebar-links");
             assert!(
-                first.bottom() <= status.rect().top(),
-                "{tag}: Overview ends at {} under the status box at {}",
-                first.bottom(),
-                status.rect().top()
+                first.size.height >= px(22.0) && first.bottom() <= px(h),
+                "{w}x{h}: Overview at {first:?}"
+            );
+            assert!(
+                first.bottom() <= links.bottom() + px(0.5),
+                "{first:?} {links:?}"
+            );
+            if let Some(status) = gpui_support::bounds(cx, "integrity") {
+                assert!(
+                    links.bottom() <= status.top() + px(0.5),
+                    "{links:?} {status:?}"
+                );
+            }
+            let footer = gpui_support::require_bounds(cx, "theme-toggle");
+            assert!(footer.size.height > px(0.0));
+        }
+    }
+
+    /// At the usual height every section's link shows and nothing scrolls.
+    #[gpui::test]
+    fn a_normal_window_shows_every_link_unscrolled(cx: &mut TestAppContext) {
+        let (_view, cx) = open(cx, fixture("sidebar-normal"), 1440.0, 920.0);
+        let links = gpui_support::require_bounds(cx, "sidebar-links");
+        for s in Section::ALL {
+            let link = gpui_support::require_bounds(cx, &format!("nav-{}", section_key(s)));
+            assert!(
+                link.top() >= links.top() && link.bottom() <= links.bottom() + px(0.5),
+                "{link:?} in {links:?}"
             );
         }
-        let key = if w < 1000.0 {
-            "rail_footer_h"
-        } else {
-            "sidebar_footer_h"
-        };
-        let footer = h
-            .ctx
-            .data(|d| d.get_temp::<f32>(egui::Id::new(key)))
-            .expect("the footer was measured");
-        assert!(footer > 0.0, "{tag}");
+        assert!(gpui_support::bounds(cx, "nav-more-down").is_none());
+        assert!(gpui_support::bounds(cx, "nav-more-up").is_none());
+        let status = gpui_support::require_bounds(cx, "integrity");
+        assert!(links.bottom() <= status.top() + px(0.5));
     }
-}
-
-/// At the usual height every section's link shows and nothing scrolls.
-#[test]
-fn a_normal_window_shows_every_link_unscrolled() {
-    let f = fixture("sidebar-normal");
-    let mut h = Harness::builder()
-        .with_size(egui::vec2(1440.0, 920.0))
-        .build_eframe(|cc| App::with_books(&cc.egui_ctx, f.books, false, Route::Overview));
-    h.run_steps(4);
-    let first = sidebar_link(&h, "Overview");
-    for s in ledger_gui::nav::Section::ALL {
-        sidebar_link(&h, s.title());
-    }
-    let status = h.get_by_label_contains("files verified").rect();
-    assert!(sidebar_link(&h, "Journal").bottom() <= status.top());
-    h.get_all_by_role_and_label(egui::accesskit::Role::Button, "Journal")
-        .min_by(|a, b| a.rect().left().total_cmp(&b.rect().left()))
-        .unwrap()
-        .scroll_to_me();
-    h.run_steps(4);
-    assert_eq!(sidebar_link(&h, "Overview"), first, "the links scrolled");
 }

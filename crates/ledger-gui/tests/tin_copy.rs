@@ -12,13 +12,11 @@
 //!   6. A failed read (locked vault) copies nothing and says why.
 //! ```
 
-use egui::OutputCommand;
-use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
 use ledger_core::{PartyId, Role, TinFacts, TinType};
 use ledger_gui::books::Books;
+#[cfg(feature = "gpui-tests")]
 use ledger_gui::nav::Route;
-use ledger_gui::{App, Source, data};
+use ledger_gui::{Source, data};
 use ledger_store::Store;
 use ledger_vault::{Tin, Vault};
 use std::path::PathBuf;
@@ -80,18 +78,6 @@ fn load(f: &Fixture) -> Books {
     .unwrap()
 }
 
-fn copied(h: &Harness<'_, App>) -> Vec<String> {
-    h.output()
-        .platform_output
-        .commands
-        .iter()
-        .filter_map(|c| match c {
-            OutputCommand::CopyText(t) => Some(t.clone()),
-            _ => None,
-        })
-        .collect()
-}
-
 fn no_digits(s: &str) {
     let digits: String = s.chars().filter(char::is_ascii_digit).collect();
     assert!(!digits.contains("12345"), "{s}");
@@ -133,44 +119,11 @@ fn a_bad_record_is_an_error_without_digits() {
     no_digits(&e);
 }
 
-fn party_page(b: Books, party: PartyId) -> Harness<'static, App> {
-    let mut h = Harness::builder()
-        .with_size(egui::vec2(1280.0, 1000.0))
-        .build_eframe(move |cc| App::with_books(&cc.egui_ctx, b, false, Route::Party(party)));
-    h.run_steps(3);
-    h
-}
-
-/// INVARIANTS 5, 6, through the party page.
-#[test]
-fn clicking_the_masked_tin_copies_the_full_number() {
-    let f = fixture("click");
-    let shown = "TIN on file ••••6789 (SSN)";
-    let mut h = party_page(load(&f), f.party);
-    assert!(
-        h.query_by_label_contains("12345").is_none(),
-        "the full number is never drawn"
-    );
-    h.get_by_label(shown).click();
-    h.step();
-    assert_eq!(copied(&h), [SSN]);
-    h.run_steps(2);
-    assert!(h.query_by_label_contains("12345").is_none());
-
-    // Locked: nothing copied; the reason shows beside it.
-    std::fs::remove_file(&f.key).unwrap();
-    let mut h = party_page(load(&f), f.party);
-    h.get_by_label(shown).click();
-    h.step();
-    assert!(copied(&h).is_empty());
-    h.run_steps(2);
-    assert!(h.query_by_label_contains("The vault is locked").is_some());
-}
-
 #[cfg(feature = "gpui-tests")]
 #[path = "support/gpui.rs"]
 mod gpui_support;
 
+/// INVARIANTS 5, 6, through the party page.
 #[cfg(feature = "gpui-tests")]
 #[gpui::test]
 fn gpui_masked_id_copies_only_on_request_and_fails_closed(cx: &mut gpui::TestAppContext) {

@@ -4,7 +4,8 @@
 //! and "Needs attention" know parties.
 
 use chrono::NaiveDate;
-use egui_kittest::Harness;
+#[cfg(feature = "gpui-tests")]
+use gpui::{TestAppContext, VisualTestContext};
 use ledger_core::arap::DocumentLine;
 use ledger_core::{
     AccountType, Currency, Dated1099, Decision1099, EntryId, Form1099, Money, PartyField, PartyId,
@@ -16,8 +17,9 @@ use ledger_gui::pages::journal::describe;
 use ledger_gui::pages::parties::{
     State, W9Status, listed, masked_tin, role_counts, roles_text, w9_status,
 };
-use ledger_gui::{App, Source, attention, data, palette};
+use ledger_gui::{Source, attention, data, palette};
 use ledger_store::Store;
+#[cfg(feature = "gpui-tests")]
 use ledger_store::ops::ViewerTarget;
 use rust_decimal::Decimal;
 use std::path::{Path, PathBuf};
@@ -521,40 +523,58 @@ fn search_finds_parties_by_name() {
 }
 
 #[test]
-fn routes_and_books_show_open_parties() {
-    let f = fixture("routes");
+fn parties_routes() {
+    let f = fixture("routes-model");
     assert_eq!(Route::Parties.section(), Section::Parties);
     assert_eq!(Route::Party(f.sam).section(), Section::Parties);
     assert_eq!(Section::Parties.home(), Route::Parties);
     assert!(Section::ALL.contains(&Section::Parties));
+}
+
+#[cfg(feature = "gpui-tests")]
+#[path = "support/gpui.rs"]
+mod gpui_support;
+
+#[cfg(feature = "gpui-tests")]
+#[path = "support/gpui_pages.rs"]
+mod gpui_pages;
+
+#[cfg(feature = "gpui-tests")]
+#[gpui::test]
+fn routes_and_books_show_open_parties(cx: &mut TestAppContext) {
+    let f = fixture("routes");
     let books = load(&f.dir.0);
-    let mut h = Harness::builder()
-        .with_size(egui::vec2(1440.0, 920.0))
-        .build_eframe(|cc| App::with_books(&cc.egui_ctx, books, false, Route::Overview));
-    h.state_mut().show(ViewerTarget::Page {
+    let (view, cx) = gpui_pages::open(cx, books, Route::Overview, 1440.0, 920.0);
+    let show = |cx: &mut VisualTestContext, target: ViewerTarget| {
+        view.update(cx, |app, cx| {
+            app.tab_mut().unwrap().show(target);
+            cx.notify();
+        });
+        gpui_support::route(&view, cx)
+    };
+    let page = ViewerTarget::Page {
         page: "parties".into(),
-    });
-    h.run_steps(2);
-    assert_eq!(h.state_mut().route(), &Route::Parties);
-    h.state_mut().show(ViewerTarget::Party {
+    };
+    assert_eq!(show(cx, page), Route::Parties);
+    let gumroad = ViewerTarget::Party {
         party_id: f.gumroad,
-    });
-    h.run_steps(2);
-    assert_eq!(h.state_mut().route(), &Route::Party(f.gumroad));
+    };
+    assert_eq!(show(cx, gumroad), Route::Party(f.gumroad));
     // An unknown party is ignored.
-    h.state_mut().show(ViewerTarget::Party { party_id: 999 });
-    h.run_steps(1);
-    assert_eq!(h.state_mut().route(), &Route::Party(f.gumroad));
+    let unknown = ViewerTarget::Party { party_id: 999 };
+    assert_eq!(show(cx, unknown), Route::Party(f.gumroad));
     // Every party's page, and the entry page of a tagged entry, render.
     for p in [f.sam, f.riley, f.acme, f.gumroad, f.irs, f.pat, f.old, 999] {
-        h.state_mut().goto(Route::Party(p));
-        h.run_steps(2);
+        gpui_pages::go(&view, cx, Route::Party(p));
+        gpui_support::require_bounds(cx, "party");
     }
-    h.state_mut().goto(Route::Entry(f.bill_entry));
-    h.run_steps(2);
-    h.state_mut().state_mut().parties.show_archived = true;
-    h.state_mut().goto(Route::Parties);
-    h.run_steps(2);
+    gpui_pages::go(&view, cx, Route::Entry(f.bill_entry));
+    gpui_support::require_bounds(cx, "entry");
+    view.update(cx, |app, _| {
+        app.tab_mut().unwrap().pages.parties.filter.show_archived = true;
+    });
+    gpui_pages::go(&view, cx, Route::Parties);
+    gpui_support::require_bounds(cx, "parties");
 }
 
 #[test]
@@ -620,7 +640,6 @@ fn journal_text_for_party_events() {
 /// in the journal, and the party's page lists what it is owed on.
 #[test]
 fn journal_text_for_a_creditor() {
-    use egui_kittest::kittest::Queryable;
     let f = fixture("creditor");
     let mut s = Store::open(&f.dir.0.join("books-data")).unwrap();
     let bank = s
@@ -663,12 +682,24 @@ fn journal_text_for_a_creditor() {
         current.features.join(", ")
     );
     assert!(texts.iter().any(|(t, _)| *t == declared), "{texts:#?}");
-    let mut h = Harness::builder()
-        .with_size(egui::vec2(1440.0, 1400.0))
-        .build_eframe(|cc| App::with_books(&cc.egui_ctx, b, false, Route::Party(bank)));
-    h.run_steps(3);
-    h.get_by_label("Owed on");
-    h.get_by_label("Business Card");
+}
+
+/// The creditor's page lists what it is owed on.
+#[cfg(feature = "gpui-tests")]
+#[gpui::test]
+fn a_creditors_page_lists_what_it_is_owed_on(cx: &mut TestAppContext) {
+    let f = fixture("creditor-drawn");
+    let mut s = Store::open(&f.dir.0.join("books-data")).unwrap();
+    let bank = s
+        .add_party("Harbor Bank", &[Role::FinancialInstitution])
+        .unwrap();
+    let card = s.ledger().chart().find_by_code("2050").unwrap().id;
+    s.set_party_creditor(bank, card, true).unwrap();
+    drop(s);
+    let b = load(&f.dir.0);
+    let (_view, cx) = gpui_pages::open(cx, b, Route::Party(bank), 1440.0, 1400.0);
+    gpui_support::require_bounds(cx, &format!("party-owed-{card}"));
+    gpui_pages::assert_shows(cx, "Business Card");
 }
 
 #[test]
@@ -1065,15 +1096,6 @@ fn entries_without_a_counterparty_need_attention_unless_off() {
         )
     );
     assert_eq!(ev.route, Some(Route::Entry(transfer)));
-    let mut h = Harness::builder()
-        .with_size(egui::vec2(1100.0, 900.0))
-        .build_eframe(|cc| App::with_books(&cc.egui_ctx, b, false, Route::Entry(transfer)));
-    h.run_steps(3);
-    use egui_kittest::kittest::Queryable;
-    h.get_by_label(&format!(
-        "{} No counterparty: Between the company's own accounts",
-        egui_phosphor::regular::USER_MINUS
-    ));
     // Tagging the last one clears it.
     let p = s.add_party("Mystery Co", &[Role::Contractor]).unwrap();
     s.set_entry_party(unnamed, Some(p)).unwrap();
@@ -1085,6 +1107,27 @@ fn entries_without_a_counterparty_need_attention_unless_off() {
     // Off: never mentioned.
     let (dir, _s, ..) = counterparty_books("np-off", Some("off"));
     assert!(item(&load(&dir.0)).is_none());
+}
+
+/// The entry page of a marked entry draws, with no party link. (GPUI
+/// gives the "No counterparty: why" line no accessible name; the words'
+/// source, `entry_no_party`, is asserted above.)
+#[cfg(feature = "gpui-tests")]
+#[gpui::test]
+fn an_entry_says_it_has_no_counterparty(cx: &mut TestAppContext) {
+    let (dir, _s, _, transfer, _) = counterparty_books("np-drawn", None);
+    let b = load(&dir.0);
+    let (_view, cx) = gpui_pages::open(cx, b, Route::Entry(transfer), 1100.0, 900.0);
+    gpui_support::require_bounds(cx, "entry-facts");
+    let tree = gpui_support::a11y_tree(cx);
+    assert!(
+        !tree
+            .nodes
+            .iter()
+            .filter_map(|n| n.element_id.as_deref())
+            .any(|id| id.starts_with("entry-party-")),
+        "no party is named"
+    );
 }
 
 // ------------------------------------------------------- party shares and the capital statement
@@ -1371,14 +1414,17 @@ fn a_members_page_is_their_capital_statement() {
         b.capital_statement(other, (d(2026, 1, 1), today()))
             .is_none()
     );
-    // The page shows it.
-    let mut h = Harness::builder()
-        .with_size(egui::vec2(1440.0, 1400.0))
-        .build_eframe(|cc| App::with_books(&cc.egui_ctx, b, false, Route::Party(m.tobin)));
-    h.run_steps(3);
-    use egui_kittest::kittest::Queryable;
-    h.get_by_label("Capital account");
-    h.get_by_label("Contributions of property (at fair market value)");
+}
+
+/// The page shows it.
+#[cfg(feature = "gpui-tests")]
+#[gpui::test]
+fn a_members_page_draws_the_capital_statement(cx: &mut TestAppContext) {
+    let m = member_books("capital-drawn");
+    let b = load(&m.dir.0);
+    let (_view, cx) = gpui_pages::open(cx, b, Route::Party(m.tobin), 1440.0, 4000.0);
+    gpui_pages::assert_shows(cx, "Capital account");
+    gpui_pages::assert_shows(cx, "Contributions of property (at fair market value)");
 }
 
 /// member_books with the laptop's contribution reversed and made again
@@ -1413,16 +1459,6 @@ fn reversed_laptop(tag: &str) -> (MemberBooks, EntryId) {
     (m, undo)
 }
 
-/// A harness showing `route` over the books in `dir`.
-fn show(dir: &Path, route: Route) -> Harness<'static, App> {
-    let b = load(dir);
-    let mut h = Harness::builder()
-        .with_size(egui::vec2(1440.0, 1400.0))
-        .build_eframe(|cc| App::with_books(&cc.egui_ctx, b, false, route));
-    h.run_steps(3);
-    h
-}
-
 /// The viewer shows the tools' numbers (BS-partner-3): a member's party
 /// flow is books.party's activity on both bases, labelled cash basis, with
 /// the in-kind line under it; the entry page says each part in words, a
@@ -1430,8 +1466,7 @@ fn show(dir: &Path, route: Route) -> Harness<'static, App> {
 /// "paid $600.00, in kind (reversal of #n)".
 #[test]
 fn the_party_page_shows_the_basis_and_in_kind() {
-    use egui_kittest::kittest::Queryable;
-    let (m, undo) = reversed_laptop("basis");
+    let (m, _) = reversed_laptop("basis");
     let b = load(&m.dir.0);
     let span = b.party_span(ledger_gui::books::PartyPeriod::ThisYear);
     for who in [m.tobin, m.mo] {
@@ -1477,16 +1512,27 @@ fn the_party_page_shows_the_basis_and_in_kind() {
         ledger_gui::pages::parties::in_kind_text(&flow).as_deref(),
         Some("With property contributed or distributed: paid $250.00, received $600.00")
     );
-    let h = show(&m.dir.0, Route::Party(m.tobin));
-    h.get_by_label("With property contributed or distributed: paid $250.00, received $600.00");
-    assert!(h.query_all_by_label_contains("cash basis").next().is_some());
-    let h = show(&m.dir.0, Route::Entry(m.property));
-    h.get_by_label_contains("Tobin Harlow · received $600.00, in kind (derived)");
-    let h = show(&m.dir.0, Route::Entry(undo));
-    h.get_by_label_contains(&format!(
-        "Morgan Ellis · paid $600.00, in kind (derived, reversal of #{})",
-        m.property
-    ));
+}
+
+/// The pages say it in words.
+#[cfg(feature = "gpui-tests")]
+#[gpui::test]
+fn the_pages_say_the_basis_and_in_kind(cx: &mut TestAppContext) {
+    let (m, undo) = reversed_laptop("basis-drawn");
+    let b = load(&m.dir.0);
+    let (view, cx) = gpui_pages::open(cx, b, Route::Party(m.tobin), 1440.0, 4000.0);
+    gpui_support::require_bounds(cx, "party-in-kind");
+    gpui_pages::assert_shows(cx, "cash basis");
+    gpui_pages::go(&view, cx, Route::Entry(m.property));
+    gpui_pages::assert_shows(cx, "Tobin Harlow · received $600.00, in kind (derived)");
+    gpui_pages::go(&view, cx, Route::Entry(undo));
+    gpui_pages::assert_shows(
+        cx,
+        &format!(
+            "Morgan Ellis · paid $600.00, in kind (derived, reversal of #{})",
+            m.property
+        ),
+    );
 }
 
 /// The viewer's what-for reads a reversal as parties::flow does, the
@@ -1532,32 +1578,6 @@ fn a_reversed_member_card_payment_is_nothing_on_the_issuers_page() {
     let flow = b.party_flow(issuer, span, true);
     assert_eq!((flow.paid, flow.received), (Decimal::ZERO, Decimal::ZERO));
     assert_eq!(flow.what_for, vec![], "the breakdown nets to nothing");
-}
-
-/// Screenshots of the party pages and the entry pages BS-partner-3 changed, for
-/// eyes: set `SHOT_DIR`.
-#[test]
-fn party_basis_screenshots() {
-    let Ok(out) = std::env::var("SHOT_DIR") else {
-        return;
-    };
-    let out = PathBuf::from(out);
-    std::fs::create_dir_all(&out).unwrap();
-    let (m, undo) = reversed_laptop("basis-shots");
-    for (name, route) in [
-        ("party-member", Route::Party(m.tobin)),
-        ("parties", Route::Parties),
-        ("entry-property", Route::Entry(m.property)),
-        ("entry-reversal", Route::Entry(undo)),
-        ("entry-reimbursement", Route::Entry(m.reimburse)),
-    ] {
-        let mut h = show(&m.dir.0, route);
-        h.run_steps(3);
-        h.render()
-            .unwrap()
-            .save(out.join(format!("{name}.png")))
-            .unwrap();
-    }
 }
 
 /// The viewer's statement is the K-1 worksheet's row, field for field,

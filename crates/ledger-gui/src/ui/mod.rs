@@ -7,6 +7,7 @@
 //! - `kit`: the shared pieces every page draws with
 //! - `charts`, `theme`: drawing and look
 //! - `overview`: the Overview page
+//! - `reports`: the Reports pages
 
 pub mod app;
 pub mod charts;
@@ -15,6 +16,7 @@ pub mod input;
 pub mod kit;
 pub mod overview;
 pub mod page;
+pub mod reports;
 pub mod theme;
 
 #[cfg(all(test, feature = "gpui-tests"))]

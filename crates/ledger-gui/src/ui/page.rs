@@ -12,7 +12,7 @@
 
 use super::app::WbApp;
 use super::theme::Palette;
-use super::{kit, overview};
+use super::{kit, overview, reports};
 use crate::books::Books;
 use crate::nav::Route;
 use gpui::{AnyElement, Context, IntoElement};
@@ -42,6 +42,11 @@ pub struct PageState {
     /// The report range the reports page opens with: the Overview's month
     /// bars set it to that month (egui: PageState.reports.range).
     pub report_range: crate::pages::reports::Range,
+    /// The reports' split, comparison, menus, custom dates and exports.
+    pub reports: reports::State,
+    /// The dates an account's register opens on: a report's drill-down
+    /// sets them (egui: PageState.accounts.range).
+    pub account_range: crate::pages::accounts::RegisterRange,
 }
 
 /// The page for `pc.route`. Routes not ported yet say so (ui/app.rs
@@ -49,6 +54,7 @@ pub struct PageState {
 pub fn render(pc: &PageCx<'_>, cx: &mut Context<WbApp>) -> AnyElement {
     match pc.route {
         Route::Overview => overview::render(pc, cx),
+        Route::Reports(k) => reports::render(pc, *k, cx),
         r => kit::unported(&title(r, Some(pc.books)), &pc.p).into_any_element(),
     }
 }

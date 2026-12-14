@@ -27,6 +27,7 @@ use old_books_support::{
     write_settings,
 };
 use rust_decimal::Decimal;
+use std::collections::HashSet;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
@@ -114,6 +115,46 @@ fn close_window(cx: &mut VisualTestContext) {
     cx.update(|w, _| w.remove_window());
 }
 
+/// Books with more journal lines than this draw most of their detail pages
+/// one panel wide: beside them, the list is built again for every page.
+const LONG_JOURNAL: u64 = 500;
+
+/// The layout that sets `route`'s detail beside its list in a wide window.
+fn split_of(books: &Books, route: &Route) -> Option<&'static str> {
+    match route {
+        Route::Entry(id) => books.entry(*id).map(|_| "transactions-split"),
+        Route::JournalEvent(seq) => (*seq <= books.history.len() as u64).then_some("journal-split"),
+        Route::Document(id) => books
+            .attachments
+            .iter()
+            .any(|a| a.id == *id)
+            .then_some("documents-split"),
+        _ => None,
+    }
+}
+
+/// Which `routes` are drawn wide. All of them, unless the journal is long:
+/// then every page that has no list beside it, and of each kind of split the
+/// first and last detail and the first line of each journal event type.
+fn drawn_wide(books: &Books, routes: &[Route], splits: &[Option<&'static str>]) -> Vec<bool> {
+    let mut types = HashSet::new();
+    routes
+        .iter()
+        .zip(splits)
+        .enumerate()
+        .map(|(i, (route, &split))| {
+            let new_type = matches!(route, Route::JournalEvent(seq)
+                if split.is_some()
+                    && types.insert(books.history[*seq as usize - 1].0.line_type.as_str()));
+            books.seq() <= LONG_JOURNAL
+                || split.is_none()
+                || new_type
+                || !splits[..i].contains(&split)
+                || !splits[i + 1..].contains(&split)
+        })
+        .collect()
+}
+
 /// Every page over the old books whose index is `shard` mod `of`, using one
 /// GPUI window session per fixture.
 fn every_page_renders(cx: &mut TestAppContext, shard: usize, of: usize) {
@@ -133,6 +174,8 @@ fn every_page_renders(cx: &mut TestAppContext, shard: usize, of: usize) {
         let books = data::load_once(&source)
             .unwrap_or_else(|e| panic!("{name}: the viewer can't load it: {e}"));
         let routes = routes(&books);
+        let splits: Vec<_> = routes.iter().map(|r| split_of(&books, r)).collect();
+        let wide = drawn_wide(&books, &routes, &splits);
         let parties: Vec<_> = books.ledger.parties().map(|p| p.id).collect();
         let accounts: Vec<_> = books.ledger.chart().all().map(|a| a.id).collect();
         let edges = [
@@ -146,9 +189,28 @@ fn every_page_renders(cx: &mut TestAppContext, shard: usize, of: usize) {
         {
             let (view, vcx) =
                 gpui_support::open_app(cx, Arc::new(books), size(px(1280.0), px(800.0)));
-            for route in routes {
-                show_route(&view, vcx, &name, route);
+            for ((route, &split), _) in routes.iter().zip(&splits).zip(&wide).filter(|(_, w)| **w) {
+                show_route(&view, vcx, &name, route.clone());
+                if let Some(split) = split {
+                    assert!(
+                        vcx.debug_bounds(split).is_some(),
+                        "{name}: missing {split} for {route:?}"
+                    );
+                }
             }
+            // The rest: the same pages, the detail alone.
+            gpui_support::resize(vcx, 900.0, 800.0);
+            for ((route, &split), _) in routes.iter().zip(&splits).zip(&wide).filter(|(_, w)| !**w)
+            {
+                show_route(&view, vcx, &name, route.clone());
+                if let Some(split) = split {
+                    assert!(
+                        vcx.debug_bounds(split).is_none(),
+                        "{name}: {split} drawn in a narrow window for {route:?}"
+                    );
+                }
+            }
+            gpui_support::resize(vcx, 1280.0, 800.0);
 
             let mut ranges = vec![Range::YearToDate, Range::LastYear, Range::AllTime];
             for (s, e) in [

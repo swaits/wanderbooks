@@ -43,7 +43,7 @@ pub struct State {
     /// The copy button that copied last (it says "Copied").
     pub copied: Option<SharedString>,
     /// Why the vault could not give a TIN, when it could not.
-    pub tin_error: Option<String>,
+    tin_error: Option<(SharedString, String)>,
 }
 
 // ---- pieces the parties and projects pages share ----
@@ -732,23 +732,15 @@ fn facts_card(
     };
     let id = party.id;
     let tin: AnyElement = match &party.tin {
-        Some(t) => div()
-            .flex()
-            .flex_row()
-            .flex_wrap()
-            .gap(px(8.0))
-            .items_center()
-            .child(
-                div()
-                    .id("party-tin")
-                    .debug_selector(|| "party-tin".to_string())
-                    .aria_label(tin_on_file(t))
-                    .child(tin_on_file(t)),
-            )
-            .when(t.vault_record.is_some(), |d| {
-                d.child(tin_copy("party-tin-copy", id, st, p, cx))
-            })
-            .into_any_element(),
+        Some(t) => tin_field(
+            "party-tin",
+            id,
+            tin_on_file(t),
+            t.vault_record.is_some(),
+            st,
+            p,
+            cx,
+        ),
         None => not_recorded(p).into_any_element(),
     };
     let mut body = div()
@@ -821,51 +813,75 @@ fn facts_card(
 
 /// The button that copies a full TIN from the vault to the clipboard:
 /// never drawn, never kept.
-fn tin_copy(
+fn tin_field(
     id: &'static str,
     party: PartyId,
+    mask: String,
+    available: bool,
     st: &State,
     p: &Palette,
     cx: &mut Context<WbApp>,
 ) -> AnyElement {
-    let sid: SharedString = id.into();
-    let copied = st.copied.as_ref() == Some(&sid);
-    let err = st.tin_error.clone();
-    div()
+    let field = div()
+        .id(id)
+        .debug_selector(move || id.into())
+        .aria_label(mask.clone());
+    if !available {
+        return field.role(Aria::Label).child(mask).into_any_element();
+    }
+    let key: SharedString = format!("{id}-{party}").into();
+    let copied = st.copied.as_ref() == Some(&key);
+    let error = st.tin_error.as_ref().filter(|(k, _)| k == &key);
+    let action = field
+        .role(Aria::Button)
+        .aria_description("Copy the full taxpayer ID from the encrypted vault")
         .flex()
-        .flex_row()
-        .gap(px(6.0))
+        .flex_wrap()
+        .gap(px(8.))
+        .cursor_pointer()
+        .child(mask)
         .child(
-            kit::button(
-                sid.clone(),
-                if copied {
+            div()
+                .id(format!("{id}-copy"))
+                .debug_selector(move || format!("{id}-copy"))
+                .text_color(p.accent)
+                .child(if copied {
                     "Copied ✓"
                 } else {
                     "Copy full TIN"
-                },
-                if copied { Tone::Done } else { Tone::Bare },
-                p,
-                cx.listener(move |this, _, _, cx| {
-                    let Some(b) = this.tab().and_then(|t| t.books.clone()) else {
-                        return;
-                    };
-                    let got = b.tin_from_vault(party);
-                    if let Ok(t) = &got {
-                        cx.write_to_clipboard(ClipboardItem::new_string(t.clone()));
-                    }
-                    if let Some(t) = this.tab_mut() {
-                        t.pages.parties.copied = got.is_ok().then(|| sid.clone());
-                        t.pages.parties.tin_error = got.err();
-                    }
-                    cx.notify();
                 }),
-            )
-            .aria_label("Copy the full taxpayer ID from the encrypted vault")
-            .aria_description(
-                "Read from the vault and never shown; the books keep only the last four.",
-            ),
         )
-        .children(err.map(|e| div().text_size(px(12.0)).text_color(p.negative).child(e)))
+        .on_click(cx.listener(move |app, _, _, cx| {
+            let Some(t) = app.tab_mut() else { return };
+            let Some(books) = &t.books else { return };
+            let state = &mut t.pages.parties;
+            match books.tin_from_vault(party) {
+                Ok(number) => {
+                    cx.write_to_clipboard(ClipboardItem::new_string(number));
+                    state.copied = Some(key.clone());
+                    state.tin_error = None;
+                }
+                Err(why) => {
+                    state.copied = None;
+                    state.tin_error = Some((key.clone(), why));
+                }
+            }
+            cx.notify();
+        }));
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(4.))
+        .child(action)
+        .children(error.map(|(_, why)| {
+            div()
+                .id(format!("{id}-error"))
+                .role(Aria::Alert)
+                .aria_label(why.clone())
+                .text_size(px(12.))
+                .text_color(p.negative)
+                .child(why.clone())
+        }))
         .into_any_element()
 }
 
@@ -929,20 +945,15 @@ fn w9_card(
                 .into_any_element()
         }
         Some(w) => {
-            let tin = div()
-                .flex()
-                .flex_row()
-                .gap(px(8.0))
-                .child(
-                    div()
-                        .id("party-w9-tin")
-                        .debug_selector(|| "party-w9-tin".to_string())
-                        .aria_label(masked_tin(&w.tin_last4))
-                        .child(masked_tin(&w.tin_last4)),
-                )
-                .when(w.vault_record.is_some(), |d| {
-                    d.child(tin_copy("party-w9-tin-copy", party.id, st, p, cx))
-                });
+            let tin = tin_field(
+                "party-w9-tin",
+                party.id,
+                masked_tin(&w.tin_last4),
+                w.vault_record.is_some(),
+                st,
+                p,
+                cx,
+            );
             div()
                 .flex()
                 .flex_col()

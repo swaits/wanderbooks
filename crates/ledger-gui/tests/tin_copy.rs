@@ -166,3 +166,42 @@ fn clicking_the_masked_tin_copies_the_full_number() {
     h.run_steps(2);
     assert!(h.query_by_label_contains("The vault is locked").is_some());
 }
+
+#[cfg(feature = "gpui-tests")]
+#[path = "support/gpui.rs"]
+mod gpui_support;
+
+#[cfg(feature = "gpui-tests")]
+#[gpui::test]
+fn gpui_masked_id_copies_only_on_request_and_fails_closed(cx: &mut gpui::TestAppContext) {
+    use gpui::{ClipboardItem, px, size};
+    let f = fixture("gpui");
+    let (_view, cx) = gpui_support::open_route(
+        cx,
+        load(&f).into(),
+        Route::Party(f.party),
+        size(px(1440.), px(3200.)),
+    );
+    let check_masked = |cx: &mut gpui::VisualTestContext| {
+        let tree = gpui_support::a11y_tree(cx);
+        assert!(tree.has_label_containing("••••6789"));
+        assert!(!tree.raw.to_string().contains(SSN));
+    };
+    check_masked(cx);
+    assert!(cx.read_from_clipboard().is_none());
+    gpui_support::click(cx, "party-tin");
+    assert_eq!(
+        cx.read_from_clipboard().and_then(|i| i.text()).as_deref(),
+        Some(SSN)
+    );
+    check_masked(cx);
+    cx.write_to_clipboard(ClipboardItem::new_string("unchanged".into()));
+    std::fs::remove_file(&f.key).unwrap();
+    gpui_support::click(cx, "party-tin-copy");
+    assert_eq!(
+        cx.read_from_clipboard().and_then(|i| i.text()).as_deref(),
+        Some("unchanged")
+    );
+    assert!(gpui_support::a11y_tree(cx).has_label_containing("The vault is locked"));
+    check_masked(cx);
+}

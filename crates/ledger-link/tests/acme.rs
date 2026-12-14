@@ -295,7 +295,7 @@ impl HttpClient for Http {
             let bytes = body
                 .collect()
                 .await
-                .map_err(|e| Error::Other(e.into()))?
+                .expect("infallible byte body")
                 .to_bytes();
             let path = parts.uri.path().to_owned();
             assert_eq!(parts.uri.host(), Some("acme.test"));

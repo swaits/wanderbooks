@@ -55,14 +55,14 @@ check-shard shard:
             targets=()
             for path in crates/ledger-gui/tests/*.rs; do
                 name=$(basename "$path" .rs)
-                [[ $name == gpui_* ]] || targets+=(--test "$name")
+                [[ $name == gpui_* || $name == screens ]] || targets+=(--test "$name")
             done
             cargo test -p ledger-gui "${targets[@]}"
             ;;
         gpui)
             cargo clippy --locked -p ledger-gui --features gpui-tests --all-targets -- -D warnings
             cargo test --locked -p ledger-gui --features gpui-tests --lib ui::
-            cargo test --locked -p ledger-gui --features gpui-tests --test 'gpui_*' --test tin_copy
+            cargo test --locked -p ledger-gui --features gpui-tests --test 'gpui_*' --test screens --test tin_copy
             ;;
         cli) cargo test -p ledger-cli ;;
         rest) cargo test --workspace --exclude ledger-gui --exclude ledger-cli ;;
@@ -574,12 +574,12 @@ site-shots:
     #!/usr/bin/env bash
     set -euo pipefail
     tmp=$(mktemp -d)
-    SHOT_DIR="$tmp" SHOT_DARK=1 SHOT_LIVE=1 SHOT_ONLY=overview,pnl,cash cargo test -p ledger-gui --test screens
+    trap 'rm -rf "$tmp"' EXIT
+    SHOT_DIR="$tmp" SHOT_DARK=1 SHOT_LIVE=1 SHOT_ONLY=overview,pnl,cash cargo test --locked -p ledger-gui --features gpui-tests --test screens
     # The hero's viewer pane: taller, to sit beside the session.
-    SHOT_DIR="$tmp" SHOT_DARK=1 SHOT_LIVE=1 SHOT_ONLY=entry SHOT_ENTRY=245 SHOT_HEIGHT=1150 cargo test -p ledger-gui --test screens
+    SHOT_DIR="$tmp" SHOT_DARK=1 SHOT_LIVE=1 SHOT_ONLY=entry SHOT_ENTRY=245 SHOT_HEIGHT=1150 cargo test --locked -p ledger-gui --features gpui-tests --test screens
     for f in overview entry pnl cash; do cp "$tmp/$f.png" site/assets/; done
     rm -f site/assets/overview-dark.png
-    rm -rf "$tmp"
 
 # Assemble the website in site/dist (index.html, install.sh, assets)
 site:

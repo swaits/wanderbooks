@@ -101,7 +101,7 @@ Built 2026-10-12 (the first version): every screen above, the palette,
 history, themes, live updates (a store write reaches the view model in
 ~30 ms), receipt rendering for PDFs and images, a deterministic demo
 company (`wanderbooks gui --demo`; also the screenshot fixture), and a
-screenshot test (`SHOT_DIR=… cargo test -p ledger-gui --test screens`,
+screenshot test (`SHOT_DIR=… cargo test -p ledger-gui --features gpui-tests --test screens`,
 optionally `SHOT_BOOKS`, `SHOT_ONLY`, `SHOT_DARK`).
 
 Built since, by the "Served" plan (`plan/served.md`):

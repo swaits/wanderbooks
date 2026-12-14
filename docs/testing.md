@@ -1842,7 +1842,7 @@ holds, not a TIN from the books. The first company's people, places and bank, by
 (case-insensitive, LICENSE files aside): none. The eighteen figures from
 its books, with and without thousands separators: none.
 
-**The viewer** (the demo books, `cargo test -p ledger-gui --test screens`,
+**The viewer** (the demo books, `cargo test -p ledger-gui --features gpui-tests --test screens`,
 every page; PNGs kept outside the repo): the figures tie across pages.
 Fixed: a report's notes were drawn on one line and cut (the fixed asset
 register's explanation of its tax columns ended mid-word); they wrap over

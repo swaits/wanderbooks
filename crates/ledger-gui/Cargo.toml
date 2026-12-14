@@ -11,6 +11,14 @@ description = "Read-only, live desktop view of wanderbooks books."
 name = "ledger-gui"
 path = "src/main.rs"
 
+[features]
+# The GPUI viewer, off by default while the port from egui is under way. It
+# needs Rust 1.100 or newer (gpui-macros 0.3.0).
+gpui-ui = ["dep:gpui", "dep:gpui_platform"]
+# GPUI's headless test support, as features so that no dev-dependency brings
+# GPUI into a build that did not ask for it (the server-only build's tests).
+gpui-tests = ["gpui-ui", "gpui/test-support", "gpui_platform/test-support"]
+
 [dependencies]
 ledger-core = { path = "../ledger-core" }
 ledger-store = { path = "../ledger-store" }
@@ -43,6 +51,10 @@ zeroize = "1"
 rfd = { version = "0.17", default-features = false, features = ["xdg-portal"] }
 # The dock: a terminal emulator over a PTY (ConPTY on Windows), P11b
 alacritty_terminal = "0.26"
+# `wayland` and `x11` are not default features: without them Linux falls back
+# to a text system that draws no glyphs.
+gpui = { version = "0.3.0", optional = true }
+gpui_platform = { version = "0.3.0", features = ["wayland", "x11"], optional = true }
 
 [target.'cfg(unix)'.dependencies]
 # The dock ends a dropped session's child that ignores the hang-up (dock.rs

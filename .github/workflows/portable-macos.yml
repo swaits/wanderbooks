@@ -41,14 +41,22 @@ jobs:
       TMPDIR: /tmp
     steps:
       - uses: actions/checkout@v4
-      - name: Rust (the version mise.toml pins)
+      - name: Rust (the version mise.toml pins), for both Macs
         shell: bash
-        run: rustup toolchain install 1.100.1 --profile minimal && rustup default 1.100.1
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal && rustup default 1.100.1
+          rustup target add x86_64-apple-darwin
       - name: Room for the build
         shell: bash
         run: df -h . | tail -1
       - name: The server-only build (no viewer)
         run: cargo build -p ledger-cli --no-default-features
+      - name: GPUI viewer tests (macOS headless + offscreen Metal)
+        run: |
+          cargo test --locked -p ledger-gui --features gpui-tests --lib ui::
+          cargo test --locked -p ledger-gui --features gpui-tests --test gpui_shell --test gpui_screenshot --test tin_copy
+      - name: Intel macOS build (x86_64, with GPUI viewer)
+        run: cargo build --locked -p ledger-cli --features ledger-gui/gpui-ui --target x86_64-apple-darwin
       - name: Everything compiles
         run: cargo build --workspace --all-targets
       - name: Tests

@@ -47,7 +47,17 @@ six parts on six runners side by side (the justfile's `check_shards`:
 72 minutes on 2026-11-09). `just check` here runs the same six in turn,
 `just check-shard <part>` one of them, and the lint part fails if the
 workflow's list is not the justfile's;
-`two-user.yml` the self-host deployment's two-account check (P9a);
+`two-user.yml` the self-host deployment's two-account check (P9a).
+The portable macOS and Windows workflows check the server-only build, then
+run GPUI library, shell and taxpayer ID tests before the full workspace suite.
+macOS also renders offscreen and cross-builds for Intel. GPUI 0.3 has no
+headless renderer on Windows. Release builds still package the default
+egui viewer and exercise GPUI when tests are enabled.
+
+`just server-only` checks that neither viewer nor its windowing and graphics
+dependencies enter the server build. GPUI macros require Rust 1.100 or newer.
+The GUI manifest declares this minimum and the installer checks it.
+
 `scheduled.yml` runs the proofs, the oracle, the coverage report and floor,
 and the fuzz targets weekly. Mutation ran there in shards until 2026-10-29 (`just mutants-mcp 3/16` runs the fourth of sixteen; GitHub stops a job at six hours), and is now local only (D-59). Test timeouts are three times each run's own baseline, never under the recipe's floor, so a slower runner doesn't report false timeouts. The viewer has no mutation job. Development mutation runs are paused until the P12 max-testing pass (D-33, 2026-10-20): each unit records its targets in a **For P12** paragraph instead. Mutation testing is a local run, not a CI job (the owner, 2026-10-29, D-59): the weekly shards were removed from `scheduled.yml`, and the "weekly" in the mutation rows above is history (the 2026-10-26 run: real survivors and timeouts in every crate, the debt P12 clears).
 

@@ -55,6 +55,20 @@ if ! command -v cargo >/dev/null 2>&1; then
     fi
 fi
 
+# ledger-gui requires Rust 1.100 or newer (gpui-macros 0.3.0; crates/ledger-gui/Cargo.toml).
+rustc_ver=$(rustc --version 2>/dev/null | sed -n 's/^rustc \([0-9]*\.[0-9]*\).*/\1/p')
+rustc_major=${rustc_ver%%.*}
+rustc_minor=${rustc_ver#*.}
+if [ -z "$rustc_ver" ] || [ "$rustc_major" -lt 1 ] || { [ "$rustc_major" -eq 1 ] && [ "$rustc_minor" -lt 100 ]; }; then
+    if command -v rustup >/dev/null 2>&1; then
+        die "Needs Rust 1.100 or newer (found ${rustc_ver:-unknown}). Run: rustup update stable && rustup default stable   (then run this again)"
+    fi
+    die "Needs Rust 1.100 or newer (found ${rustc_ver:-unknown}). Install Rust from https://rustup.rs, then run this again."
+fi
+
+# Note: building with opt-in GPUI (`ledger-gui/gpui-ui`) on Linux also requires
+# pkg-config and development headers for fontconfig, freetype2, wayland, xcb,
+# libxkbcommon, and libxkbcommon-x11.
 say "Installing wanderbooks from $REPO (a few minutes, once)…"
 cargo install --locked --git "$REPO" ledger-cli
 

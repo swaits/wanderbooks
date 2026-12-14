@@ -49,6 +49,11 @@ jobs:
         run: df -h . | tail -1
       - name: The server-only build (no viewer)
         run: cargo build -p ledger-cli --no-default-features
+      - name: GPUI viewer tests (Windows headless; skips unsupported headless renderer)
+        shell: bash
+        run: |
+          cargo test --locked -p ledger-gui --features gpui-tests --lib ui::
+          cargo test --locked -p ledger-gui --features gpui-tests --test gpui_shell --test tin_copy
       - name: Everything compiles
         run: cargo build --workspace --all-targets
       - name: Tests

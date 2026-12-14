@@ -3,6 +3,11 @@
 _Folded into `docs/verification.md` by the integrator; this note is the
 unit's own record._
 
+_Historical record, written when the viewer was built with egui. Its names
+for egui files, widgets and clocks describe that viewer. The rounding and
+percent rules still hold. See "The GPUI viewer" at the end for where the
+current viewer applies them._
+
 Kernel sweep unit U9 (`plan/kernel-sweep-audit.md` section 3, "display
 rounding"). Display only: no kernel function, no Kani harness, no Lean
 theorem (the audit and `docs/proofs/README.md` say so for U9). The
@@ -126,3 +131,15 @@ no sub-line instead of a signed figure). One existing test encoded
 the old negative-base percent (`ledger-gui/tests/view_model.rs`:
 `pct_change(-100, -50)` was `Some(50.0)`); it now expects `None`,
 per the rule above.
+
+## The GPUI viewer (added at the cutover)
+
+The pages' money and percent rules are in code both viewers used:
+`fmt` (`round_display`, `compact`, `pct_change`), `pages::profit::pct`,
+`pages::capital::percent`, `pages::reports::model` (change and share
+columns) and `books`. The GPUI pages in `ui/` call these. `ui/overview` and
+`ui/profit` also call `fmt::round_display` for the figures they print.
+`ui/charts` turns `Decimal` values into pixel positions for layout, and its
+labels state figures from the `Decimal` (`fmt::compact`). The source check
+in `crates/ledger-gui/tests/display_rounding.rs` names the files it reads,
+and `ui/` is not among them.

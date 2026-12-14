@@ -51,11 +51,12 @@ workflow's list is not the justfile's;
 The portable macOS and Windows workflows check the server-only build, then
 run GPUI library, shell and taxpayer ID tests before the full workspace suite.
 macOS also renders offscreen and cross-builds for Intel. GPUI 0.3 has no
-headless renderer on Windows. Release builds still package the default
-egui viewer and exercise GPUI when tests are enabled.
+headless renderer on Windows. Release builds package the GPUI viewer.
+Headless GPUI tests need the `gpui-tests` feature of `ledger-gui`, and their
+contexts open no visible window.
 
-`just server-only` checks that neither viewer nor its windowing and graphics
-dependencies enter the server build. GPUI macros require Rust 1.100 or newer.
+`just server-only` checks that the viewer and its windowing and graphics
+dependencies stay out of the server build. GPUI macros require Rust 1.100 or newer.
 The GUI manifest declares this minimum and the installer checks it.
 
 `scheduled.yml` runs the proofs, the oracle, the coverage report and floor,
@@ -86,6 +87,12 @@ Golden review: `fixture_company.json` is hand-verified (docs/oracle.md,
 Layer 1). The van depreciation golden was replaced on 2026-10-13 by a
 hand computation (`van_schedule_is_the_hand_computed_one`) after every
 row was checked against it.
+
+The dated sections below are each unit's record as of its date. Those from
+before the GPUI cutover describe the egui viewer: its harness, painted-shape
+checks, widgets, file names and test names. They are kept as history. The
+layer table and the CI notes above, and the tests in
+`crates/ledger-gui/tests/` and `src/ui/`, describe the current viewer.
 
 ## P0 guard rails (2026-10-16)
 
@@ -5181,15 +5188,14 @@ count.
 - [P11b] `ledger-gui`: `dock::key_bytes` (the modifier parameter's arithmetic,
   the Ctrl-letter byte, the app-cursor switch, the Alt escape), `dock::color`'s
   cube and gray ramps and its bold brightening, `Session::resize`'s equality
-  early return, the panel's open/closed ids (a remembered size must not leak
-  between them), `Welcome::steps`' choice of `now` (each arm), the passphrase
+  early return, `Welcome::steps`' choice of `now` (each arm), the passphrase
   length and equality gates, the `agent_later` flag. The viewer has no
   mutation run (owner, 2026-10-18); these are for the viewer's own tests.
 - [P3 rename and defaults, P3 1099s, P3 IIF, P4b S2 to S4.5, P7] the viewer
   items (`view_model.rs`, `show.rs`, `owed_to_member`, `party_what_for`,
   `share_text`, `Filter::keeps` and its sorts and labels, `document_of`,
   `details`, `invoice_name`, `issued_copy`, `viewer discount_by` and
-  `days_overdue`, `menu.rs`'s note, `theme.rs` `font_definitions`): covered by
+  `days_overdue`, `menu.rs`'s note, `ui/theme.rs` `bundled_fonts`): covered by
   `view_model.rs`, `show.rs` and `read_only.rs`, not mutated.
 
 ### bookspec (its own repository since P13 step 6)

@@ -39,12 +39,16 @@
 //!      changes nothing. Who is connected, the Connect page and a web
 //!      assistant's request are ui/connect.rs's, read from the server's
 //!      answer only (the close warnings of 6 too).
+//!   9. What is kept is the egui viewer's (ui/preferences.rs), written
+//!      every 30 seconds, when a tab or the window closes, and when the
+//!      program quits; after the window's tabs are gone, never again.
 //! ```
 
 use super::dock::{AgentDock, DockColors, DockEvent};
 use super::kit::{self, Tone};
 use super::lifecycle::{self, Dialog, Kept, TabClose, WindowClose};
 use super::page::{self, PageCx, PageState};
+use super::preferences::{self, Company};
 use super::theme::{COMPACT_BELOW, Mode, Palette, RAIL_W, SIDEBAR_W, ui_font};
 use crate::books::Books;
 use crate::data::{Loader, Source, Update};
@@ -92,6 +96,8 @@ pub struct Tab {
     _dock_events: Option<Subscription>,
     /// Its Books menu's dialog, job and outcome (ui/owner_dialogs.rs).
     pub owner: super::owner_dialogs::OwnerUi,
+    /// What is kept of its company (ui/preferences.rs).
+    pub company: Company,
 }
 
 impl Tab {
@@ -112,6 +118,7 @@ impl Tab {
             dock: None,
             _dock_events: None,
             owner: Default::default(),
+            company: Company::default(),
         }
     }
 
@@ -119,6 +126,7 @@ impl Tab {
     /// screenshots).
     pub fn with_books(books: Arc<Books>) -> Tab {
         Tab {
+            company: Company::of_books(&books),
             source: Source {
                 data_dir: books.data_dir.clone(),
                 today: Some(books.today),
@@ -147,6 +155,7 @@ impl Tab {
         for u in updates {
             match u {
                 Update::Books(b) => {
+                    self.company.loaded(&b, &mut self.nav, &mut self.pages);
                     self.books = Some(b);
                     self.error = None;
                     self.updates += 1;
@@ -205,10 +214,14 @@ impl Tab {
         self.books.is_none() && self.error.is_none()
     }
 
-    /// The tab's title: the company's name, else its folder's.
+    /// The tab's title: the company's name (as last known until the books
+    /// load), else its folder's.
     pub fn title(&self) -> String {
         if let Some(b) = &self.books {
             return b.company_name().to_string();
+        }
+        if let Some(name) = self.company.name() {
+            return name.to_string();
         }
         self.source
             .data_dir
@@ -280,6 +293,12 @@ pub struct WbApp {
     /// The first-run page, while there are no books (ui/welcome.rs).
     welcome: Option<super::welcome::WelcomeUi>,
     _update_look: Option<gpui::Task<()>>,
+    /// The Connect page has opened by itself once, or an assistant has been
+    /// connected: kept, and never again after that (WB-app-6).
+    first_connect_done: bool,
+    /// The window has let its tabs go: nothing more is kept (INVARIANT 9).
+    shut: bool,
+    _autosave: Option<gpui::Task<()>>,
 }
 
 impl WbApp {
@@ -352,6 +371,19 @@ impl WbApp {
             .unwrap_or(Agent::Claude);
         let dock_open = kept.get("dock_open").is_some_and(|v| v == "true");
         app.kept = kept;
+        // Before anything is drawn or a dock made: the scheme and its mode.
+        let dark = matches!(
+            cx.window_appearance(),
+            gpui::WindowAppearance::Dark | gpui::WindowAppearance::VibrantDark
+        );
+        app.mode = app.navui.schemes.restore(|k| app.kept.get(k), dark);
+        app.first_connect_done = app.kept.get(crate::app::FIRST_CONNECT_KEY).is_some();
+        app._autosave = Some(preferences::autosave(cx));
+        cx.on_app_quit(|app, cx| {
+            app.save(cx);
+            async {}
+        })
+        .detach();
         match launch {
             Launch::FirstRun { root, today, state } => {
                 app.first_run = true;
@@ -415,6 +447,9 @@ impl WbApp {
             menu: super::menu::Open::None,
             welcome: None,
             _update_look: None,
+            first_connect_done: false,
+            shut: false,
+            _autosave: None,
         }
     }
 
@@ -431,6 +466,12 @@ impl WbApp {
             return i;
         }
         let mut tab = Tab::open(source, self.wake.clone());
+        tab.company = Company::restore(
+            &tab.source.data_dir,
+            &self.kept,
+            &mut tab.nav,
+            &mut tab.pages,
+        );
         if let Some(owner) = self.owner.clone() {
             let agent = self
                 .tab()
@@ -507,6 +548,8 @@ impl WbApp {
             return;
         }
         let tab = self.tabs.remove(i);
+        // As it was left, for when it is opened again.
+        tab.company.keep(&tab.nav, &tab.pages, &mut self.kept);
         if let Some(id) = crate::owner::book_id_of_dir(&tab.source.data_dir) {
             self.serving.close(&id);
         }
@@ -576,6 +619,7 @@ impl WbApp {
     /// jobs are told to stop; their docks go with the tabs.
     fn shut_down(&mut self, cx: &gpui::App) {
         self.save(cx);
+        self.shut = true;
         for t in self.tabs.drain(..) {
             t.jobs.stop();
             self.closed_jobs.push(t.jobs.watch());
@@ -659,10 +703,22 @@ impl WbApp {
         cx.notify();
     }
 
-    /// Write what is kept (INVARIANT 7): the dock as the front tab has it,
-    /// the docks' height, and, after a plain start, the open companies and
-    /// the one in front.
+    /// Write what is kept (INVARIANT 7, 9): the scheme and its filter,
+    /// each open company's page and report, the dock as the front tab has
+    /// it, the docks' height, and, after a plain start, the open companies
+    /// and the one in front.
     pub fn save(&mut self, cx: &gpui::App) {
+        if self.shut {
+            return;
+        }
+        let kept = &mut self.kept;
+        self.navui.schemes.keep(&mut |k, v| kept.set(k, v));
+        if self.first_connect_done {
+            kept.set(crate::app::FIRST_CONNECT_KEY, "1".to_string());
+        }
+        for t in &self.tabs {
+            t.company.keep(&t.nav, &t.pages, kept);
+        }
         if let Some(d) = self.tab().and_then(|t| t.dock.as_ref()) {
             let open = d.read(cx).is_open();
             self.kept.set("dock_open", open.to_string());
@@ -714,8 +770,28 @@ impl WbApp {
             any |= t.pump();
         }
         any |= self.pump_assist();
+        self.first_connect(cx);
         if any {
             cx.notify();
+        }
+    }
+
+    /// The first time a company is open and no assistant has ever been
+    /// connected, the Connect page opens by itself, once (WB-app-6).
+    fn first_connect(&mut self, cx: &mut Context<Self>) {
+        if self.first_connect_done {
+            return;
+        }
+        let front = self.tab().map(|_| self.status_of(self.active));
+        let roster = self.assist.connections.roster();
+        match crate::app::first_connect_due(roster.as_ref(), front.as_ref()) {
+            None => {}
+            Some(open) => {
+                self.first_connect_done = true;
+                if open {
+                    self.go(Route::Connect, cx);
+                }
+            }
         }
     }
 

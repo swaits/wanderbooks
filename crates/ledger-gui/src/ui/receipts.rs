@@ -14,6 +14,10 @@
 //!   2. A blob that fails verification shows its error, never a picture.
 //!   3. Nothing is read from anywhere but the books' blob store and the
 //!      thumbnail cache: no remote image is ever loaded.
+//!   4. When the books refresh, what was rendered from a file that has
+//!      changed since it was asked for is forgotten (a render still under
+//!      way too) and read, so verified, again. A file that has not changed
+//!      is not rendered again.
 //! ```
 
 use crate::jobs::{Hold, Spawner, Wake};
@@ -21,9 +25,10 @@ use crate::receipts::Rendered;
 use gpui::RenderImage;
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
+use std::time::SystemTime;
 
 /// A blob as the page draws it.
 #[derive(Clone)]
@@ -34,7 +39,46 @@ pub enum Shown {
     Failed(String),
 }
 
+/// What tells a stored file from the one rendered, without reading it:
+/// its size and times, and on Unix its identity and change time, which
+/// no one can set back. None: not there.
+type Stamp = Option<(u64, Option<SystemTime>, Option<(u64, i64, i64)>)>;
+
+fn stamp(blob: &Path) -> Stamp {
+    let m = std::fs::metadata(blob).ok()?;
+    #[cfg(unix)]
+    let id = {
+        use std::os::unix::fs::MetadataExt;
+        Some((m.ino(), m.ctime(), m.ctime_nsec()))
+    };
+    #[cfg(not(unix))]
+    let id = None;
+    Some((m.len(), m.modified().ok(), id))
+}
+
+/// The blob store's file for `sha` (docs/receipt-store.md); an id that is
+/// not a SHA-256 names no file.
+fn blob_path(root: &Path, sha: &str) -> PathBuf {
+    match (sha.get(..2), sha.get(2..4)) {
+        (Some(a), Some(b)) if sha.bytes().all(|c| c.is_ascii_hexdigit()) => {
+            root.join(a).join(b).join(sha)
+        }
+        _ => root.to_path_buf(),
+    }
+}
+
+/// One asked-for render.
+struct Cached {
+    shown: Shown,
+    blob: PathBuf,
+    /// The file as it was before the render read it.
+    stamp: Stamp,
+    /// The job whose answer this takes.
+    ticket: u64,
+}
+
 struct Job {
+    ticket: u64,
     sha: String,
     mime: String,
     root: PathBuf,
@@ -43,6 +87,7 @@ struct Job {
 }
 
 struct Done {
+    ticket: u64,
     sha: String,
     thumb: bool,
     result: Result<Rendered, String>,
@@ -50,8 +95,9 @@ struct Done {
 
 #[derive(Default)]
 struct Inner {
-    full: HashMap<String, Shown>,
-    thumbs: HashMap<String, Shown>,
+    full: HashMap<String, Cached>,
+    thumbs: HashMap<String, Cached>,
+    tickets: u64,
     queues: Option<(Sender<Job>, Sender<Job>)>,
     done: Option<Receiver<Done>>,
     spawner: Option<Spawner>,
@@ -86,6 +132,15 @@ impl Receipts {
         i.thumbs.clear();
     }
 
+    /// The books refreshed: forget what came from a file that has changed
+    /// since (INVARIANT 4). The next draw asks for it again.
+    pub(super) fn refresh(&mut self) {
+        let i = self.0.get_mut();
+        for map in [&mut i.full, &mut i.thumbs] {
+            map.retain(|_, c| stamp(&c.blob) == c.stamp);
+        }
+    }
+
     /// A blob rendered in full, starting it if needed.
     pub fn full(&self, sha: &str, mime: &str, root: PathBuf) -> Shown {
         self.ask(sha, mime, root, false)
@@ -99,12 +154,17 @@ impl Receipts {
     fn ask(&self, sha: &str, mime: &str, root: PathBuf, thumb: bool) -> Shown {
         let mut i = self.0.borrow_mut();
         let have = if thumb { &i.thumbs } else { &i.full };
-        if let Some(s) = have.get(sha) {
-            return s.clone();
+        if let Some(c) = have.get(sha) {
+            return c.shown.clone();
         }
         i.start();
+        i.tickets += 1;
+        let ticket = i.tickets;
         let dir = i.thumb_dir.clone();
+        let blob = blob_path(&root, sha);
+        let stamp = stamp(&blob);
         let job = Job {
+            ticket,
             sha: sha.to_string(),
             mime: mime.to_string(),
             root,
@@ -120,7 +180,13 @@ impl Receipts {
             Shown::Failed("the viewer could not start a renderer".into())
         };
         let map = if thumb { &mut i.thumbs } else { &mut i.full };
-        map.insert(sha.to_string(), state.clone());
+        let cached = Cached {
+            shown: state.clone(),
+            blob,
+            stamp,
+            ticket,
+        };
+        map.insert(sha.to_string(), cached);
         state
     }
 
@@ -139,7 +205,10 @@ impl Receipts {
                 Err(e) => Shown::Failed(e),
             };
             let map = if d.thumb { &mut i.thumbs } else { &mut i.full };
-            map.insert(d.sha, state);
+            // A forgotten render's late answer is dropped.
+            if let Some(c) = map.get_mut(&d.sha).filter(|c| c.ticket == d.ticket) {
+                c.shown = state;
+            }
         }
         any
     }
@@ -150,7 +219,7 @@ impl Receipts {
         i.full
             .values()
             .chain(i.thumbs.values())
-            .any(|s| matches!(s, Shown::Loading))
+            .any(|c| matches!(c.shown, Shown::Loading))
     }
 }
 
@@ -210,6 +279,7 @@ fn workers(
                     .unwrap_or_else(|_| Err("the renderer crashed on this file".into()));
                 if done_tx
                     .send(Done {
+                        ticket: job.ticket,
                         sha: job.sha,
                         thumb: job.thumb.is_some(),
                         result,

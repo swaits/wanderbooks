@@ -939,7 +939,7 @@ pub(crate) fn insert_attestation(
             run,
             a.by,
             a.at,
-            crate::meta::method_json(&a.method).to_string(),
+            crate::journal::canonical_json(&crate::meta::method_json(&a.method)),
             amount,
             date,
             dis,

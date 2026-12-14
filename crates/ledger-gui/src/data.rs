@@ -1,11 +1,12 @@
 //! The live loader. A background thread owns the read-only [`Snapshot`],
 //! watches the data directory, and on every change applies the new journal
-//! lines and sends a fresh [`Books`] to the UI, then asks for a repaint.
+//! lines and sends a fresh [`Books`] to the UI, then wakes it ([`Wake`]).
 //! A change made by the agent in another window shows up within a frame or
 //! two. Filesystem events are the trigger; a slow poll backs them up in case
 //! an event is missed (network drives, odd editors).
 
 use crate::books::{Books, Integrity};
+use crate::jobs::Wake;
 use chrono::NaiveDate;
 use ledger_config::BooksSettings;
 use ledger_store::{Snapshot, StoreError};
@@ -118,13 +119,13 @@ impl Drop for Loader {
 
 impl Loader {
     /// A loader that no tab owns (tests, one-shot tools).
-    pub fn spawn(source: Source, ctx: egui::Context) -> Loader {
-        Self::spawn_in(source, ctx, &crate::jobs::Spawner::default())
+    pub fn spawn(source: Source, wake: Wake) -> Loader {
+        Self::spawn_in(source, wake, &crate::jobs::Spawner::default())
     }
 
     /// A loader whose thread is one of a tab's: counted in `jobs` until it
     /// has ended (jobs.rs INVARIANT 1).
-    pub fn spawn_in(source: Source, ctx: egui::Context, jobs: &crate::jobs::Spawner) -> Loader {
+    pub fn spawn_in(source: Source, wake_ui: Wake, jobs: &crate::jobs::Spawner) -> Loader {
         let ticket = jobs.ticket("books-loader", crate::jobs::Hold::Free);
         let presence: PresenceSlot = Arc::default();
         let thread_presence = presence.clone();
@@ -145,7 +146,7 @@ impl Loader {
                 let _ends = ends;
                 run(
                     source,
-                    ctx,
+                    wake_ui,
                     tx,
                     &stop,
                     &thread_presence,
@@ -237,7 +238,7 @@ pub fn settings(snap: &Snapshot) -> BooksSettings {
 #[allow(clippy::too_many_arguments)]
 fn run(
     source: Source,
-    ctx: egui::Context,
+    wake_ui: Wake,
     tx: Sender<Update>,
     gone: &std::sync::atomic::AtomicBool,
     presence: &PresenceSlot,
@@ -248,7 +249,7 @@ fn run(
     let gone = || gone.load(std::sync::atomic::Ordering::SeqCst);
     let send = |u: Update| {
         let _ = tx.send(u);
-        ctx.request_repaint();
+        wake_ui();
     };
     // Gone is looked at before every try and between the phases of a load
     // (the load itself, the picture built from it, the send): a tab closed

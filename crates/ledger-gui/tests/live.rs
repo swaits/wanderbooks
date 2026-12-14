@@ -8,6 +8,8 @@ use ledger_core::{AccountType, Currency, Money, Side};
 use ledger_gui::data::{Loader, Source, Update};
 use ledger_store::Store;
 use rust_decimal::Decimal;
+use std::sync::mpsc::{channel, sync_channel};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 /// A test's dir, removed when the test ends, pass or panic.
@@ -38,13 +40,12 @@ fn a_change_in_another_process_shows_up_live() {
     ledger_store::ops::prepare(&data).unwrap();
     assert!(!ledger_store::ops::viewer_open(&data));
 
-    let ctx = egui::Context::default();
     let loader = Loader::spawn(
         Source {
             data_dir: data.clone(),
             today: NaiveDate::from_ymd_opt(2026, 10, 12),
         },
-        ctx,
+        Arc::new(|| {}),
     );
     let first = match loader.wait(Duration::from_secs(10)) {
         Some(Update::Books(b)) => b,
@@ -141,7 +142,7 @@ fn a_setting_changed_while_it_runs_is_followed() {
             data_dir: data.clone(),
             today: NaiveDate::from_ymd_opt(2026, 10, 12),
         },
-        egui::Context::default(),
+        Arc::new(|| {}),
     );
     match loader.wait(Duration::from_secs(10)) {
         Some(Update::Books(b)) => assert_ne!(b.settings.company.name, "Beside Co"),
@@ -191,7 +192,7 @@ fn a_loader_whose_books_cant_be_read_tries_no_more_once_it_is_dropped() {
             data_dir: data,
             today: NaiveDate::from_ymd_opt(2026, 10, 12),
         },
-        egui::Context::default(),
+        Arc::new(|| {}),
         &jobs.spawner(),
     );
     let watch = loader.watch();
@@ -236,7 +237,7 @@ fn a_dropped_loader_lets_go_of_its_presence_at_once() {
             data_dir: data.clone(),
             today: NaiveDate::from_ymd_opt(2026, 10, 12),
         },
-        egui::Context::default(),
+        Arc::new(|| {}),
     );
     assert!(matches!(
         loader.wait(Duration::from_secs(30)),
@@ -255,4 +256,50 @@ fn a_dropped_loader_lets_go_of_its_presence_at_once() {
         !ledger_store::ops::viewer_open(&data),
         "a dropped loader still holds the books' presence"
     );
+}
+
+/// The loader wakes after each update, and the update is there to be read
+/// when it does: the first books, the books after a change, and the error of
+/// books that can't be read.
+#[test]
+fn the_loader_wakes_once_each_update_is_there_to_read() {
+    let limit = Duration::from_secs(30);
+    let dir = std::env::temp_dir().join(format!("ledger-gui-live-wake-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let _cleanup = TestDir(dir.clone());
+    let data = dir.join("books-data");
+    drop(Store::create(&data, Currency::USD).unwrap());
+    for (books, readable) in [(data.clone(), true), (dir.join("not-there"), false)] {
+        // The wake holds the loader's thread until it has been looked at, so
+        // an update sent after the wake would not be seen.
+        let (woke_tx, woke_rx) = channel();
+        let (seen_tx, seen_rx) = sync_channel::<()>(0);
+        let seen_rx = Mutex::new(seen_rx);
+        let loader = Loader::spawn(
+            Source {
+                data_dir: books,
+                today: NaiveDate::from_ymd_opt(2026, 10, 12),
+            },
+            Arc::new(move || {
+                let _ = woke_tx.send(());
+                let _ = seen_rx.lock().unwrap().recv();
+            }),
+        );
+        let woken = || {
+            woke_rx.recv_timeout(limit).expect("no wake");
+            let updates = loader.poll();
+            let _ = seen_tx.send(());
+            updates
+        };
+        if !readable {
+            assert!(matches!(woken()[..], [Update::Error(_)]));
+            continue;
+        }
+        assert!(matches!(woken()[..], [Update::Books(_)]));
+        Store::open(&data)
+            .unwrap()
+            .add_account("1000", "Checking", AccountType::Asset, None, false)
+            .unwrap();
+        assert!(matches!(woken()[..], [Update::Books(_)]));
+    }
 }

@@ -190,7 +190,9 @@ impl CompanyView {
     pub fn open(ctx: &egui::Context, source: Source) -> Self {
         let mut view = Self::bare(key_of(&source.data_dir), Some(source.data_dir.clone()), ctx);
         view.receipts.thumb_dir = crate::receipts::thumb_dir();
-        view.loader = Some(Loader::spawn_in(source, ctx.clone(), &view.jobs.spawner()));
+        let repaint = ctx.clone();
+        let wake = Arc::new(move || repaint.request_repaint());
+        view.loader = Some(Loader::spawn_in(source, wake, &view.jobs.spawner()));
         view
     }
 

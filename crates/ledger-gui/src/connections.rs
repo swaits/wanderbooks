@@ -34,9 +34,9 @@
 //!   5. Nothing here holds a token's text: the server never sends one.
 //! ```
 
+use crate::jobs::Wake;
 use crate::owner::{Assistant, LastCall, Owner, Roster, TokenRow, WebApproval, WebRequest};
 use chrono::{DateTime, Utc};
-use egui_phosphor::regular as icon;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -46,6 +46,10 @@ pub const POLL: Duration = Duration::from_secs(2);
 /// How old an answer may be and still be believed (INVARIANT 2): a few
 /// polls, and the time a slow request is allowed.
 pub const STALE: Duration = Duration::from_secs(15);
+
+/// The Phosphor font's plugs apart and plugs together ([`Link::glyph`]).
+const PLUGS: &str = "\u{EB56}";
+const PLUGS_CONNECTED: &str = "\u{EB5A}";
 
 /// Whether an assistant is connected to a company, and whether it is
 /// working (INVARIANT 1).
@@ -68,8 +72,8 @@ impl Link {
     pub fn glyph(self) -> Option<&'static str> {
         match self {
             Link::Unknown => None,
-            Link::None => Some(icon::PLUGS),
-            Link::Connected => Some(icon::PLUGS_CONNECTED),
+            Link::None => Some(PLUGS),
+            Link::Connected => Some(PLUGS_CONNECTED),
             Link::Working => None,
         }
     }
@@ -440,31 +444,33 @@ impl Connections {
 
     /// Ask the server who is connected, if it is time and no request is
     /// out (INVARIANT 2); `force` asks as soon as none is out. Returns at
-    /// once; the answer is read with [`Connections::roster`].
-    pub fn poll(&self, ctx: &egui::Context, owner: &Arc<dyn Owner>, force: bool) {
+    /// once; the answer is read with [`Connections::roster`], and `wake` is
+    /// called when one has come. What is returned is how long from now the
+    /// caller is to look again (it calls this then, woken or not).
+    #[must_use = "the caller has to look again after this long"]
+    pub fn poll(&self, owner: &Arc<dyn Owner>, force: bool, wake: Wake) -> Duration {
         {
             let mut s = lock(&self.shared);
             let due = s.last_begun.is_none_or(|t| t.elapsed() >= POLL);
             if s.in_flight || !(due || force) {
-                ctx.request_repaint_after(POLL);
-                return;
+                return POLL;
             }
             s.in_flight = true;
             s.last_begun = Some(Instant::now());
         }
-        let (shared, owner, ctx2) = (self.shared.clone(), owner.clone(), ctx.clone());
+        let (shared, owner) = (self.shared.clone(), owner.clone());
         let spawned = std::thread::Builder::new()
             .name("connections".into())
             .spawn(move || {
                 let _done = Done(shared.clone());
                 let answer = owner.serve_roster();
                 lock(&shared).answer = Some((Instant::now(), answer));
-                ctx2.request_repaint();
+                wake();
             });
         if spawned.is_err() {
             lock(&self.shared).in_flight = false;
         }
-        ctx.request_repaint_after(POLL);
+        POLL
     }
 
     /// The latest answer, if it is one the server gave and is not stale
@@ -585,5 +591,76 @@ impl Connections {
             Link::Connected
         };
         status
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::owner::{Agent, RestorePlan, Secret};
+    use std::sync::mpsc::{channel, sync_channel};
+
+    /// A server that answers the sessions request with a failure.
+    struct Down;
+
+    impl Owner for Down {
+        fn serve_roster(&self) -> Result<Roster, String> {
+            Err("the server is gone".into())
+        }
+        fn new_books(&self, _: &str, _: &str) -> Result<String, String> {
+            Err("not here".into())
+        }
+        fn back_up_now(&self, _: &str) -> Result<Vec<String>, String> {
+            Err("not here".into())
+        }
+        fn plan_restore(
+            &self,
+            _: &str,
+            _: Option<String>,
+            _: bool,
+            _: Option<Secret>,
+        ) -> Result<RestorePlan, String> {
+            Err("not here".into())
+        }
+        fn restore(&self, _: &RestorePlan) -> Result<Vec<String>, String> {
+            Err("not here".into())
+        }
+        fn connect(&self, _: Agent, _: &str) -> Result<Vec<String>, String> {
+            Err("not here".into())
+        }
+        fn upgrade_format(&self, _: &str, _: &str) -> Result<Vec<String>, String> {
+            Err("not here".into())
+        }
+    }
+
+    #[test]
+    fn a_request_wakes_once_its_answer_is_there_and_says_when_to_look_again() {
+        let limit = Duration::from_secs(30);
+        // The wake holds the request's thread until it has been looked at,
+        // so an answer stored after the wake would not be seen.
+        let (woke_tx, woke_rx) = channel();
+        let (seen_tx, seen_rx) = sync_channel::<()>(0);
+        let seen_rx = Mutex::new(seen_rx);
+        let wake: Wake = Arc::new(move || {
+            woke_tx.send(()).unwrap();
+            let _ = seen_rx.lock().unwrap().recv();
+        });
+        let owner: Arc<dyn Owner> = Arc::new(Down);
+        let c = Connections::new();
+        assert_eq!(c.poll(&owner, false, wake.clone()), POLL);
+        woke_rx.recv_timeout(limit).expect("no wake");
+        assert_eq!(c.trouble().as_deref(), Some("the server is gone"));
+        seen_tx.send(()).unwrap();
+        assert!(c.wait_idle(limit));
+        // Not due yet: nothing is asked, and the caller still looks again.
+        assert_eq!(c.poll(&owner, false, wake), POLL);
+        assert!(!c.is_asking());
+        assert!(woke_rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn the_glyphs_are_the_fonts_plugs() {
+        assert_eq!(PLUGS, egui_phosphor::regular::PLUGS);
+        assert_eq!(PLUGS_CONNECTED, egui_phosphor::regular::PLUGS_CONNECTED);
     }
 }

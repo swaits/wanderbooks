@@ -94,6 +94,7 @@ use crate::theme::{self, pal};
 use egui::{Frame, RichText, Ui};
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 pub use crate::company::{COMPACT_BELOW, PageState, Shell};
 use crate::company::{kept_scope_of, path_hash};
@@ -708,7 +709,9 @@ impl App {
             return;
         }
         if let Some(owner) = self.serving.owner() {
-            self.connections.poll(ctx, &owner, refresh);
+            let repaint = ctx.clone();
+            let wake = Arc::new(move || repaint.request_repaint());
+            ctx.request_repaint_after(self.connections.poll(&owner, refresh, wake));
         }
     }
 

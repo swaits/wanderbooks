@@ -213,7 +213,6 @@ fn the_books_menu_hands_each_action_to_the_owner_and_writes_nothing(cx: &mut gpu
     use ledger_gui::nav::Route;
     use ledger_gui::ui::owner_dialogs::OwnerDialog;
 
-    let _no_dock = ledger_gui::dock::pretend_not_offered();
     let f = Arc::new(Fake::default());
     let (_dir, book) = books(true);
     let before = files(&book);
@@ -233,16 +232,21 @@ fn the_books_menu_hands_each_action_to_the_owner_and_writes_nothing(cx: &mut gpu
     gpui_support::click(cx, "books-menu");
     gpui_support::click(cx, "owner-connect");
     assert_eq!(f.asked().len(), 1);
-    assert!(
-        gpui_support::a11y_tree(cx).has_label_containing("Connect an assistant"),
-        "menu item responds without asking the owner"
-    );
-    view.update(cx, |app, cx| app.go(Route::Connect, cx));
-    cx.run_until_parked();
     assert_eq!(gpui_support::route(&view, cx), Route::Connect);
     gpui_support::require_bounds(cx, "connect-claude");
     gpui_support::require_bounds(cx, "connect-codex");
     assert_eq!(f.asked().len(), 1);
+
+    view.read_with(cx, |app, cx| {
+        if let Some(dock) = &app.tab().unwrap().dock {
+            assert!(
+                !dock.read(cx).is_open(),
+                "Connect must leave the dock closed"
+            );
+        }
+    });
+    gpui_support::mouse_back(cx, "page-scroll");
+    assert_eq!(gpui_support::route(&view, cx), Route::Overview);
 
     // New books: asked for, then made.
     gpui_support::click(cx, "books-menu");

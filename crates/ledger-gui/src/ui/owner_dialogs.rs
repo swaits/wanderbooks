@@ -701,17 +701,7 @@ pub fn choose(app: &mut WbApp, item: Item, cx: &mut Context<WbApp>) {
                 app.tab_mut().expect("a tab").owner.dialog = OwnerDialog::Upgrade(Box::new(form));
             }
         }
-        Item::Connect => {
-            // The Connect page is not drawn by the GPUI viewer yet: the
-            // dock (bottom of the window) runs and connects an assistant.
-            if let Some(d) = t.dock.clone() {
-                d.update(cx, |d, cx| d.set_open(true, cx));
-            }
-            t.owner.done = Some((
-                "Connect an assistant".into(),
-                Ok(vec!["The assistant panel along the bottom of the window runs Claude Code or Codex in these books.".into()]),
-            ));
-        }
+        Item::Connect => app.go(crate::nav::Route::Connect, cx),
         Item::SaveBackup => {
             let name = format!(
                 "{}-{}.{}",

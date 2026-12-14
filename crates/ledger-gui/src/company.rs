@@ -1136,7 +1136,7 @@ impl CompanyView {
         changed
     }
 
-    /// What a person expects to come back to ([`write_kept`]).
+    /// What a person expects to come back to (`write_kept`).
     pub fn keep(&self, set: &mut dyn FnMut(&str, String)) {
         let r = &self.state.reports;
         write_kept(
@@ -1215,7 +1215,7 @@ pub(crate) fn write_kept(
     }
 }
 
-/// What [`write_kept`] wrote: each thing that is there and understood.
+/// What `write_kept` wrote: each thing that is there and understood.
 #[derive(Default)]
 pub(crate) struct KeptView {
     pub(crate) page: Option<Route>,

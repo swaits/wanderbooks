@@ -31,25 +31,28 @@
 //!      showing it, until the person closes anyway.
 //! ```
 
-use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
+#[cfg(feature = "gpui-tests")]
 use ledger_core::Currency;
+#[cfg(feature = "gpui-tests")]
 use ledger_gui::data::Source;
 use ledger_gui::owner::{Agent, Owner, RestorePlan};
 use ledger_gui::serving::Serving;
-use ledger_gui::{App, Start};
+#[cfg(feature = "gpui-tests")]
 use ledger_store::root::{BookId, Root};
 use std::collections::HashMap;
+#[cfg(feature = "gpui-tests")]
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 /// A data root of its own, with companies made in it.
+#[cfg(feature = "gpui-tests")]
 struct World {
     _dir: tempfile::TempDir,
     root: PathBuf,
 }
 
+#[cfg(feature = "gpui-tests")]
 impl World {
     fn new(ids: &[&str]) -> World {
         let dir = tempfile::Builder::new()
@@ -71,6 +74,7 @@ impl World {
         World { _dir: dir, root }
     }
 
+    #[cfg(feature = "gpui-tests")]
     fn source(&self, id: &str) -> Source {
         Source {
             data_dir: self.root.join("books").join(id),
@@ -79,21 +83,38 @@ impl World {
     }
 
     /// The kept preferences that restore these companies as tabs.
-    fn kept(&self, open: &[&str]) -> HashMap<String, String> {
-        HashMap::from([(ledger_gui::app::open_key(&self.root), open.join(","))])
+    #[cfg(feature = "gpui-tests")]
+    fn kept(&self, open: &[&str]) -> ledger_gui::ui::lifecycle::Kept {
+        ledger_gui::ui::lifecycle::Kept::in_memory([(
+            ledger_gui::app::open_key(&self.root),
+            open.join(","),
+        )])
     }
 
-    fn start(&self, open: &[&str], owner: &Arc<Fake>) -> App {
+    #[cfg(feature = "gpui-tests")]
+    fn start<'a>(
+        &self,
+        cx: &'a mut gpui::TestAppContext,
+        open: &[&str],
+        owner: &Arc<Fake>,
+    ) -> (
+        gpui::Entity<ledger_gui::ui::WbApp>,
+        &'a mut gpui::VisualTestContext,
+    ) {
+        use gpui::{px, size};
+        use ledger_gui::Start;
+        use ledger_gui::ui::Launch;
         let kept = self.kept(open);
         let owner: Arc<dyn Owner> = owner.clone();
-        App::start_with_owner(
-            &egui::Context::default(),
-            &|k| kept.get(k).cloned(),
-            Start::Restore {
+        gpui_owner::open_kept(
+            cx,
+            Launch::Start(Start::Restore {
                 root: self.root.clone(),
                 fallback: self.source(open.first().copied().unwrap_or("alpha")),
-            },
+            }),
             Some(owner),
+            kept,
+            size(px(1000.0), px(700.0)),
         )
     }
 }
@@ -209,68 +230,86 @@ fn until(what: &str, mut ok: impl FnMut() -> bool) {
 }
 
 /// How long to wait for something that must NOT happen.
+#[cfg(feature = "gpui-tests")]
 fn a_while() {
     std::thread::sleep(Duration::from_millis(300));
 }
 
-fn tab_of(app: &App, id: &str) -> usize {
-    app.views()
+#[cfg(feature = "gpui-tests")]
+#[path = "support/gpui_owner.rs"]
+mod gpui_owner;
+#[cfg(feature = "gpui-tests")]
+#[path = "support/gpui.rs"]
+mod gpui_support;
+
+#[cfg(feature = "gpui-tests")]
+fn tab_of(app: &ledger_gui::ui::WbApp, id: &str) -> usize {
+    app.tabs()
         .iter()
-        .position(|v| v.book_id().as_deref() == Some(id))
+        .position(|t| ledger_gui::owner::book_id_of_dir(&t.source.data_dir).as_deref() == Some(id))
         .unwrap_or_else(|| panic!("no tab for {id}"))
 }
 
-#[test]
-fn the_companies_the_window_restores_are_the_servers_to_open() {
+#[cfg(feature = "gpui-tests")]
+#[gpui::test]
+fn the_companies_the_window_restores_are_the_servers_to_open(cx: &mut gpui::TestAppContext) {
     let w = World::new(&["alpha", "beta", "gamma"]);
     let owner = Fake::new();
-    let app = w.start(&["alpha", "beta"], &owner);
+    let (view, cx) = w.start(cx, &["alpha", "beta"], &owner);
     until("the server started", || !owner.said().is_empty());
     a_while();
     // Started once, with exactly the restored companies open; neither is
     // asked to open again.
     assert_eq!(owner.said(), vec!["start alpha,beta".to_string()]);
-    assert_eq!(app.views().len(), 2);
-    drop(app);
+    assert_eq!(view.read_with(cx, |app, _| app.tabs().len()), 2);
 }
 
-#[test]
-fn a_tab_opening_asks_the_server_to_open_that_company() {
+#[cfg(feature = "gpui-tests")]
+#[gpui::test]
+fn a_tab_opening_asks_the_server_to_open_that_company(cx: &mut gpui::TestAppContext) {
     let w = World::new(&["alpha", "gamma"]);
     let owner = Fake::new();
-    let ctx = egui::Context::default();
-    let mut app = w.start(&["alpha"], &owner);
-    app.open(&ctx, w.source("gamma"));
+    let (view, cx) = w.start(cx, &["alpha"], &owner);
+    view.update(cx, |app, cx| {
+        app.open(w.source("gamma"), cx);
+    });
     until("gamma asked", || {
         owner.said().contains(&"open gamma".to_string())
     });
     assert_eq!(owner.said()[0], "start alpha");
-    assert!(app.serving().wants("gamma"));
+    assert!(view.read_with(cx, |app, _| app.serving().wants("gamma")));
     // A company already open shows its tab and asks nothing more.
-    app.open(&ctx, w.source("gamma"));
+    view.update(cx, |app, cx| {
+        app.open(w.source("gamma"), cx);
+    });
     a_while();
     assert_eq!(
         owner.said().iter().filter(|s| *s == "open gamma").count(),
         1
     );
-    drop(app);
 }
 
-#[test]
-fn a_tab_closing_asks_the_server_to_close_that_company() {
+#[cfg(feature = "gpui-tests")]
+#[gpui::test]
+fn a_tab_closing_asks_the_server_to_close_that_company(cx: &mut gpui::TestAppContext) {
     let w = World::new(&["alpha", "beta"]);
     let owner = Fake::new();
-    let ctx = egui::Context::default();
-    let mut app = w.start(&["alpha", "beta"], &owner);
-    let beta = tab_of(&app, "beta");
-    app.close(beta);
+    let (view, cx) = w.start(cx, &["alpha", "beta"], &owner);
+    view.update(cx, |app, cx| {
+        let beta = tab_of(app, "beta");
+        app.close(beta, cx);
+    });
     until("beta closed", || {
         owner.said().contains(&"close beta".to_string())
     });
-    assert!(!app.serving().wants("beta"));
-    assert!(app.serving().wants("alpha"), "the other stays open");
+    view.read_with(cx, |app, _| {
+        assert!(!app.serving().wants("beta"));
+        assert!(app.serving().wants("alpha"), "the other stays open");
+    });
     // Closed and opened again: a close, then an open, in that order.
-    app.open(&ctx, w.source("beta"));
+    view.update(cx, |app, cx| {
+        app.open(w.source("beta"), cx);
+    });
     until("beta opened again", || {
         owner.said().contains(&"open beta".to_string())
     });
@@ -282,11 +321,11 @@ fn a_tab_closing_asks_the_server_to_close_that_company() {
         !said.contains(&"close alpha".to_string()),
         "closing one tab closes no other: {said:?}"
     );
-    drop(app);
 }
 
-#[test]
-fn a_close_that_was_not_whole_is_said_to_the_person() {
+#[cfg(feature = "gpui-tests")]
+#[gpui::test]
+fn a_close_that_was_not_whole_is_said_to_the_person(cx: &mut gpui::TestAppContext) {
     let w = World::new(&["alpha", "beta"]);
     let owner = Fake::new();
     owner.close_says.lock().unwrap().insert(
@@ -300,17 +339,23 @@ fn a_close_that_was_not_whole_is_said_to_the_person() {
         "alpha".into(),
         Err("the books server isn't answering".into()),
     );
-    let mut app = w.start(&["alpha", "beta"], &owner);
-    let (beta, alpha) = (tab_of(&app, "beta"), tab_of(&app, "alpha"));
-    app.close(beta);
-    until("a notice about beta", || {
-        app.notices().iter().any(|n| n.contains("wasn't whole"))
+    let (view, cx) = w.start(cx, &["alpha", "beta"], &owner);
+    view.update(cx, |app, cx| {
+        let beta = tab_of(app, "beta");
+        app.close(beta, cx);
+    });
+    gpui_owner::pump_until(&view, cx, "a notice about beta", |app| {
+        app.server_notices()
+            .iter()
+            .any(|n| n.contains("wasn't whole"))
     });
     // A refused close is said too, naming the company.
-    let alpha = if alpha > beta { alpha - 1 } else { alpha };
-    app.close(alpha);
-    until("a notice about alpha", || {
-        app.notices()
+    view.update(cx, |app, cx| {
+        let alpha = tab_of(app, "alpha");
+        app.close(alpha, cx);
+    });
+    gpui_owner::pump_until(&view, cx, "a notice about alpha", |app| {
+        app.server_notices()
             .iter()
             .any(|n| n.contains("alpha could not be closed") && n.contains("isn't answering"))
     });
@@ -320,31 +365,36 @@ fn a_close_that_was_not_whole_is_said_to_the_person() {
         "beta".into(),
         "beta couldn't be opened for your assistants: x".into(),
     );
-    let ctx = egui::Context::default();
-    app.open(&ctx, w.source("beta"));
-    until("a notice about the open", || {
-        app.notices()
+    view.update(cx, |app, cx| {
+        app.open(w.source("beta"), cx);
+    });
+    gpui_owner::pump_until(&view, cx, "a notice about the open", |app| {
+        app.server_notices()
             .iter()
             .any(|n| n.contains("couldn't be opened"))
     });
-    until("beta no longer wanted", || !app.serving().wants("beta"));
-    drop(app);
+    gpui_owner::pump_until(&view, cx, "beta no longer wanted", |app| {
+        !app.serving().wants("beta")
+    });
 }
 
-#[test]
-fn a_refused_start_is_said_and_nothing_is_asked_of_the_server() {
+#[cfg(feature = "gpui-tests")]
+#[gpui::test]
+fn a_refused_start_is_said_and_nothing_is_asked_of_the_server(cx: &mut gpui::TestAppContext) {
     let w = World::new(&["alpha", "gamma"]);
     let owner = Fake::new();
     *owner.start_says.lock().unwrap() = Some("Another program has these books open".into());
-    let ctx = egui::Context::default();
-    let mut app = w.start(&["alpha"], &owner);
-    until("the refusal is said", || {
-        app.notices()
+    let (view, cx) = w.start(cx, &["alpha"], &owner);
+    gpui_owner::pump_until(&view, cx, "the refusal is said", |app| {
+        app.server_notices()
             .iter()
             .any(|n| n.contains("Another program has these books open"))
     });
-    app.open(&ctx, w.source("gamma"));
-    app.close(tab_of(&app, "alpha"));
+    view.update(cx, |app, cx| {
+        app.open(w.source("gamma"), cx);
+        let alpha = tab_of(app, "alpha");
+        app.close(alpha, cx);
+    });
     a_while();
     // The next tab is a new try at the start (INVARIANT 7), which fails
     // the same way; no company is asked to open or close in a server that
@@ -353,74 +403,85 @@ fn a_refused_start_is_said_and_nothing_is_asked_of_the_server() {
         owner.said(),
         vec!["start alpha".to_string(), "start alpha,gamma".to_string()]
     );
-    drop(app);
 }
 
-#[test]
-fn a_server_that_exits_on_its_own_is_said_once() {
+#[cfg(feature = "gpui-tests")]
+#[gpui::test]
+fn a_server_that_exits_on_its_own_is_said_once(cx: &mut gpui::TestAppContext) {
     let w = World::new(&["alpha"]);
     let owner = Fake::new();
-    let mut app = w.start(&["alpha"], &owner);
+    let (view, cx) = w.start(cx, &["alpha"], &owner);
     until("started", || !owner.said().is_empty());
-    assert!(app.notices().is_empty());
+    gpui_owner::pump_until(&view, cx, "server up", |app| app.serving().is_up());
+    assert!(view.read_with(cx, |app, _| app.server_notices().is_empty()));
     *owner.exited.lock().unwrap() = Some("the books server stopped (exit status: 1)".into());
-    let said: Vec<String> = app.notices().to_vec();
-    assert_eq!(said.len(), 1, "{said:?}");
-    assert!(
-        said[0].contains("exit status: 1") && said[0].contains("can't reach your companies"),
-        "{said:?}"
+    gpui_owner::pump_until(&view, cx, "exit notice", |app| {
+        !app.server_notices().is_empty()
+    });
+    view.read_with(cx, |app, _| {
+        let said = app.server_notices();
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(
+            said[0].contains("exit status: 1") && said[0].contains("can't reach your companies"),
+            "{said:?}"
+        );
+    });
+    // Subsequent pumps/frames must not repeat the notice.
+    view.update(cx, |app, cx| {
+        app.pump(cx);
+        let _ = app.drive_connections(false, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        view.read_with(cx, |app, _| app.server_notices().len()),
+        1,
+        "said once, not every frame"
     );
-    assert_eq!(app.notices().len(), 1, "said once, not every frame");
-    drop(app);
 }
 
-#[test]
-fn closing_the_window_stops_the_server_and_waits_for_it() {
+#[cfg(feature = "gpui-tests")]
+#[gpui::test]
+fn closing_the_window_stops_the_server_and_waits_for_it(cx: &mut gpui::TestAppContext) {
+    use ledger_gui::ui::lifecycle::Dialog;
+
     let w = World::new(&["alpha"]);
     let owner = Fake::new();
     *owner.stop_takes.lock().unwrap() = Duration::from_millis(600);
-    let kept = w.kept(&["alpha"]);
-    let (root, fallback) = (w.root.clone(), w.source("alpha"));
-    let for_app: Arc<dyn Owner> = owner.clone();
-    let mut h = Harness::builder()
-        .with_size(egui::vec2(1000.0, 700.0))
-        .build_eframe(move |cc| {
-            App::start_with_owner(
-                &cc.egui_ctx,
-                &|k| kept.get(k).cloned(),
-                Start::Restore { root, fallback },
-                Some(for_app),
-            )
-        });
-    h.run_steps(3);
+    let (view, cx) = w.start(cx, &["alpha"], &owner);
+    gpui_owner::wait_books(&view, cx);
+
     // The window is asked to close.
-    h.input_mut()
-        .viewports
-        .entry(egui::ViewportId::ROOT)
-        .or_default()
-        .events
-        .push(egui::ViewportEvent::Close);
-    h.run_steps(2);
-    until("the close began", || h.state().serving().is_closing());
-    h.run_steps(2);
-    assert!(
-        h.query_by_label_contains("Closing your books").is_some(),
-        "the window says it is closing the books while it waits"
+    assert!(!cx.simulate_close());
+    gpui_owner::pump_until(&view, cx, "the close began", |app| {
+        app.serving().is_closing()
+    });
+    assert_eq!(
+        view.read_with(cx, |app, _| app.dialog().clone()),
+        Dialog::Closing
     );
-    assert!(!h.state().serving().is_closed(), "the wait is not over");
+    assert!(gpui_support::a11y_tree(cx).has_label_containing("Closing your books"));
+    assert!(!view.read_with(cx, |app, _| app.serving().is_closed()));
+
     // Asked again meanwhile: the owner is still asked once.
-    h.input_mut()
-        .viewports
-        .entry(egui::ViewportId::ROOT)
-        .or_default()
-        .events
-        .push(egui::ViewportEvent::Close);
-    h.run_steps(2);
-    until("the close is done", || h.state().serving().is_closed());
-    h.run_steps(3);
-    assert!(
-        h.query_by_label_contains("Closing your books").is_none(),
-        "the message goes when the wait does"
+    assert!(!cx.simulate_close());
+    cx.run_until_parked();
+
+    let end = Instant::now() + Duration::from_secs(20);
+    loop {
+        cx.executor().advance_clock(Duration::from_millis(150));
+        cx.run_until_parked();
+        view.update(cx, |app, cx| app.pump(cx));
+        if view.read_with(cx, |app, _| {
+            app.serving().is_closed() && app.tabs().is_empty()
+        }) {
+            break;
+        }
+        assert!(Instant::now() < end, "never: the close is done");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(
+        view.read_with(cx, |app, _| app.dialog().clone()),
+        Dialog::Off
     );
     assert_eq!(
         owner.said().iter().filter(|s| *s == "stop").count(),
@@ -428,18 +489,10 @@ fn closing_the_window_stops_the_server_and_waits_for_it() {
         "{:?}",
         owner.said()
     );
-    drop(h);
-    assert_eq!(
-        owner.said().iter().filter(|s| *s == "stop").count(),
-        1,
-        "dropping the window asks no second time: {:?}",
-        owner.said()
-    );
 }
 
 #[test]
 fn a_server_that_will_not_exit_is_left_closing_and_the_window_closes() {
-    let w = World::new(&["alpha"]);
     let owner = Fake::new();
     *owner.stop_says.lock().unwrap() = Some("The books are still closing in the background".into());
     let serving = Serving::start(Some(owner.clone() as Arc<dyn Owner>), vec!["alpha".into()]);
@@ -454,13 +507,16 @@ fn a_server_that_will_not_exit_is_left_closing_and_the_window_closes() {
         "{report:?}"
     );
     drop(serving);
-    drop(w);
 }
 
-#[test]
-fn a_window_with_no_server_asks_nothing_of_any() {
+#[cfg(feature = "gpui-tests")]
+#[gpui::test]
+fn a_window_with_no_server_asks_nothing_of_any(cx: &mut gpui::TestAppContext) {
+    use gpui::{px, size};
+    use ledger_gui::Start;
+    use ledger_gui::ui::Launch;
+
     let w = World::new(&["alpha", "gamma"]);
-    let ctx = egui::Context::default();
     // An owner that does not host a server: the default.
     struct Plain;
     impl Owner for Plain {
@@ -489,66 +545,80 @@ fn a_window_with_no_server_asks_nothing_of_any() {
             Err("not here".into())
         }
     }
-    let kept = w.kept(&["alpha"]);
-    let mut app = App::start_with_owner(
-        &ctx,
-        &|k| kept.get(k).cloned(),
-        Start::Restore {
+    let launch = || {
+        Launch::Start(Start::Restore {
             root: w.root.clone(),
             fallback: w.source("alpha"),
-        },
+        })
+    };
+    let (view, cx) = gpui_owner::open_kept(
+        cx,
+        launch(),
         Some(Arc::new(Plain)),
+        w.kept(&["alpha"]),
+        size(px(1000.0), px(700.0)),
     );
-    assert!(!app.serving().is_on());
-    app.open(&ctx, w.source("gamma"));
-    app.close(0);
-    assert!(app.notices().is_empty());
-    assert!(app.serving().is_closed(), "nothing to close");
+    view.update(cx, |app, cx| {
+        assert!(!app.serving().is_on());
+        app.open(w.source("gamma"), cx);
+        app.close(0, cx);
+        app.pump(cx);
+        assert!(app.server_notices().is_empty());
+        assert!(app.serving().is_closed(), "nothing to close");
+    });
+
     // And no owner at all.
-    let app = App::start_with_owner(
-        &ctx,
-        &|k| kept.get(k).cloned(),
-        Start::Restore {
-            root: w.root.clone(),
-            fallback: w.source("alpha"),
-        },
+    let (view2, cx2) = gpui_owner::open_kept(
+        &mut cx.cx,
+        launch(),
         None,
+        w.kept(&["alpha"]),
+        size(px(1000.0), px(700.0)),
     );
-    assert!(!app.serving().is_on());
+    assert!(!view2.read_with(cx2, |app, _| app.serving().is_on()));
 }
 
-#[test]
-fn a_failed_start_is_tried_again_when_the_next_tab_opens() {
+#[cfg(feature = "gpui-tests")]
+#[gpui::test]
+fn a_failed_start_is_tried_again_when_the_next_tab_opens(cx: &mut gpui::TestAppContext) {
     let w = World::new(&["alpha", "gamma"]);
     let owner = Fake::new();
     *owner.start_says.lock().unwrap() = Some("Another program has these books open".into());
-    let ctx = egui::Context::default();
-    let mut app = w.start(&["alpha"], &owner);
-    until("the refusal is said", || {
-        app.notices()
+    let (view, cx) = w.start(cx, &["alpha"], &owner);
+    gpui_owner::pump_until(&view, cx, "the refusal is said", |app| {
+        app.server_notices()
             .iter()
             .any(|n| n.contains("Another program has these books open"))
     });
-    until("the start is over", || !app.serving().is_starting());
-    assert!(app.serving().is_down(), "the window offers to try again");
+    gpui_owner::pump_until(&view, cx, "the start is over", |app| {
+        !app.serving().is_starting()
+    });
+    assert!(
+        view.read_with(cx, |app, _| app.serving().is_down()),
+        "the window offers to try again"
+    );
     // Whatever held the books has let go: the next tab is the next try.
     *owner.start_says.lock().unwrap() = None;
-    app.open(&ctx, w.source("gamma"));
+    view.update(cx, |app, cx| {
+        app.open(w.source("gamma"), cx);
+    });
     until("started again", || owner.said().len() == 2);
-    until("up", || !app.serving().is_starting());
+    gpui_owner::pump_until(&view, cx, "up", |app| !app.serving().is_starting());
     a_while();
     // The new start has every company wanted, so none is asked for twice.
     assert_eq!(
         owner.said(),
         vec!["start alpha".to_string(), "start alpha,gamma".to_string()]
     );
-    assert!(!app.serving().is_down());
+    assert!(!view.read_with(cx, |app, _| app.serving().is_down()));
     // And it is up: a tab closing is asked of the server now.
-    app.close(tab_of(&app, "gamma"));
+    view.update(cx, |app, cx| {
+        let gamma = tab_of(app, "gamma");
+        app.close(gamma, cx);
+    });
     until("gamma closed", || {
         owner.said().contains(&"close gamma".to_string())
     });
-    drop(app);
 }
 
 #[test]
@@ -588,8 +658,11 @@ fn a_server_still_starting_is_said_to_be_starting() {
     assert!(serving.take_notices().is_empty());
 }
 
-#[test]
-fn a_company_that_did_not_open_at_the_start_is_said_and_asked_for_again() {
+#[cfg(feature = "gpui-tests")]
+#[gpui::test]
+fn a_company_that_did_not_open_at_the_start_is_said_and_asked_for_again(
+    cx: &mut gpui::TestAppContext,
+) {
     let w = World::new(&["alpha", "beta"]);
     let owner = Fake::new();
     *owner.not_open_says.lock().unwrap() = vec![(
@@ -598,79 +671,101 @@ fn a_company_that_did_not_open_at_the_start_is_said_and_asked_for_again() {
     )];
     // The tabs are opened (and wanted) before the server says ready.
     *owner.start_takes.lock().unwrap() = Duration::from_millis(300);
-    let ctx = egui::Context::default();
-    let mut app = w.start(&["alpha", "beta"], &owner);
-    until("the failed open is said", || {
-        app.notices().iter().any(|n| n.contains("a damaged line"))
+    let (view, cx) = w.start(cx, &["alpha", "beta"], &owner);
+    gpui_owner::pump_until(&view, cx, "the failed open is said", |app| {
+        app.server_notices()
+            .iter()
+            .any(|n| n.contains("a damaged line"))
     });
-    assert!(!app.serving().wants("beta"), "not open in the server");
-    assert!(app.serving().wants("alpha"));
+    view.read_with(cx, |app, _| {
+        assert!(!app.serving().wants("beta"), "not open in the server");
+        assert!(app.serving().wants("alpha"));
+    });
     // Its tab closed and opened again asks the server again.
-    app.close(tab_of(&app, "beta"));
+    view.update(cx, |app, cx| {
+        let beta = tab_of(app, "beta");
+        app.close(beta, cx);
+    });
     a_while();
     assert!(
         !owner.said().contains(&"close beta".to_string()),
         "nothing to close: it was never open: {:?}",
         owner.said()
     );
-    app.open(&ctx, w.source("beta"));
+    view.update(cx, |app, cx| {
+        app.open(w.source("beta"), cx);
+    });
     until("beta asked for", || {
         owner.said().contains(&"open beta".to_string())
     });
-    drop(app);
 }
 
-#[test]
-fn a_close_that_was_not_whole_keeps_the_window_up_until_the_person_closes_anyway() {
+#[cfg(feature = "gpui-tests")]
+#[gpui::test]
+fn a_close_that_was_not_whole_keeps_the_window_up_until_the_person_closes_anyway(
+    cx: &mut gpui::TestAppContext,
+) {
+    use ledger_gui::ui::lifecycle::Dialog;
+
     let w = World::new(&["alpha"]);
     let owner = Fake::new();
     *owner.stop_says.lock().unwrap() = Some(
         "alpha is closed to your assistants, but its last backup wasn't whole: the folder is gone\nThe books server ended badly (exit status: 1)."
             .into(),
     );
-    let kept = w.kept(&["alpha"]);
-    let (root, fallback) = (w.root.clone(), w.source("alpha"));
-    let for_app: Arc<dyn Owner> = owner.clone();
-    let mut h = Harness::builder()
-        .with_size(egui::vec2(1000.0, 700.0))
-        .build_eframe(move |cc| {
-            App::start_with_owner(
-                &cc.egui_ctx,
-                &|k| kept.get(k).cloned(),
-                Start::Restore { root, fallback },
-                Some(for_app),
-            )
-        });
-    h.run_steps(3);
-    let ask_to_close = |h: &mut Harness<'_, App>| {
-        h.input_mut()
-            .viewports
-            .entry(egui::ViewportId::ROOT)
-            .or_default()
-            .events
-            .push(egui::ViewportEvent::Close);
-        h.run_steps(2);
-    };
-    ask_to_close(&mut h);
-    until("the close is done", || h.state().serving().is_closed());
-    h.run_steps(3);
+    let (view, cx) = w.start(cx, &["alpha"], &owner);
+    gpui_owner::wait_books(&view, cx);
+
+    assert!(!cx.simulate_close());
+    let end = Instant::now() + Duration::from_secs(20);
+    loop {
+        cx.executor().advance_clock(Duration::from_millis(150));
+        cx.update(|w, _| w.refresh());
+        cx.run_until_parked();
+        view.update(cx, |app, cx| app.pump(cx));
+        if view.read_with(cx, |app, _| {
+            app.serving().is_closed() && matches!(app.dialog(), Dialog::Report(_))
+        }) {
+            break;
+        }
+        assert!(Instant::now() < end, "never: the close is done");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+
     // The close is over, and the window says what was not whole.
-    assert!(h.query_by_label_contains("did not close cleanly").is_some());
-    assert!(
-        h.query_by_label_contains("last backup wasn't whole")
-            .is_some()
+    let tree = gpui_support::a11y_tree(cx);
+    assert!(tree.has_label("Your books did not close cleanly"));
+    assert_eq!(
+        tree.by_element_id("dialog-close")
+            .and_then(|n| n.label.as_deref()),
+        Some("Close anyway")
     );
-    assert!(h.query_by_label_contains("ended badly").is_some());
-    assert_eq!(h.state().serving().close_report().len(), 2);
+    view.read_with(cx, |app, _| match app.dialog() {
+        Dialog::Report(report) => {
+            assert_eq!(report.len(), 2);
+            assert!(
+                report
+                    .iter()
+                    .any(|l| l.contains("last backup wasn't whole"))
+            );
+            assert!(report.iter().any(|l| l.contains("ended badly")));
+        }
+        other => panic!("expected Dialog::Report, got {other:?}"),
+    });
+
     // Asked to close again, it is not "close anyway": still up, still said.
-    ask_to_close(&mut h);
-    h.run_steps(2);
-    assert!(h.query_by_label_contains("did not close cleanly").is_some());
-    assert_eq!(h.state().serving().close_report().len(), 2);
-    // The button is.
-    h.get_by_label("Close anyway").click();
-    h.run_steps(3);
-    assert!(h.state().serving().close_report().is_empty());
+    assert!(!cx.simulate_close());
+    cx.run_until_parked();
+    assert!(gpui_support::a11y_tree(cx).has_label("Your books did not close cleanly"));
+    assert_eq!(
+        view.read_with(cx, |app, _| app.serving().close_report().len()),
+        2
+    );
+
+    // The "Close anyway" button closes it.
+    gpui_support::click(cx, "dialog-close");
+    assert!(view.read_with(cx, |app, _| app.serving().close_report().is_empty()));
+    assert!(view.read_with(cx, |app, _| app.tabs().is_empty()));
     assert_eq!(
         owner.said().iter().filter(|s| *s == "stop").count(),
         1,

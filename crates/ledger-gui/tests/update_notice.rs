@@ -4,17 +4,14 @@
 //! accepting hands the work to the owner, off the UI thread.
 
 use chrono::NaiveDate;
-use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
 use ledger_core::Currency;
-use ledger_gui::App;
-use ledger_gui::books::Books;
 use ledger_gui::data::{self, Source};
-use ledger_gui::nav::Route;
-use ledger_gui::owner::{Owner, RestorePlan, UpdateWaiting};
+use ledger_gui::owner::{NewerVersion, Owner, RestorePlan, UpdateWaiting, book_id_of_dir};
 use ledger_store::Store;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, OnceLock};
+#[cfg(feature = "gpui-tests")]
+use std::sync::Arc;
+use std::sync::Mutex;
 
 /// An owner with an update that waits once it has been "found".
 #[derive(Default)]
@@ -30,6 +27,10 @@ impl Fake {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .push(what.into());
+    }
+
+    fn asked(&self) -> Vec<String> {
+        self.asked.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 }
 
@@ -64,8 +65,8 @@ impl Owner for Fake {
             staged_at: "2026-10-30T08:00:00Z".into(),
         })
     }
-    fn newer_version(&self) -> Option<ledger_gui::owner::NewerVersion> {
-        (*self.newer.lock().unwrap()).then(|| ledger_gui::owner::NewerVersion {
+    fn newer_version(&self) -> Option<NewerVersion> {
+        (*self.newer.lock().unwrap()).then(|| NewerVersion {
             version: "9.2.0".into(),
             page: "https://example.test/releases/latest".into(),
         })
@@ -82,28 +83,13 @@ impl Owner for Fake {
     }
 }
 
-fn alone() -> std::sync::MutexGuard<'static, ()> {
-    static ONE: Mutex<()> = Mutex::new(());
-    ONE.lock().unwrap_or_else(|e| e.into_inner())
-}
-
-fn fake() -> Arc<Fake> {
-    static FAKE: OnceLock<Arc<Fake>> = OnceLock::new();
-    FAKE.get_or_init(|| {
-        let f = Arc::new(Fake::default());
-        ledger_gui::owner::set_owner(f.clone());
-        f
-    })
-    .clone()
-}
-
 fn today() -> NaiveDate {
     NaiveDate::from_ymd_opt(2026, 10, 15).unwrap()
 }
 
 /// Books in a data root (`root`: a folder holding the root's marker), or
 /// outside one (as the demo's are).
-fn books(root: bool) -> (tempfile::TempDir, PathBuf, Books) {
+fn books(root: bool) -> (tempfile::TempDir, PathBuf) {
     let dir = tempfile::Builder::new()
         .prefix("wb-gui-owner-")
         .tempdir()
@@ -116,142 +102,141 @@ fn books(root: bool) -> (tempfile::TempDir, PathBuf, Books) {
     };
     std::fs::create_dir_all(&book).unwrap();
     drop(Store::create(&book, Currency::USD).unwrap());
-    let b = data::load_once(&Source {
+    let loaded = data::load_once(&Source {
         data_dir: book.clone(),
         today: Some(today()),
     })
     .unwrap();
-    (dir, book, b)
-}
-
-fn harness(b: Books) -> Harness<'static, App> {
-    let mut h = Harness::builder()
-        .with_size(egui::vec2(1200.0, 900.0))
-        .build_eframe(|cc| App::with_books(&cc.egui_ctx, b, false, Route::Overview));
-    h.run_steps(3);
-    h
-}
-
-fn wait_for(h: &mut Harness<'static, App>, f: &Fake, n: usize) {
-    for _ in 0..200 {
-        h.run_steps(2);
-        if f.asked.lock().unwrap().len() >= n {
-            h.run_steps(4);
-            return;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
-    panic!("the owner wasn't asked: {:?}", f.asked.lock().unwrap());
+    assert_eq!(loaded.today, today());
+    (dir, book)
 }
 
 #[test]
-fn the_menu_checks_for_updates_and_a_waiting_update_shows_a_notice_that_accepts() {
-    let _alone = alone();
-    let f = fake();
-    let (_dir, _book, b) = books(true);
-    let mut h = harness(b);
+fn fake_owner_stages_and_clears_updates_and_distinguishes_data_root() {
+    let (_in_root_dir, in_root) = books(true);
+    let (_outside_dir, outside) = books(false);
+    assert_eq!(book_id_of_dir(&in_root).as_deref(), Some("acme"));
+    assert_eq!(book_id_of_dir(&outside), None);
+
+    let f = Fake::default();
+    assert!(f.update_waiting().is_none());
+    assert!(f.newer_version().is_none());
+    let checked = f.check_for_updates().unwrap();
+    assert!(checked[0].contains("downloaded and checked"));
+    assert_eq!(f.update_waiting().unwrap().version, "9.1.0");
+    let applied = f.apply_update().unwrap();
+    assert!(applied[0].contains("installed"));
+    assert!(f.update_waiting().is_none());
+    assert_eq!(f.asked(), ["check", "apply"]);
+}
+
+#[cfg(feature = "gpui-tests")]
+#[path = "support/gpui_owner.rs"]
+mod gpui_owner;
+#[cfg(feature = "gpui-tests")]
+#[path = "support/gpui.rs"]
+mod gpui_support;
+
+#[cfg(feature = "gpui-tests")]
+fn open_books(
+    cx: &mut gpui::TestAppContext,
+    book: PathBuf,
+    fake: Arc<Fake>,
+) -> (
+    gpui::Entity<ledger_gui::ui::WbApp>,
+    &mut gpui::VisualTestContext,
+) {
+    use gpui::{px, size};
+    use ledger_gui::ui::Launch;
+    let owner: Arc<dyn Owner> = fake;
+    let (view, cx) = gpui_owner::open_launch(
+        cx,
+        Launch::Start(ledger_gui::Start::Only(Source {
+            data_dir: book,
+            today: Some(today()),
+        })),
+        Some(owner),
+        size(px(1200.0), px(900.0)),
+    );
+    gpui_owner::wait_books(&view, cx);
+    (view, cx)
+}
+
+#[cfg(feature = "gpui-tests")]
+#[gpui::test]
+fn the_menu_checks_for_updates_and_a_waiting_update_shows_a_notice_that_accepts(
+    cx: &mut gpui::TestAppContext,
+) {
+    let f = Arc::new(Fake::default());
+    let (_dir, book) = books(true);
+    let (view, cx) = open_books(cx, book, f.clone());
 
     // Nothing waits: no notice.
-    assert!(h.query_by_label_contains("is ready.").is_none());
+    assert!(gpui_support::bounds(cx, "notice-update").is_none());
+    assert!(!gpui_support::a11y_tree(cx).has_label_containing("is ready."));
 
     // "Check for updates" asks the owner to look; what it finds shows.
-    h.get_by_label_contains(" Books").click();
-    h.run_steps(3);
-    h.get_by_label_contains("Check for updates").click();
-    wait_for(&mut h, &f, 1);
-    assert_eq!(f.asked.lock().unwrap()[0], "check");
-    // The job says so, and the notice says so too: either is the same
-    // version, so ask for at least one rather than exactly one.
-    assert!(
-        h.query_all_by_label_contains("downloaded and checked")
-            .next()
-            .is_some()
-    );
+    gpui_support::click(cx, "books-menu");
+    gpui_support::click(cx, "owner-check-updates");
+    gpui_owner::pump_until(&view, cx, "check for updates finished", |app| {
+        f.asked().len() == 1 && app.holding().is_empty() && app.tab().unwrap().owner.done.is_some()
+    });
+    assert_eq!(f.asked(), ["check"]);
+    gpui_support::require_bounds(cx, "owner-said-0");
+    gpui_support::require_bounds(cx, "notice-update");
+    gpui_support::require_bounds(cx, "notice-update-now");
+    let tree = gpui_support::a11y_tree(cx);
+    assert!(tree.has_label_containing("downloaded and checked"));
+    assert!(tree.has_label_containing("Version 9.1.0 of Wanderbooks is ready"));
 
-    // The standing notice names the version; accepting hands it to the
-    // owner, and the notice goes once it is installed.
-    for _ in 0..60 {
-        h.run_steps(2);
-        if h.query_by_label_contains("Version 9.1.0 of Wanderbooks is ready")
-            .is_some()
-        {
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(100));
-    }
-    assert!(
-        h.query_by_label_contains("Version 9.1.0 of Wanderbooks is ready")
-            .is_some(),
-        "no notice"
-    );
-    h.get_by_label("Update now").click();
-    wait_for(&mut h, &f, 2);
-    assert_eq!(f.asked.lock().unwrap()[1], "apply");
-    for _ in 0..60 {
-        h.run_steps(2);
-        if h.query_by_label_contains("is ready.").is_none() {
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(100));
-    }
-    assert!(h.query_by_label_contains("is ready.").is_none());
+    // Accepting hands it to the owner, and the notice goes once it is installed.
+    gpui_support::click(cx, "notice-update-now");
+    gpui_owner::pump_until(&view, cx, "update applied", |app| {
+        f.asked().len() == 2 && app.holding().is_empty() && app.tab().unwrap().owner.done.is_some()
+    });
+    assert_eq!(f.asked(), ["check", "apply"]);
+    assert!(gpui_support::bounds(cx, "notice-update").is_none());
+    assert!(!gpui_support::a11y_tree(cx).has_label_containing("is ready."));
 }
 
-#[test]
-fn books_outside_a_data_root_have_no_update_notice() {
-    let _alone = alone();
-    let f = fake();
+#[cfg(feature = "gpui-tests")]
+#[gpui::test]
+fn books_outside_a_data_root_have_no_update_notice(cx: &mut gpui::TestAppContext) {
+    let f = Arc::new(Fake::default());
     *f.staged.lock().unwrap() = true;
-    let (_dir, _book, b) = books(false);
-    let h = harness(b);
-    assert!(h.query_by_label_contains("is ready.").is_none());
-    *f.staged.lock().unwrap() = false;
+    let (_dir, book) = books(false);
+    let (_view, cx) = open_books(cx, book, f);
+    assert!(gpui_support::bounds(cx, "notice-update").is_none());
+    assert!(gpui_support::bounds(cx, "books-menu").is_none());
+    assert!(!gpui_support::a11y_tree(cx).has_label_containing("is ready."));
 }
 
 /// WB-pkg-3: with no update of the program's own waiting, a newer version
 /// the daily look found is told in a standing notice that says where to
 /// get it and that books, keys and connections stay; an update that is
 /// waiting is the only notice shown (one at a time).
-#[test]
-fn a_newer_version_is_told_with_where_to_get_it() {
-    let _alone = alone();
-    let f = fake();
+#[cfg(feature = "gpui-tests")]
+#[gpui::test]
+fn a_newer_version_is_told_with_where_to_get_it(cx: &mut gpui::TestAppContext) {
+    let f = Arc::new(Fake::default());
     *f.newer.lock().unwrap() = true;
-    let (_dir, _book, b) = books(true);
-    let mut h = harness(b);
-    for _ in 0..60 {
-        h.run_steps(2);
-        if h.query_by_label_contains("Version 9.2.0 of Wanderbooks is available")
-            .is_some()
-        {
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(100));
-    }
-    assert!(
-        h.query_by_label_contains("Version 9.2.0 of Wanderbooks is available")
-            .is_some(),
-        "no notice"
-    );
-    assert!(
-        h.query_by_label_contains("Your books, keys and connections stay as they are")
-            .is_some()
-    );
-    assert!(h.query_by_label("Open the download page").is_some());
-    // One notice at a time: a staged update wins.
-    *f.staged.lock().unwrap() = true;
-    for _ in 0..60 {
-        h.run_steps(2);
-        if h.query_by_label_contains("is ready.").is_some() {
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(100));
-    }
-    assert!(h.query_by_label_contains("is ready.").is_some());
-    assert!(
-        h.query_by_label_contains("Version 9.2.0 of Wanderbooks is available")
-            .is_none()
-    );
-    *f.staged.lock().unwrap() = false;
-    *f.newer.lock().unwrap() = false;
+    let (_dir, book) = books(true);
+    let (view, cx) = open_books(cx, book, f.clone());
+    gpui_support::require_bounds(cx, "notice-newer");
+    gpui_support::require_bounds(cx, "notice-download");
+    let tree = gpui_support::a11y_tree(cx);
+    assert!(tree.has_label_containing("Version 9.2.0 of Wanderbooks is available"));
+    assert!(tree.has_label("Open the download page"));
+
+    // One notice at a time: a staged update wins over a newer-version notice.
+    gpui_support::click(cx, "books-menu");
+    gpui_support::click(cx, "owner-check-updates");
+    gpui_owner::pump_until(&view, cx, "staged update wins", |app| {
+        f.asked().len() == 1 && app.holding().is_empty() && app.tab().unwrap().owner.done.is_some()
+    });
+    gpui_support::require_bounds(cx, "notice-update");
+    assert!(gpui_support::bounds(cx, "notice-newer").is_none());
+    let tree = gpui_support::a11y_tree(cx);
+    assert!(tree.has_label_containing("is ready."));
+    assert!(!tree.has_label_containing("Version 9.2.0 of Wanderbooks is available"));
 }

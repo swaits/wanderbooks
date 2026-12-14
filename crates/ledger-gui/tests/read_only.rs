@@ -157,7 +157,7 @@ fn the_viewer_never_writes_into_the_books() {
     drop(books);
 
     // Follow live for a moment.
-    let loader = Loader::spawn(source.clone(), egui::Context::default());
+    let loader = Loader::spawn(source.clone(), std::sync::Arc::new(|| {}));
     let deadline = std::time::Instant::now() + Duration::from_secs(20);
     let mut live = false;
     while std::time::Instant::now() < deadline {

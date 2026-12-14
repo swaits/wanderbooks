@@ -14,6 +14,7 @@ use ledger_gui::data::{self, Loader, Source, Update};
 use ledger_store::{JOURNAL_FILE, JournalWriter, Store};
 use serde_json::json;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// A test's data dir; its books dir is removed when the test ends, pass or
@@ -158,7 +159,7 @@ fn next_error(loader: &Loader) -> String {
 #[test]
 fn a_live_viewer_says_update_when_the_books_move_ahead_of_it() {
     let data = books("live");
-    let loader = Loader::spawn(source(&data), egui::Context::default());
+    let loader = Loader::spawn(source(&data), Arc::new(|| {}));
     match loader.wait(Duration::from_secs(10)) {
         Some(Update::Books(_)) => {}
         _ => panic!("no initial load"),
@@ -184,7 +185,7 @@ fn a_live_viewer_says_update_when_the_books_move_ahead_of_it() {
 #[test]
 fn a_live_viewer_that_looks_between_the_two_lines_says_update_once_the_second_lands() {
     let data = books("live-between");
-    let loader = Loader::spawn(source(&data), egui::Context::default());
+    let loader = Loader::spawn(source(&data), Arc::new(|| {}));
     match loader.wait(Duration::from_secs(10)) {
         Some(Update::Books(_)) => {}
         _ => panic!("no initial load"),

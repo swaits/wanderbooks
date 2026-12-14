@@ -30,6 +30,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
+/// Asks whoever draws to look again: a background thread calls it once what
+/// it has to say is there to be read (a loader's update, the server's
+/// answer). It runs on that thread, so it must be cheap and never block; a
+/// window passes its toolkit's repaint request.
+pub type Wake = Arc<dyn Fn() + Send + Sync>;
+
 /// Whether a running thread may be cut off.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Hold {

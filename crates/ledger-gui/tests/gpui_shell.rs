@@ -257,7 +257,7 @@ fn accesskit_tree_roles_and_books_text_at_narrow_and_wide(cx: &mut TestAppContex
         .and_then(|n| n.expanded);
     assert_eq!(expanded, Some(true));
 
-    // Navigating to an unported drilldown updates AccessKit selection & Status node.
+    // Navigating to a drilldown updates AccessKit selection and the page's node.
     gpui_support::click(cx, "kpi-cash");
     let after_nav = gpui_support::a11y_tree(cx);
     assert_eq!(
@@ -270,14 +270,14 @@ fn accesskit_tree_roles_and_books_text_at_narrow_and_wide(cx: &mut TestAppContex
         after_nav.by_element_id("nav-cash").and_then(|n| n.selected),
         Some(true)
     );
-    let unported = after_nav
-        .by_element_id("unported")
-        .expect("unported notice exposes AccessKit Status node");
-    assert_eq!(unported.role, "Status");
-    assert_eq!(
-        unported.label.as_deref(),
-        Some("Cash: not in the new viewer yet")
-    );
+    // Cash is ported: its page is a Region named for it, and no
+    // not-ported notice is drawn.
+    let cash = after_nav
+        .by_element_id("cash")
+        .expect("the Cash page exposes an AccessKit Region node");
+    assert_eq!(cash.role, "Region");
+    assert_eq!(cash.label.as_deref(), Some("Cash"));
+    assert!(after_nav.by_element_id("unported").is_none());
 }
 
 #[gpui::test]
@@ -394,11 +394,21 @@ fn simulated_navigation_mouse_back_and_crumb_titles(cx: &mut TestAppContext) {
         );
 
         // Mouse Back works regardless of where the pointer sits (top-bar, sidebar, page body).
-        // When Back leaves an unported page, Forward is issued over Overview/shell bounds.
+        // Back over the page body (the ported page's region, else the
+        // not-ported notice); Forward then over the Overview.
+        let body = match &opened {
+            Route::Cash => "cash",
+            Route::Profit => "profit",
+            Route::Reports(_) => "reports",
+            Route::Accounts => "accounts",
+            Route::Account(_) => "account",
+            Route::Reconciliation(_) => "reconciliation",
+            _ => "unported",
+        };
         for (back_target, fwd_target) in [
             ("top-bar", "top-bar"),
             ("sidebar", "sidebar"),
-            ("unported", "overview"),
+            (body, "overview"),
         ] {
             gpui_support::mouse_back(cx, back_target);
             assert_eq!(

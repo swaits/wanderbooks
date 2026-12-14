@@ -53,6 +53,76 @@ impl RegisterRange {
     }
 }
 
+/// One account in the chart's list: today's balance and its tags (cash,
+/// tax category, header).
+pub struct ChartRow {
+    pub id: u64,
+    pub code: String,
+    pub name: String,
+    pub balance: Decimal,
+    pub tags: String,
+}
+
+/// The chart by type, in the chart's order (by code, as every report
+/// lists them): accounts with activity, or every account when
+/// `show_empty`. Types with no account shown are left out.
+pub fn chart_groups(b: &Books, show_empty: bool) -> Vec<(&'static str, Vec<ChartRow>)> {
+    let used: std::collections::HashSet<u64> = b
+        .entries
+        .iter()
+        .flat_map(|e| e.accounts.iter().copied())
+        .collect();
+    let mut out = Vec::new();
+    for (t, title) in [
+        (AccountType::Asset, "Assets"),
+        (AccountType::Liability, "Liabilities"),
+        (AccountType::Equity, "Equity"),
+        (AccountType::Revenue, "Income"),
+        (AccountType::Expense, "Expenses"),
+    ] {
+        let mut accounts: Vec<_> = b
+            .ledger
+            .chart()
+            .all()
+            .filter(|a| a.account_type == t && (show_empty || used.contains(&a.id)))
+            .collect();
+        accounts.sort_by(|x, y| x.code.cmp(&y.code));
+        if accounts.is_empty() {
+            continue;
+        }
+        let rows = accounts
+            .into_iter()
+            .map(|a| {
+                let mut tags = Vec::new();
+                if b.cash_accounts.contains(&a.id) {
+                    tags.push("cash".to_string());
+                }
+                if let Some(c) = &a.tax_category {
+                    let pct = a
+                        .deductible_percent
+                        .map(|p| format!(" {}%", p.normalize()))
+                        .unwrap_or_default();
+                    tags.push(format!("tax: {}{pct}", c.replace('_', " ")));
+                } else if matches!(t, AccountType::Revenue | AccountType::Expense) {
+                    tags.push("no tax category".into());
+                }
+                if a.placeholder {
+                    tags.push("header".into());
+                }
+                ChartRow {
+                    id: a.id,
+                    code: a.code.clone(),
+                    name: a.name.clone(),
+                    balance: b.balance_on(a.id, b.today),
+                    tags: tags.join(" · "),
+                }
+            })
+            .collect();
+        out.push((title, rows));
+    }
+    out
+}
+
 pub fn show_chart(ui: &mut Ui, b: &Books, shell: &mut Shell<'_>) {
     let p = pal(ui.ctx());
     page(ui, "accounts", |ui| {
@@ -67,31 +137,7 @@ pub fn show_chart(ui: &mut Ui, b: &Books, shell: &mut Shell<'_>) {
             "Show accounts with no activity",
         );
         ui.add_space(10.0);
-        let used: std::collections::HashSet<u64> = b
-            .entries
-            .iter()
-            .flat_map(|e| e.accounts.iter().copied())
-            .collect();
-        for (t, title) in [
-            (AccountType::Asset, "Assets"),
-            (AccountType::Liability, "Liabilities"),
-            (AccountType::Equity, "Equity"),
-            (AccountType::Revenue, "Income"),
-            (AccountType::Expense, "Expenses"),
-        ] {
-            let mut accounts: Vec<_> = b
-                .ledger
-                .chart()
-                .all()
-                .filter(|a| {
-                    a.account_type == t && (shell.state.accounts.show_empty || used.contains(&a.id))
-                })
-                .collect();
-            // In the chart's order: by code, as every report lists them.
-            accounts.sort_by(|x, y| x.code.cmp(&y.code));
-            if accounts.is_empty() {
-                continue;
-            }
+        for (title, accounts) in chart_groups(b, shell.state.accounts.show_empty) {
             let mut go = None;
             widgets::titled_card(
                 ui,
@@ -99,7 +145,7 @@ pub fn show_chart(ui: &mut Ui, b: &Books, shell: &mut Shell<'_>) {
                 |_| {},
                 |ui| {
                     for a in &accounts {
-                        let bal = b.balance_on(a.id, b.today);
+                        let bal = a.balance;
                         let (r, resp) = ui
                             .allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::click());
                         if resp.hovered() {
@@ -135,28 +181,12 @@ pub fn show_chart(ui: &mut Ui, b: &Books, shell: &mut Shell<'_>) {
                             p.text,
                             name_room,
                         );
-                        let mut tags = Vec::new();
-                        if b.cash_accounts.contains(&a.id) {
-                            tags.push("cash".to_string());
-                        }
-                        if let Some(c) = &a.tax_category {
-                            let pct = a
-                                .deductible_percent
-                                .map(|p| format!(" {}%", p.normalize()))
-                                .unwrap_or_default();
-                            tags.push(format!("tax: {}{pct}", c.replace('_', " ")));
-                        } else if matches!(t, AccountType::Revenue | AccountType::Expense) {
-                            tags.push("no tax category".into());
-                        }
-                        if a.placeholder {
-                            tags.push("header".into());
-                        }
-                        let tags = tags.join(" · ");
+                        let tags = &a.tags;
                         if tags_room >= 120.0 {
                             widgets::clipped_text(
                                 &painter,
                                 r.left_center() + vec2(tags_x, 0.0),
-                                &tags,
+                                tags,
                                 theme::regular(12.0),
                                 p.faint,
                                 tags_room,

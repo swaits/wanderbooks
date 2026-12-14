@@ -37,6 +37,27 @@ pub fn percent(share: Decimal) -> String {
     format!("{}%", p.normalize())
 }
 
+/// The net change in capital over the span: contributions of cash and
+/// property, plus the share of net income, less distributions, plus other
+/// changes.
+pub fn net_change(st: &CapitalStatement) -> Decimal {
+    add_in_range(
+        sub_in_range(
+            add_in_range(
+                add_in_range(st.contributions_cash, st.contributions_property),
+                st.income_share,
+            ),
+            st.distributions_taken,
+        ),
+        st.other,
+    )
+}
+
+/// The statement says the income share is earned but not closed in.
+pub fn income_not_closed(st: &CapitalStatement) -> bool {
+    !st.income_share.is_zero() && !st.lines.iter().any(|l| l.kind == CapitalKind::IncomeShare)
+}
+
 /// One statement row: an indented label, an amount column, and an
 /// optional total column; `strong` for the balances.
 fn line(
@@ -192,16 +213,7 @@ pub fn capital_card(
                 line(ui, "Other changes", 16.0, amt(st.other), None, false);
             }
             underline(ui, false, false);
-            let change = add_in_range(
-                sub_in_range(
-                    add_in_range(
-                        add_in_range(st.contributions_cash, st.contributions_property),
-                        st.income_share,
-                    ),
-                    st.distributions_taken,
-                ),
-                st.other,
-            );
+            let change = net_change(st);
             line(
                 ui,
                 "Net change in capital",
@@ -220,9 +232,7 @@ pub fn capital_card(
                 true,
             );
             underline(ui, true, true);
-            if !st.income_share.is_zero()
-                && !st.lines.iter().any(|l| l.kind == CapitalKind::IncomeShare)
-            {
+            if income_not_closed(st) {
                 ui.label(
                     RichText::new(
                         "No period closed in this span: the share of net income is earned but not yet closed into the capital account.",

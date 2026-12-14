@@ -100,6 +100,25 @@ pub fn lines(
     out
 }
 
+/// The cleared lines' total, in the account's normal direction.
+pub fn cleared_total(cleared: &[&Line]) -> Decimal {
+    ledger_core::kernel::total_of(cleared.iter(), |l| l.4)
+        .expect("figures drawn from the books are in range, so their sum is")
+}
+
+/// The journal events about reconciliation `id` (completed, voided).
+pub fn history(b: &Books, id: u64) -> Vec<&ledger_store::JournalLine> {
+    b.journal
+        .iter()
+        .filter(|l| {
+            matches!(
+                l.line_type.as_str(),
+                "reconciliation.completed" | "reconciliation.voided"
+            ) && l.payload.get("id").and_then(|v| v.as_u64()) == Some(id)
+        })
+        .collect()
+}
+
 pub fn show(ui: &mut Ui, b: &Books, id: u64, shell: &mut Shell<'_>) {
     let p = pal(ui.ctx());
     let Some(r) = b.reconciliation(id) else {
@@ -168,8 +187,7 @@ pub fn show(ui: &mut Ui, b: &Books, id: u64, shell: &mut Shell<'_>) {
         let all = lines(b, r);
         let cleared: Vec<_> = all.iter().filter(|l| l.5).collect();
         let outstanding: Vec<_> = all.iter().filter(|l| !l.5).collect();
-        let cleared_total: Decimal = ledger_core::kernel::total_of(cleared.iter(), |l| l.4)
-            .expect("figures drawn from the books are in range, so their sum is");
+        let cleared_total = cleared_total(&cleared);
         let st = b.statement(r.attachment_id);
         super::columns(ui, 860.0, &[1.0, 1.0], |col, ui| {
             if col == 0 {
@@ -302,12 +320,7 @@ pub fn show(ui: &mut Ui, b: &Books, id: u64, shell: &mut Shell<'_>) {
             "History",
             |_| {},
             |ui| {
-                for line in b.journal.iter().filter(|l| {
-                    matches!(
-                        l.line_type.as_str(),
-                        "reconciliation.completed" | "reconciliation.voided"
-                    ) && l.payload.get("id").and_then(|v| v.as_u64()) == Some(id)
-                }) {
+                for line in history(b, id) {
                     let ev = super::journal::describe_any(b, line);
                     ui.horizontal(|ui| {
                         ui.label(RichText::new(ev.icon).color(p.muted));
@@ -338,7 +351,7 @@ pub fn show(ui: &mut Ui, b: &Books, id: u64, shell: &mut Shell<'_>) {
     }
 }
 
-type Line = (EntryId, usize, NaiveDate, String, Decimal, bool);
+pub type Line = (EntryId, usize, NaiveDate, String, Decimal, bool);
 
 /// A table of account lines, each opening its entry.
 fn lines_card(

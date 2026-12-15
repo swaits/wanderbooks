@@ -245,7 +245,7 @@ SCENARIOS:
 ```
 
 *Enforced:* `Remote::decide`, `Remote::make_approval`, `Remote::token_gone`, `Remote::set_post`, `Remote::successor_of`, `replace_token_if_live`, `Remote::mint`, `Remote::refresh`, `Remote::authenticate`, `Remote::save`.
-*Checked:* `ledger-mcp` unit tests `an_allow_is_a_new_approval_with_exactly_the_permissions_ticked`, `revoke_then_allow_again_does_not_bring_the_old_tokens_back`, `raising_posting_is_one_step_and_a_revoke_during_it_wins`, `two_refreshes_at_once_never_both_succeed`, `a_code_used_twice_ends_what_it_made_and_so_does_a_refresh_token`, `revoking_the_connection_ends_the_access_token_and_the_refresh_token`, `refresh_tokens_survive_a_restart_and_only_their_hashes_are_kept`.
+*Checked:* `ledger-mcp` unit tests `an_allow_is_a_new_approval_with_exactly_the_permissions_ticked`, `revoke_then_allow_again_does_not_bring_the_old_tokens_back`, `raising_posting_is_one_step_and_a_revoke_during_it_wins`, `authenticate_stays_coherent_when_posting_toggles_before_principal_check`, `approvals_list_does_not_drop_live_approval_during_set_post`, `exchange_code_stays_coherent_when_posting_toggles_before_principal_check`, `decide_returns_live_approval_info_when_posting_toggles_before_info_read`, `finish_revalidates_scope_and_revoke_after_async_save`, `two_refreshes_at_once_never_both_succeed`, `a_code_used_twice_ends_what_it_made_and_so_does_a_refresh_token`, `revoking_the_connection_ends_the_access_token_and_the_refresh_token`, `refresh_tokens_survive_a_restart_and_only_their_hashes_are_kept`.
 
 **WB-remote-7** A failure to sign in never bans an address; what a request creates is bounded.
 

@@ -56,7 +56,7 @@ jobs:
           cargo test --locked -p ledger-gui --features gpui-tests --lib ui::
           cargo test --locked -p ledger-gui --features gpui-tests --test gpui_shell --test gpui_screenshot --test tin_copy
       - name: Intel macOS build (x86_64, with GPUI viewer)
-        run: cargo build --locked -p ledger-cli --features ledger-gui/gpui-ui --target x86_64-apple-darwin
+        run: cargo build --locked -p ledger-cli --target x86_64-apple-darwin
       - name: Everything compiles
         run: cargo build --workspace --all-targets
       - name: Tests

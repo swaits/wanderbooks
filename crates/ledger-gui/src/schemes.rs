@@ -30,8 +30,7 @@
 //!      2026-10-19).
 //! ```
 
-use crate::theme::Palette;
-use egui::Color32;
+use crate::theme::{Palette, Rgb};
 
 mod table;
 
@@ -40,31 +39,31 @@ mod table;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Core {
     /// The main background.
-    pub bg: Color32,
+    pub bg: Rgb,
     /// A panel or sidebar background beside it.
-    pub dim: Color32,
+    pub dim: Rgb,
     /// A raised surface (floats, the status line).
-    pub raised: Color32,
+    pub raised: Rgb,
     /// The selection.
-    pub sel: Color32,
+    pub sel: Rgb,
     /// Borders and splits.
-    pub border: Color32,
+    pub border: Rgb,
     /// The main text.
-    pub fg: Color32,
+    pub fg: Rgb,
     /// Secondary text.
-    pub muted: Color32,
+    pub muted: Rgb,
     /// Comments: the faintest text.
-    pub faint: Color32,
+    pub faint: Rgb,
     /// The scheme's signature accent.
-    pub accent: Color32,
+    pub accent: Rgb,
     /// Its named colors.
-    pub red: Color32,
-    pub green: Color32,
-    pub yellow: Color32,
-    pub orange: Color32,
-    pub blue: Color32,
-    pub purple: Color32,
-    pub cyan: Color32,
+    pub red: Rgb,
+    pub green: Rgb,
+    pub yellow: Rgb,
+    pub orange: Rgb,
+    pub blue: Rgb,
+    pub purple: Rgb,
+    pub cyan: Rgb,
 }
 
 /// One scheme: a family's variant.
@@ -223,20 +222,20 @@ impl Scheme {
     }
 
     /// A few of its colors, for the menu's swatch.
-    pub fn swatch(&self) -> [Color32; 5] {
+    pub fn swatch(&self) -> [Rgb; 5] {
         let p = self.palette();
         [p.bg, p.accent, p.positive, p.warning, p.negative]
     }
 }
 
 /// `a` moved toward `b` by `t` (0: `a`, 1: `b`).
-pub fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
+pub fn mix(a: Rgb, b: Rgb, t: f32) -> Rgb {
     let f = |x: u8, y: u8| (f32::from(x) + (f32::from(y) - f32::from(x)) * t).round() as u8;
-    Color32::from_rgb(f(a.r(), b.r()), f(a.g(), b.g()), f(a.b(), b.b()))
+    Rgb::from_rgb(f(a.r(), b.r()), f(a.g(), b.g()), f(a.b(), b.b()))
 }
 
 /// WCAG relative luminance.
-pub fn luminance(c: Color32) -> f32 {
+pub fn luminance(c: Rgb) -> f32 {
     let lin = |v: u8| {
         let s = f32::from(v) / 255.0;
         if s <= 0.039_28 {
@@ -249,7 +248,7 @@ pub fn luminance(c: Color32) -> f32 {
 }
 
 /// WCAG contrast ratio of two colors (1 to 21).
-pub fn contrast(a: Color32, b: Color32) -> f32 {
+pub fn contrast(a: Rgb, b: Rgb) -> f32 {
     let (x, y) = (luminance(a), luminance(b));
     (x.max(y) + 0.05) / (x.min(y) + 0.05)
 }
@@ -260,8 +259,8 @@ pub const READABLE: f32 = 4.5;
 /// `c`, or `c` with its hue and saturation kept and its lightness moved
 /// toward `toward` (black or white) just far enough to reach `min`
 /// contrast on each of `on` (INVARIANT 2).
-pub fn legible(c: Color32, toward: Color32, on: &[Color32], min: f32) -> Color32 {
-    let ok = |c: Color32| on.iter().all(|b| contrast(c, *b) >= min);
+pub fn legible(c: Rgb, toward: Rgb, on: &[Rgb], min: f32) -> Rgb {
+    let ok = |c: Rgb| on.iter().all(|b| contrast(c, *b) >= min);
     if ok(c) {
         return c;
     }
@@ -274,7 +273,7 @@ pub fn legible(c: Color32, toward: Color32, on: &[Color32], min: f32) -> Color32
 }
 
 /// Hue (0 to 1), saturation and lightness of `c`.
-fn hsl(c: Color32) -> (f32, f32, f32) {
+fn hsl(c: Rgb) -> (f32, f32, f32) {
     let [r, g, b] = [c.r(), c.g(), c.b()].map(|v| f32::from(v) / 255.0);
     let (max, min) = (r.max(g).max(b), r.min(g).min(b));
     let l = (max + min) / 2.0;
@@ -298,11 +297,11 @@ fn hsl(c: Color32) -> (f32, f32, f32) {
 }
 
 /// The color of hue `h` (0 to 1), saturation `s` and lightness `l`.
-fn from_hsl(h: f32, s: f32, l: f32) -> Color32 {
+fn from_hsl(h: f32, s: f32, l: f32) -> Rgb {
     let l = l.clamp(0.0, 1.0);
     if s == 0.0 {
         let v = (l * 255.0).round() as u8;
-        return Color32::from_rgb(v, v, v);
+        return Rgb::from_rgb(v, v, v);
     }
     let q = if l < 0.5 {
         l * (1.0 + s)
@@ -323,11 +322,11 @@ fn from_hsl(h: f32, s: f32, l: f32) -> Color32 {
         };
         (v.clamp(0.0, 1.0) * 255.0).round() as u8
     };
-    Color32::from_rgb(channel(h + 1.0 / 3.0), channel(h), channel(h - 1.0 / 3.0))
+    Rgb::from_rgb(channel(h + 1.0 / 3.0), channel(h), channel(h - 1.0 / 3.0))
 }
 
 /// A color in CIELAB (D65): lightness, then the two color axes.
-fn lab(c: Color32) -> [f32; 3] {
+fn lab(c: Rgb) -> [f32; 3] {
     let lin = |v: u8| {
         let s = f32::from(v) / 255.0;
         if s <= 0.040_45 {
@@ -353,7 +352,7 @@ fn lab(c: Color32) -> [f32; 3] {
 
 /// How different two colors look: CIE76 ΔE (about 2: just noticeable;
 /// 20 and more: plainly different colors).
-pub fn distance(a: Color32, b: Color32) -> f32 {
+pub fn distance(a: Rgb, b: Rgb) -> f32 {
     let (a, b) = (lab(a), lab(b));
     ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt()
 }
@@ -369,17 +368,17 @@ pub const SERIES_APART: f32 = 20.0;
 /// `muted` is last. Each is first made readable on the cards, as
 /// `readable` would, so two that only part once lifted aren't taken for
 /// different.
-fn series(k: &Core, card: Color32, muted: Color32) -> [Color32; 6] {
+fn series(k: &Core, card: Rgb, muted: Rgb) -> [Rgb; 6] {
     let end = readable_end(card);
-    let mut left: Vec<Color32> = [
+    let mut left: Vec<Rgb> = [
         k.blue, k.cyan, k.yellow, k.purple, k.orange, k.green, k.red, k.accent,
     ]
     .into_iter()
     .map(|c| legible(c, end, &[card], 3.0))
     .collect();
-    let mut out: Vec<Color32> = vec![left.remove(0)];
+    let mut out: Vec<Rgb> = vec![left.remove(0)];
     while out.len() < 5 {
-        let nearest = |c: &Color32| {
+        let nearest = |c: &Rgb| {
             out.iter()
                 .map(|t| distance(*t, *c))
                 .fold(f32::INFINITY, f32::min)
@@ -429,7 +428,7 @@ fn derive(k: &Core) -> Palette {
     // A tint light enough that amounts on it keep their own colors (at
     // 0.22 it bleached Nord's red to a pink; review, 2026-10-19).
     let new_highlight = mix(card, k.yellow, 0.10);
-    let soft = |c: Color32| mix(card, c, 0.14);
+    let soft = |c: Rgb| mix(card, c, 0.14);
     Palette {
         bg: page,
         surface: card,
@@ -456,7 +455,7 @@ fn derive(k: &Core) -> Palette {
 /// Every background text or a figure is drawn on: the page, cards, the
 /// sidebar, hovered, selected and new rows, and the soft fills of pills
 /// and badges.
-pub fn grounds(p: &Palette) -> [Color32; 10] {
+pub fn grounds(p: &Palette) -> [Rgb; 10] {
     [
         p.bg,
         p.surface,
@@ -479,11 +478,11 @@ pub fn grounds(p: &Palette) -> [Color32; 10] {
 fn readable(mut p: Palette) -> Palette {
     let grounds = grounds(&p);
     let end = readable_end(p.surface);
-    let read = |c: Color32| legible(c, end, &grounds, READABLE);
+    let read = |c: Rgb| legible(c, end, &grounds, READABLE);
     // The faintest text first, then each level above it reading at least
     // STEP times better: text over secondary over faint, always.
     p.faint = read(p.faint);
-    let above = |c: Color32, below: Color32| {
+    let above = |c: Rgb, below: Rgb| {
         legible(
             c,
             end,
@@ -509,7 +508,7 @@ fn readable(mut p: Palette) -> Palette {
 pub const STEP: f32 = 1.2;
 
 /// The contrast `c` has on the ground it reads worst on.
-pub fn worst(c: Color32, grounds: &[Color32]) -> f32 {
+pub fn worst(c: Rgb, grounds: &[Rgb]) -> f32 {
     grounds
         .iter()
         .map(|g| contrast(c, *g))
@@ -518,22 +517,23 @@ pub fn worst(c: Color32, grounds: &[Color32]) -> f32 {
 
 /// Black or white, whichever reads better on `c`: for text on a filled
 /// color (the logo's initial on the accent).
-pub fn on(c: Color32) -> Color32 {
+#[cfg(test)]
+pub fn on(c: Rgb) -> Rgb {
     readable_end(c)
 }
 
 /// Black or white, whichever reads better on `c`.
-fn readable_end(c: Color32) -> Color32 {
-    if contrast(Color32::BLACK, c) >= contrast(Color32::WHITE, c) {
-        Color32::BLACK
+fn readable_end(c: Rgb) -> Rgb {
+    if contrast(Rgb::BLACK, c) >= contrast(Rgb::WHITE, c) {
+        Rgb::BLACK
     } else {
-        Color32::WHITE
+        Rgb::WHITE
     }
 }
 
-/// `Color32` from three bytes (the table's shorthand).
-pub(crate) const fn rgb(r: u8, g: u8, b: u8) -> Color32 {
-    Color32::from_rgb(r, g, b)
+/// `Rgb` from three bytes (the table's shorthand).
+pub(crate) const fn rgb(r: u8, g: u8, b: u8) -> Rgb {
+    Rgb::from_rgb(r, g, b)
 }
 
 #[cfg(test)]
@@ -727,20 +727,20 @@ mod tests {
     #[test]
     fn hsl_round_trips_and_keeps_hue() {
         for c in [
-            Color32::from_rgb(0xe6, 0x7e, 0x80),
-            Color32::from_rgb(0xa7, 0xc0, 0x80),
-            Color32::from_rgb(0x12, 0x34, 0x56),
-            Color32::from_rgb(0x80, 0x80, 0x80),
-            Color32::WHITE,
-            Color32::BLACK,
+            Rgb::from_rgb(0xe6, 0x7e, 0x80),
+            Rgb::from_rgb(0xa7, 0xc0, 0x80),
+            Rgb::from_rgb(0x12, 0x34, 0x56),
+            Rgb::from_rgb(0x80, 0x80, 0x80),
+            Rgb::WHITE,
+            Rgb::BLACK,
         ] {
             let (h, s, l) = hsl(c);
             assert_eq!(from_hsl(h, s, l), c);
         }
         // A red made lighter is still a red, not a pink-grey.
-        let red = Color32::from_rgb(0xe6, 0x7e, 0x80);
-        let dark = Color32::from_rgb(0x30, 0x30, 0x30);
-        let fixed = legible(red, Color32::WHITE, &[dark], 7.0);
+        let red = Rgb::from_rgb(0xe6, 0x7e, 0x80);
+        let dark = Rgb::from_rgb(0x30, 0x30, 0x30);
+        let fixed = legible(red, Rgb::WHITE, &[dark], 7.0);
         assert!(contrast(fixed, dark) >= 7.0);
         let ((h0, s0, _), (h1, s1, _)) = (hsl(red), hsl(fixed));
         assert!(
@@ -751,259 +751,14 @@ mod tests {
 
     #[test]
     fn a_color_already_readable_is_left_as_it_is() {
-        let white = Color32::WHITE;
-        let navy = Color32::from_rgb(0x00, 0x00, 0x80);
-        assert_eq!(legible(navy, Color32::BLACK, &[white], READABLE), navy);
+        let white = Rgb::WHITE;
+        let navy = Rgb::from_rgb(0x00, 0x00, 0x80);
+        assert_eq!(legible(navy, Rgb::BLACK, &[white], READABLE), navy);
         // A pale yellow on white is darkened just enough.
-        let pale = Color32::from_rgb(0xFF, 0xEE, 0x88);
-        let fixed = legible(pale, Color32::BLACK, &[white], READABLE);
+        let pale = Rgb::from_rgb(0xFF, 0xEE, 0x88);
+        let fixed = legible(pale, Rgb::BLACK, &[white], READABLE);
         assert!(contrast(fixed, white) >= READABLE);
         assert!(contrast(pale, white) < READABLE);
         assert!((contrast(fixed, white) - READABLE) < 1.0, "moved too far");
-    }
-}
-
-/// Every scheme on the viewer's pages, as painted: the same words and
-/// figures in the same places, each readable on what is under it.
-#[cfg(test)]
-mod painted {
-    use super::*;
-    use crate::nav::{ReportKind, Route};
-    use crate::test_support::{Painted, painted, rects};
-    use egui_kittest::Harness;
-
-    /// The text that can be seen, and where it is, to the pixel.
-    fn words(texts: &[Seen], label: &str) -> Vec<(String, i32, i32)> {
-        // The scheme button names the scheme in force: that one differs.
-        // A document's thumbnail still rendering shows "…" (documents.rs,
-        // Render::Loading) until its picture comes, whenever that is: not
-        // a word of the page (its contrast is still checked). CI's slower
-        // machines caught a page drawn with a few still loading.
-        let button = format!("{} {label}", crate::icons::PALETTE);
-        texts
-            .iter()
-            .filter(|t| t.text != button && t.text != "…")
-            .map(|t| {
-                (
-                    t.text.clone(),
-                    t.pos.x.round() as i32,
-                    t.pos.y.round() as i32,
-                )
-            })
-            .collect()
-    }
-
-    /// `c` laid over `ground` (a translucent color as seen).
-    fn over(c: Color32, ground: Color32) -> Color32 {
-        let [r, g, b, a] = c.to_srgba_unmultiplied();
-        let t = f32::from(a) / 255.0;
-        mix(ground, Color32::from_rgb(r, g, b), t)
-    }
-
-    /// One run of painted text, its color as seen, and the ground under
-    /// it as painted by then.
-    struct Seen {
-        text: String,
-        pos: egui::Pos2,
-        color: Color32,
-        ground: Color32,
-    }
-
-    /// Every run of text a frame painted where it can be seen, with the
-    /// ground under its middle: the fills painted before it, in paint
-    /// order, each cut to its clip, translucent ones laid over what was
-    /// below, all on `base` (the page).
-    fn seen(out: &egui::FullOutput, base: Color32) -> Vec<Seen> {
-        fn walk(
-            s: &egui::Shape,
-            clip: egui::Rect,
-            base: Color32,
-            fills: &mut Vec<(egui::Rect, Color32)>,
-            out: &mut Vec<Seen>,
-        ) {
-            match s {
-                egui::Shape::Rect(r) if r.fill.a() > 0 => {
-                    fills.push((r.rect.intersect(clip), r.fill));
-                }
-                egui::Shape::Text(t) => {
-                    let rect = egui::Rect::from_min_size(t.pos, t.galley.size());
-                    let mid = rect.center();
-                    if !clip.contains(mid) {
-                        return;
-                    }
-                    let ground = fills
-                        .iter()
-                        .filter(|(r, _)| r.contains(mid))
-                        .fold(base, |g, (_, c)| over(*c, g));
-                    let job = &t.galley.job;
-                    for section in &job.sections {
-                        let range = &section.byte_range;
-                        let text = &job.text[range.start.0..range.end.0];
-                        if text.trim().is_empty() {
-                            continue;
-                        }
-                        let color = t.override_text_color.unwrap_or(
-                            if section.format.color == Color32::PLACEHOLDER {
-                                t.fallback_color
-                            } else {
-                                section.format.color
-                            },
-                        );
-                        out.push(Seen {
-                            text: text.to_string(),
-                            pos: t.pos,
-                            color: over(color, ground),
-                            ground,
-                        });
-                    }
-                }
-                egui::Shape::Vec(v) => {
-                    for s in v {
-                        walk(s, clip, base, fills, out);
-                    }
-                }
-                _ => {}
-            }
-        }
-        let mut fills = Vec::new();
-        let mut texts = Vec::new();
-        for c in &out.shapes {
-            walk(&c.shape, c.clip_rect, base, &mut fills, &mut texts);
-        }
-        texts
-    }
-
-    #[test]
-    fn the_system_turning_light_or_dark_changes_nothing() {
-        let (_dir, books) = crate::test_support::Build::new("schemes-flip").books();
-        let mut h = Harness::builder()
-            .with_size(egui::vec2(1400.0, 1200.0))
-            .build_eframe(|cc| crate::App::with_books(&cc.egui_ctx, books, false, Route::Overview));
-        // As eframe starts: following the system (kittest pins a theme).
-        h.ctx
-            .options_mut(|o| o.theme_preference = egui::ThemePreference::System);
-        h.run_steps(3);
-        for (key, system) in [
-            ("Catppuccin/Mocha", egui::Theme::Light),
-            ("Catppuccin/Latte", egui::Theme::Dark),
-            ("Wanderbooks/Dark", egui::Theme::Light),
-        ] {
-            let ctx = h.ctx.clone();
-            h.state_mut().set_scheme(&ctx, key);
-            h.run_steps(2);
-            let before = painted(h.output());
-            let fills_before: Vec<Color32> =
-                rects(h.output()).into_iter().map(|(_, c)| c).collect();
-            h.input_mut().system_theme = Some(system);
-            h.run_steps(3);
-            let p = Scheme::from_key(key, false).palette();
-            let v = h.ctx.global_style().visuals.clone();
-            assert_eq!(v.override_text_color, Some(p.text), "{key}");
-            assert_eq!(v.panel_fill, p.bg, "{key}");
-            let after = painted(h.output());
-            let colors = |t: &[Painted]| t.iter().map(|t| t.color).collect::<Vec<_>>();
-            assert_eq!(colors(&after), colors(&before), "{key}: a color changed");
-            let fills =
-                |r: Vec<(egui::Rect, Color32)>| r.into_iter().map(|(_, c)| c).collect::<Vec<_>>();
-            assert_eq!(
-                fills(rects(h.output())),
-                fills_before,
-                "{key}: a fill changed"
-            );
-        }
-    }
-
-    /// One page in every scheme; how many texts were checked.
-    fn page_in_every_scheme(source: &crate::data::Source, route: Route) -> usize {
-        let mut checked = 0usize;
-        let books = crate::data::load_once(source).unwrap();
-        let mut h = Harness::builder()
-            .with_size(egui::vec2(1400.0, 2400.0))
-            .build_eframe(|cc| crate::App::with_books(&cc.egui_ctx, books, false, route.clone()));
-        h.run_steps(4);
-        let mut first: Option<Vec<(String, i32, i32)>> = None;
-        for s in all() {
-            let ctx = h.ctx.clone();
-            h.state_mut().set_scheme(&ctx, &s.key());
-            h.run_steps(3);
-            // Thumbnails render in the background: all of them first.
-            h.state_mut().settle(&ctx);
-            h.run_steps(2);
-            let texts = seen(h.output(), s.palette().bg);
-            let p = s.palette();
-            let shown = crate::theme::pal(&h.ctx);
-            assert_eq!((shown.bg, shown.text), (p.bg, p.text), "{}", s.label());
-            let now = words(&texts, &s.label());
-            assert!(now.len() > 10, "{route:?}: little was painted");
-            match &first {
-                None => first = Some(now),
-                Some(want) => assert_eq!(&now, want, "{route:?} in {}", s.label()),
-            }
-            // Each run of text against what was painted under it by
-            // then.
-            for t in texts {
-                let ratio = contrast(t.color, t.ground);
-                assert!(
-                    ratio >= READABLE,
-                    "{route:?} in {}: {:?} at {:?} is {ratio:.2}:1 ({:?} on {:?})",
-                    s.label(),
-                    t.text,
-                    t.pos,
-                    t.color,
-                    t.ground
-                );
-                checked += 1;
-            }
-        }
-        checked
-    }
-
-    #[test]
-    fn every_scheme_paints_the_same_words_and_figures_readably() {
-        let dir = crate::test_support::TempDir(
-            std::env::temp_dir().join(format!("ledger-gui-schemes-painted-{}", std::process::id())),
-        );
-        let _ = std::fs::remove_dir_all(&dir.0);
-        let today = chrono::NaiveDate::from_ymd_opt(2026, 10, 12).unwrap();
-        crate::demo::build(&dir.0, today).unwrap();
-        let source = crate::data::Source {
-            data_dir: dir.0.join("books-data"),
-            today: Some(today),
-        };
-        let entry = crate::data::load_once(&source)
-            .unwrap()
-            .ledger
-            .posted_entries()
-            .next()
-            .map(|e| e.id())
-            .expect("the demo books have entries");
-        let routes = [
-            Route::Entry(entry),
-            Route::Company,
-            Route::Assets,
-            Route::Documents,
-            Route::Overview,
-            Route::Cash,
-            Route::Profit,
-            Route::Transactions,
-            Route::Reports(ReportKind::ProfitAndLoss),
-            Route::Reports(ReportKind::BalanceSheet),
-            Route::Accounts,
-            Route::Parties,
-            Route::Projects,
-            Route::Journal,
-        ];
-        // A page a thread: each checks every scheme.
-        let checked: usize = std::thread::scope(|scope| {
-            let threads: Vec<_> = routes
-                .into_iter()
-                .map(|route| {
-                    let source = &source;
-                    scope.spawn(move || page_in_every_scheme(source, route))
-                })
-                .collect();
-            threads.into_iter().map(|t| t.join().unwrap()).sum()
-        });
-        assert!(checked > 10_000, "{checked} texts checked");
     }
 }

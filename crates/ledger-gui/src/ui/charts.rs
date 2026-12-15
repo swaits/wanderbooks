@@ -12,7 +12,7 @@ use gpui::{
     Pixels, Role, SharedString, StatefulInteractiveElement, Styled, TextAlign, TextRun, Window,
     canvas, div, fill, point, px, size,
 };
-use ledger_core::kernel::Amount;
+use ledger_core::kernel::{Amount, Rounding, round_step};
 use rust_decimal::Decimal;
 use std::sync::Arc;
 
@@ -45,15 +45,14 @@ pub fn axis(values: impl Iterator<Item = Decimal>) -> Option<(Decimal, Decimal, 
             magnitude = step;
         }
     }
-    let lo = Amount::checked_mul(step, Amount::checked_div(min, step)?.floor())?;
-    let hi = Amount::checked_mul(step, Amount::checked_div(max, step)?.ceil())?
-        .max(if min == max { step } else { max });
+    let lo = round_step(min, step, Rounding::TowardNegativeInfinity)?;
+    // The step covers the span in at most four intervals. Extend from
+    // the lower grid line until the upper one covers the last value.
+    let mut hi = lo;
     let mut ticks = vec![lo];
-    while let Some(&last) = ticks.last()
-        && last < hi
-        && ticks.len() < 64
-    {
-        ticks.push(Amount::checked_add(last, step)?);
+    while hi < max || hi == lo {
+        hi = Amount::checked_add(hi, step)?;
+        ticks.push(hi);
     }
     Some((lo, hi, ticks))
 }

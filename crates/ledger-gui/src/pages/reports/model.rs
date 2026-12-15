@@ -5,11 +5,11 @@
 //! [`Setup`] into what the page draws (or why it can't). No arithmetic
 //! of its own beyond the kernel's: every sum comes from ledger-core.
 
+use super::super::icon;
 use crate::books::Books;
 use crate::fmt;
 use crate::nav::ReportKind;
 use chrono::{Datelike, Days, Months, NaiveDate};
-use egui_phosphor::regular as icon;
 use ledger_core::analysis::{Interval, intervals};
 use ledger_core::kernel::Amount;
 use ledger_core::money::{add_in_range, neg, sub_in_range};
@@ -1535,9 +1535,8 @@ pub(crate) struct Built {
 }
 
 impl Built {
-    /// The table its PDF and spreadsheet copy are made from (the GPUI
-    /// page's; egui's draws each body itself).
-    #[cfg_attr(not(feature = "gpui-ui"), allow(dead_code))]
+    /// The table its PDF and spreadsheet copy are made from (the general
+    /// ledger's is [`gl_table`]).
     pub(crate) fn table(&self) -> Option<Table> {
         match &self.body {
             Body::Table(t) | Body::Vendor1099 { table: t, .. } => Some(t.clone()),
@@ -1547,8 +1546,8 @@ impl Built {
     }
 }
 
-/// Build `kind` as `setup` asks, from the books (egui's report body, now
-/// shared): the split is dropped past [`MAX_COLUMNS`] with a note, the
+/// Build `kind` as `setup` asks, from the books (the report
+/// page's model): the split is dropped past [`MAX_COLUMNS`] with a note, the
 /// comparison where the report takes none.
 pub(crate) fn build(b: &Books, kind: ReportKind, setup: &Setup) -> Built {
     let c = controls(kind, setup);

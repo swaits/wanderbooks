@@ -741,9 +741,8 @@ impl TextField {
 
     fn offset_to_utf16(&self, offset: usize) -> usize {
         self.content[..offset.min(self.content.len())]
-            .chars()
-            .map(char::len_utf16)
-            .sum()
+            .encode_utf16()
+            .count()
     }
 
     /// An offset inside a surrogate pair rounds down to the char's start.

@@ -493,6 +493,7 @@ fn each_state_is_read_from_the_servers_answer_and_is_the_companys_own(
     );
     let a = view.read_with(cx, |app, _| app.status_of(0));
     assert_eq!(a.word(), "Claude Code connected");
+    assert!(gpui_support::bounds(cx, "working-arc").is_none());
     assert_eq!(a.detail(), "Posted an entry, 10 seconds ago");
     assert!(gpui_support::a11y_tree(cx).has_label("Claude Code connected"));
 
@@ -511,6 +512,7 @@ fn each_state_is_read_from_the_servers_answer_and_is_the_companys_own(
     assert_eq!(links(&view, cx)[0], Link::Working);
     let a = view.read_with(cx, |app, _| app.status_of(0));
     assert_eq!(a.word(), "Claude Code is working");
+    gpui_support::require_bounds(cx, "working-arc");
     assert_eq!(a.detail(), "Last: posted an entry, 10 seconds ago");
 
     // Two programs on one company.

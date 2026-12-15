@@ -15,7 +15,11 @@ path = "src/main.rs"
 default = ["gui"]
 # The viewer. Off in the server-only build for another machine (plan
 # D-22, P9), so a headless machine carries no window libraries.
-gui = ["dep:ledger-gui", "dep:ledger-link"]
+gui = ["dep:ledger-gui", "dep:ledger-link", "dep:embed-resource"]
+
+[build-dependencies]
+# GPUI loads the first icon resource of the running executable on Windows.
+embed-resource = { version = "3", optional = true }
 
 [dependencies]
 ledger-host = { path = "../ledger-host" }

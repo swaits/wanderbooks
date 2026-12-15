@@ -74,7 +74,7 @@ not have open when it says ready (it failed to open) is a notice for that
 company. The format upgrade of a company, asked in the window, is an admin
 request to this same server (`UpgradeFormat`), since there is no host.
 *Enforced:* `ledger_gui::serving::Serving` (`start`, `open`, `close`,
-`take_notices`), `ledger_gui::app::App::open` and `App::close`,
+`take_notices`), `ledger_gui::ui::app::WbApp::open` and `WbApp::close`,
 `ledger_host::app_server::AppServer::open_book` and `close_book`,
 `AppHost::not_open` and `AppHost::upgrade_format`, `Serving::retry`.
 *Checked:* `ledger-gui` `tests/host_holds.rs` (the button; `the_notice_in_the_window_has_the_button_and_it_goes_when_the_server_starts`);
@@ -139,7 +139,7 @@ while a job that changes the books is running (a restore, a format
 upgrade: they hold the window already). A server that has exited on its own
 is shown to the person at once, as a notice that assistants cannot reach
 their companies.
-*Enforced:* `ledger_gui::app::App` (`guard_server_close`),
+*Enforced:* `ledger_gui::ui::app::WbApp` (`request_window_close`),
 `ledger_gui::serving::Serving::begin_stop`, `ledger_host::app_server::STOP_WAIT`.
 *Checked:* `ledger-gui` `tests/serving.rs` (`closing_the_window_stops_the_server_and_waits_for_it`,
 `a_server_that_will_not_exit_is_left_closing_and_the_window_closes`,
@@ -245,7 +245,7 @@ and never happens again, whatever is connected or revoked later; an
 installation that has an assistant never sees it. It is asked only after the
 server has answered, never from a guess, and not in a window that has no
 server.
-*Enforced:* `ledger_gui::app::App::first_connect`.
+*Enforced:* `ledger_gui::ui::app::WbApp::first_connect`.
 *Checked:* `ledger-gui` `tests/web_connect.rs`
 (`the_connect_page_opens_by_itself_once_for_a_first_run`,
 `the_connect_page_does_not_open_when_it_was_shown_or_an_assistant_exists`).

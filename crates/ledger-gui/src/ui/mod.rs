@@ -1,6 +1,4 @@
-//! The GPUI viewer (feature `gpui-ui`), replacing the egui viewer page by
-//! page. `ledger_gui::run` opens it when the feature is on; the egui
-//! viewer stays the default until the port is done.
+//! The GPUI desktop viewer launched by `ledger_gui::run`.
 //!
 //! - `app`: the shell (tabs, sidebar, top bar, history, loading)
 //! - `page`: the page contract and the route match
@@ -91,6 +89,22 @@ pub fn bind_keys(cx: &mut gpui::App) {
     palette::bind_keys(cx);
 }
 
+#[cfg(any(test, target_os = "linux", target_os = "freebsd"))]
+fn window_icon() -> Option<std::sync::Arc<image::RgbaImage>> {
+    image::load_from_memory(include_bytes!(
+        "../../../../deploy/packaging/icons/512x512.png"
+    ))
+    .ok()
+    .map(|image| std::sync::Arc::new(image.into_rgba8()))
+}
+
+#[test]
+fn the_x11_window_uses_the_package_icon() {
+    let icon = window_icon().expect("the package icon decodes");
+    assert_eq!(icon.dimensions(), (512, 512));
+    assert_eq!(icon.as_raw().len(), 512 * 512 * 4);
+}
+
 /// Open the window and run until it closes.
 pub fn run(launch: Launch) -> Result<(), Box<dyn std::error::Error>> {
     let result = std::rc::Rc::new(std::cell::Cell::new(Ok(())));
@@ -109,6 +123,8 @@ pub fn run(launch: Launch) -> Result<(), Box<dyn std::error::Error>> {
             // Small on purpose, as the egui viewer's: tiling window
             // managers hand out small slots regardless.
             window_min_size: Some(size(px(360.0), px(400.0))),
+            #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+            icon: window_icon(),
             app_id: Some("wanderbooks".into()),
             titlebar: Some(gpui::TitlebarOptions {
                 title: Some("Wanderbooks".into()),

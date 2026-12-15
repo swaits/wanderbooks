@@ -7,16 +7,16 @@
 //!       settings, and never in the books' private folder.
 //! SOURCE: owner, 2026-10-19 (preferences "in the OS's platform-native
 //!         location (like XDG on Linux)"); plan I-8 (the viewer writes
-//!         nothing under the data root; only eframe preferences under
-//!         $HOME). Found 2026-10-19: eframe's default, named after the app
-//!         id "wanderbooks", is $XDG_DATA_HOME/wanderbooks, the data
+//!         nothing under the data root; only viewer preferences under
+//!         $HOME). Found 2026-10-19: the old default, named after the app
+//!         id "wanderbooks", was $XDG_DATA_HOME/wanderbooks, the data
 //!         root's own default place.
 //! INVARIANTS:
 //!   1. Linux and the BSDs: $XDG_CONFIG_HOME/wanderbooks-viewer/viewer.ron
 //!      ($XDG_CONFIG_HOME only if absolute, else ~/.config); macOS:
 //!      ~/Library/Application Support/wanderbooks-viewer/viewer.ron;
 //!      Windows: %APPDATA%\wanderbooks-viewer\viewer.ron.
-//!   2. Preferences eframe kept in its old place (app.ron in
+//!   2. Preferences kept in the old place (app.ron in
 //!      $XDG_DATA_HOME/wanderbooks and the like) are moved once, when the
 //!      new place has none: only that one file, nothing else there is
 //!      read or touched.
@@ -28,8 +28,10 @@ use std::path::{Path, PathBuf};
 pub const DIR: &str = "wanderbooks-viewer";
 /// Its preferences file.
 pub const FILE: &str = "viewer.ron";
-/// eframe's own file name, in its old place.
+/// The legacy file name, in its old place.
 const OLD_FILE: &str = "app.ron";
+/// The app id used for the legacy storage folder.
+const OLD_APP_ID: &str = "wanderbooks";
 
 /// The preferences file for an account whose home is `home`, given
 /// `$XDG_CONFIG_HOME` (or `%APPDATA%` on Windows) (INVARIANT 1).
@@ -47,6 +49,40 @@ pub fn path_in(home: &Path, config_home: Option<&Path>) -> PathBuf {
             .unwrap_or_else(|| home.join(".config"))
     };
     base.join(DIR).join(FILE)
+}
+
+/// The legacy preferences folder for an account whose home is `home`, given
+/// `$XDG_DATA_HOME` (or `%APPDATA%` on Windows) (INVARIANT 2).
+fn old_storage_dir_in(home: &Path, data_home: Option<&Path>) -> PathBuf {
+    if cfg!(target_os = "macos") {
+        home.join("Library")
+            .join("Application Support")
+            .join(OLD_APP_ID)
+    } else if cfg!(windows) {
+        data_home
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| home.join("AppData").join("Roaming"))
+            .join(OLD_APP_ID)
+            .join("data")
+    } else {
+        data_home
+            .filter(|p| p.is_absolute())
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| home.join(".local").join("share"))
+            .join(OLD_APP_ID)
+    }
+}
+
+/// The legacy preferences folder for this account, if it has a home.
+fn old_storage_dir() -> Option<PathBuf> {
+    let home = std::env::home_dir()?;
+    let var = if cfg!(windows) {
+        "APPDATA"
+    } else {
+        "XDG_DATA_HOME"
+    };
+    let data = std::env::var_os(var).map(PathBuf::from);
+    Some(old_storage_dir_in(&home, data.as_deref()))
 }
 
 /// The preferences file for this account, if it has a home.
@@ -84,7 +120,7 @@ pub fn move_old(old_dir: &Path, new: &Path) {
 /// (INVARIANT 2): None when the account has no home.
 pub fn prepare() -> Option<PathBuf> {
     let new = path()?;
-    if let Some(old_dir) = eframe::storage_dir("wanderbooks") {
+    if let Some(old_dir) = old_storage_dir() {
         move_old(&old_dir, &new);
     }
     Some(new)
@@ -113,6 +149,18 @@ mod tests {
         );
         // Never the data root's place.
         assert!(!path_in(home, None).starts_with("/home/someone/.local/share/wanderbooks"));
+        assert_eq!(
+            old_storage_dir_in(home, None),
+            Path::new("/home/someone/.local/share/wanderbooks")
+        );
+        assert_eq!(
+            old_storage_dir_in(home, Some(Path::new("/data"))),
+            Path::new("/data/wanderbooks")
+        );
+        assert_eq!(
+            old_storage_dir_in(home, Some(Path::new("rel"))),
+            Path::new("/home/someone/.local/share/wanderbooks")
+        );
     }
 
     #[test]

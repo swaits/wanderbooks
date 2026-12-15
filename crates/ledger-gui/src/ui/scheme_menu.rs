@@ -58,12 +58,12 @@ impl Default for SchemeUi {
     }
 }
 
-fn hsla(c: egui::Color32) -> Hsla {
+fn hsla(c: crate::theme::Rgb) -> Hsla {
     Rgba {
         r: f32::from(c.r()) / 255.0,
         g: f32::from(c.g()) / 255.0,
         b: f32::from(c.b()) / 255.0,
-        a: f32::from(c.a()) / 255.0,
+        a: 1.0,
     }
     .into()
 }

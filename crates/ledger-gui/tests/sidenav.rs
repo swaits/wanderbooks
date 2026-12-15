@@ -9,7 +9,7 @@
 //! GOAL: every link reachable and never under the footer, at any height
 //!       and scale, sidebar and rail; a window where everything fits
 //!       looks exactly as it did.
-//! SOURCE: ui/navigation.rs (SidebarFit, fit_sidebar, sidebar, rail, live_status).
+//! SOURCE: WB-assist-1 (all links fit at 1479x519), owner report above.
 //! ```
 //!
 //! Pure layout-constant checks run by default; GPUI sidebar & rail fit,

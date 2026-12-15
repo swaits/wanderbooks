@@ -116,6 +116,16 @@ def main():
             sys.exit(f"notices: cargo metadata does not list {name} {version}")
         directory, repository = known[(name, version)]
         files = licence_files(directory)
+        if not files and (name, version) == ("zune-inflate", "0.2.54"):
+            # This release puts its notice at the top of the library source.
+            header, end, _ = text_of(os.path.join(directory, "src", "lib.rs")).partition("*/")
+            if not end or not header.startswith("/*") or "Copyright" not in header:
+                sys.exit("notices: missing zune-inflate copyright header")
+            text = header + end
+            texts.setdefault(" ".join(text.split()), (text, []))[1].append(
+                f"{name} {version} (src/lib.rs header)"
+            )
+            continue
         if not files:
             if not repository:
                 sys.exit(

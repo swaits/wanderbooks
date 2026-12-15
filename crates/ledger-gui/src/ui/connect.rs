@@ -578,6 +578,7 @@ impl WbApp {
                 .debug_selector(move || format!("tab-mark-{i}"))
                 .role(Role::Image)
                 .aria_label(SharedString::from(s.hover()))
+                .tooltip(super::navigation::text_tooltip(s.hover(), *p))
                 .child(mark(s.link, 14.0, p))
                 .into_any_element()
         })
@@ -1783,14 +1784,55 @@ fn pending_card(
 /// The shape of a state: plugs apart, plugs together, a turning arc
 /// (crate::connect INVARIANT 2: never colour alone).
 fn mark(link: Link, size: f32, p: &Palette) -> AnyElement {
-    let (glyph, color) = match link {
-        Link::Unknown => return div().w(px(size)).into_any_element(),
-        Link::None => (icon::PLUGS, p.faint),
-        Link::Connected => (icon::PLUGS_CONNECTED, p.positive),
-        Link::Working => (icon::CIRCLE_NOTCH, p.accent),
-    };
-    kit::icon(glyph, size, color)
+    use gpui::{Animation, AnimationExt, PathBuilder, canvas, point};
+
+    if let Some(glyph) = link.glyph() {
+        let color = if link == Link::Connected {
+            p.positive
+        } else {
+            p.faint
+        };
+        return kit::icon(glyph, size, color)
+            .flex_shrink_0()
+            .into_any_element();
+    }
+    if link == Link::Unknown {
+        return div().w(px(size)).into_any_element();
+    }
+    let color = p.accent;
+    div()
+        .size(px(size))
         .flex_shrink_0()
+        .debug_selector(|| "working-arc".into())
+        .with_animation(
+            "working",
+            Animation::new(Duration::from_secs(1)).repeat_synced(),
+            move |el, phase| {
+                el.child(
+                    canvas(
+                        |_, _, _| (),
+                        move |bounds, (), window, _| {
+                            let center = bounds.center();
+                            let radius = px(size * 0.4);
+                            let (sin, cos) = (phase * std::f32::consts::TAU).sin_cos();
+                            let mut arc = PathBuilder::stroke(px(1.8));
+                            arc.move_to(point(center.x + radius * cos, center.y + radius * sin));
+                            arc.arc_to(
+                                point(radius, radius),
+                                px(0.),
+                                true,
+                                true,
+                                point(center.x + radius * sin, center.y - radius * cos),
+                            );
+                            if let Ok(path) = arc.build() {
+                                window.paint_path(path, color);
+                            }
+                        },
+                    )
+                    .size_full(),
+                )
+            },
+        )
         .into_any_element()
 }
 

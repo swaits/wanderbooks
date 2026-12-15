@@ -199,7 +199,7 @@ SCENARIOS:
      so; a full table still takes a real person's request.
 ```
 
-*Enforced:* `Remote::authorize`, `Remote::wait`, `Remote::decide`, `Remote::pending_list`, `Remote::make_pending_room`, `match_code`, `is_vendor_host`, `waiting` and `problem` (the page), `ledger_gui::connect::State::web_prompt`, `newest_waiting`, `ledger_host::app_server::AppServer::web_decide`.
+*Enforced:* `Remote::authorize`, `Remote::wait`, `Remote::decide`, `Remote::pending_list`, `Remote::make_pending_room`, `match_code`, `is_vendor_host`, `waiting` and `problem` (the page), `WbApp::web_prompt`, `newest_waiting`, `ledger_host::app_server::AppServer::web_decide`.
 *Checked:* `ledger-mcp` unit tests `a_stranger_who_knows_the_product_gets_no_code_without_an_allow`, `the_window_is_told_who_asks_and_the_page_only_says_to_look`, `a_refusal_and_a_timeout_send_the_browser_back_denied_and_make_nothing`, `waiting_requests_give_way_and_never_fill_the_window_against_a_real_one`, `a_name_is_shown_without_invisible_or_direction_changing_characters_and_short`, `a_strangers_words_never_become_markup`; `ledger-gui` `tests/assistants.rs` (`a_web_assistant_asking_is_put_to_the_person_over_any_page_in_plain_words`, `waiting_requests_each_show_their_own_code_and_only_a_few_are_drawn`, `refusing_and_allowing_with_posting_are_their_own_answers`, `a_request_that_ran_out_goes_away_and_posting_is_turned_on_and_off_on_the_connect_page`).
 
 **WB-remote-6** Every Allow is a new approval with exactly what was ticked; a revoke ends it at once and for good.

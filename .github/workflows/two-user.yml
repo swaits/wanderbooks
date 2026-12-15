@@ -31,7 +31,7 @@ jobs:
       - name: Build the server-only executable and the test
         run: |
           cargo build --release -p ledger-cli --no-default-features
-          cargo test -p ledger-cli --test two_user --no-run
+          cargo test -p ledger-cli --no-default-features --test two_user --no-run
       - name: Two accounts, one data root only one can read
         run: |
           set -euo pipefail
@@ -108,4 +108,4 @@ jobs:
           WB_WRITE_BOOK=tunnel \
           WB_WRITE_TOKEN="$WRITE_TOKEN" \
           WB_SOURCE_DIR=/tmp/source \
-            cargo test -p ledger-cli --test two_user -- --nocapture --test-threads=1
+            cargo test -p ledger-cli --no-default-features --test two_user -- --nocapture --test-threads=1

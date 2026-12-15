@@ -27,7 +27,7 @@ fn licenses_prints_the_notices_and_nothing_on_stderr() {
         "Apache License",
         "SIL OPEN FONT LICENSE",
         "rust_decimal",
-        "egui",
+        "gpui",
         "rusqlite",
         "Inter Project Authors",
         "Bitstream",

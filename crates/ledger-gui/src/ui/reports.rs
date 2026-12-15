@@ -1089,7 +1089,7 @@ fn general_ledger(
     // Narrow, the description gives way down to 120 points, then the
     // table scrolls sideways.
     const FIXED: [f32; 6] = [86.0, 52.0, 0.0, 110.0, 110.0, 120.0];
-    let fixed: f32 = FIXED.iter().sum();
+    let fixed: f32 = FIXED.into_iter().fold(0.0, std::ops::Add::add);
     let w = (width - 34.0).max(fixed + 120.0);
     let flex = w - fixed;
     let row = |vals: [String; 6], strong: bool, color: Hsla| {

@@ -80,7 +80,7 @@ clamped to fit. `ledger_package`
 `cash_flow_statement`, `build_package`; `ledger-mcp` `BooksServer::periods`,
 `statement_range`, `as_of`, every report tool, `books.show`, the
 generated descriptions (`described`) and parameter docs; `ledger-gui`
-`Books::periods`, `default_period`, `fiscal_ytd`, `App::show`,
+`Books::periods`, `default_period`, `fiscal_ytd`, `Tab::show`,
 `RegisterRange`. **Checked:** `ledger-core` `calendar.rs` unit tests and
 `tests/properties.rs` `prop_period_defaults_resolve`; `ledger-mcp`
 `server.rs` `period_tools_describe_the_one_default`; `ledger-cli`

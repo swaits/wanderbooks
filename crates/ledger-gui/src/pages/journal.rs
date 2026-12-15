@@ -1,23 +1,12 @@
 //! The journal: every event, in order, as recorded. The audit trail an
 //! accountant wants and the raw truth everything else is built from.
 
-use super::page;
-use crate::app::Shell;
+use super::icon;
 use crate::books::{Books, entry_refs};
 use crate::fmt;
 use crate::nav::Route;
-use crate::theme::{self, pal};
-use crate::widgets;
-use egui::{CornerRadius, Margin, RichText, Sense, Ui, vec2};
-use egui_phosphor::regular as icon;
 use ledger_store::JournalLine;
 use serde_json::Value;
-
-#[derive(Default)]
-pub struct State {
-    pub query: String,
-    pub hide_steps: bool,
-}
 
 pub struct Event {
     pub icon: &'static str,
@@ -1389,196 +1378,22 @@ pub fn route_name(b: &Books, r: &Route) -> String {
     }
 }
 
-pub fn show(ui: &mut Ui, b: &Books, selected: Option<u64>, shell: &mut Shell<'_>) {
-    if let Some(seq) = selected
-        && let Some((line, standing)) = b.history.get(seq.saturating_sub(1) as usize)
-    {
-        super::split(
-            ui,
-            "journal",
-            480.0,
-            shell,
-            |ui, shell| list(ui, b, selected, shell),
-            |ui, shell| detail(ui, b, line, *standing, shell),
-        );
-    } else {
-        list(ui, b, None, shell);
-    }
-}
-
-fn list(ui: &mut Ui, b: &Books, selected: Option<u64>, shell: &mut Shell<'_>) {
-    let p = pal(ui.ctx());
-    page(ui, "journal", |ui| {
-        widgets::page_header(
-            ui,
-            "Journal",
-            &format!(
-                "Every change to the books, in order: {} events, each hash-chained to the one before. Nothing is ever edited or deleted; corrections are new events.",
-                b.history.len()
-            ),
-        );
-        let st = &mut shell.state.journal;
-        ui.horizontal_wrapped(|ui| {
-            ui.add(
-                egui::TextEdit::singleline(&mut st.query)
-                    .hint_text(format!("{} Filter events", icon::MAGNIFYING_GLASS))
-                    .desired_width(ui.available_width().min(320.0)),
-            );
-            ui.checkbox(&mut st.hide_steps, "Hide entry-building steps");
-        });
-        ui.add_space(10.0);
-        let rows = rows(b, &st.query, st.hide_steps);
-        widgets::card(ui, |ui| {
-            let row_h = 34.0;
-            egui::ScrollArea::vertical()
-                .id_salt("journal_rows")
-                .max_height(ui.available_height().max(400.0))
-                .show_rows(ui, row_h, rows.len(), |ui, range| {
-                    for (line, ev) in &rows[range] {
-                        let (rect, resp) = ui
-                            .allocate_exact_size(vec2(ui.available_width(), row_h), Sense::click());
-                        let on = selected == Some(line.seq);
-                        let fresh = line.seq > b.fresh_from_seq && shell.since_update < 8.0;
-                        if on {
-                            ui.painter()
-                                .rect_filled(rect, CornerRadius::same(6), p.selected);
-                        } else if fresh {
-                            ui.painter()
-                                .rect_filled(rect, CornerRadius::same(6), p.new_highlight);
-                        } else if resp.hovered() {
-                            ui.painter()
-                                .rect_filled(rect, CornerRadius::same(6), p.hover);
-                        }
-                        let painter = ui.painter_at(rect);
-                        let y = rect.center().y;
-                        painter.text(
-                            egui::pos2(rect.left() + 8.0, y),
-                            egui::Align2::LEFT_CENTER,
-                            format!("{}", line.seq),
-                            theme::regular(12.0),
-                            p.faint,
-                        );
-                        painter.text(
-                            egui::pos2(rect.left() + 56.0, y),
-                            egui::Align2::LEFT_CENTER,
-                            ev.icon,
-                            egui::FontId::proportional(15.0),
-                            p.muted,
-                        );
-                        // The timestamp yields to the event when it's tight.
-                        let ts = painter.layout_no_wrap(
-                            fmt::timestamp(&line.ts),
-                            theme::regular(12.0),
-                            p.faint,
-                        );
-                        let ts_w = if rect.width() - 80.0 - ts.size().x - 24.0 >= 200.0 {
-                            let w = ts.size().x;
-                            painter.galley(
-                                egui::pos2(rect.right() - 8.0 - w, y - ts.size().y / 2.0),
-                                ts,
-                                p.faint,
-                            );
-                            w + 24.0
-                        } else {
-                            8.0
-                        };
-                        widgets::clipped_text(
-                            &painter,
-                            egui::pos2(rect.left() + 80.0, y),
-                            &ev.text,
-                            theme::regular(13.0),
-                            p.text,
-                            rect.width() - 80.0 - ts_w,
-                        );
-                        if resp.clicked() {
-                            shell.go(Route::JournalEvent(line.seq));
-                        }
-                    }
-                });
-        });
-    });
-}
-
-fn detail(
-    ui: &mut Ui,
-    b: &Books,
-    line: &JournalLine,
-    standing: ledger_store::calls::Standing,
-    shell: &mut Shell<'_>,
-) {
-    let p = pal(ui.ctx());
-    let ev = event_for(b, line, standing);
-    egui::ScrollArea::vertical()
-        .id_salt("event_detail")
-        .show(ui, |ui| {
-            ui.label(
-                RichText::new(format!("Event {}", line.seq))
-                    .font(theme::regular(12.5))
-                    .color(p.muted),
-            );
-            ui.label(RichText::new(&ev.text).font(theme::semibold(17.0)));
-            ui.add_space(10.0);
-            let fact = |ui: &mut Ui, k: &str, v: &str| {
-                ui.horizontal(|ui| {
-                    ui.add_sized(
-                        vec2(90.0, 18.0),
-                        egui::Label::new(
-                            RichText::new(k).font(theme::regular(12.5)).color(p.muted),
-                        ),
-                    );
-                    ui.add(egui::Label::new(RichText::new(v).font(theme::regular(12.5))).wrap());
-                });
-            };
-            if let Some(note) = standing.note() {
-                fact(ui, "Counts", note);
-            }
-            fact(ui, "Type", &line.line_type);
-            fact(ui, "Recorded", &fmt::timestamp(&line.ts));
-            fact(ui, "Previous", &line.prev);
-            let own = own_hash(line);
-            fact(ui, "This hash", &own);
-            for r in ev.route.iter().chain(&ev.also) {
-                ui.add_space(6.0);
-                if ui
-                    .button(format!(
-                        "{} Open {}",
-                        icon::ARROW_SQUARE_OUT,
-                        route_name(b, r)
-                    ))
-                    .clicked()
-                {
-                    shell.go(r.clone());
-                }
-            }
-            ui.add_space(12.0);
-            ui.label(RichText::new("Payload").font(theme::semibold(13.0)));
-            ui.add_space(4.0);
-            let json = serde_json::to_string_pretty(&line.payload).unwrap_or_default();
-            egui::Frame::new()
-                .fill(p.hover)
-                .corner_radius(CornerRadius::same(8))
-                .inner_margin(Margin::same(10))
-                .show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.add(egui::Label::new(RichText::new(json).monospace().size(12.0)).wrap());
-                });
-        });
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::{Build, d, find, render};
+    use crate::test_support::{Build, d};
 
-    /// The journal names an entry it posted by number, description and
-    /// amount.
     #[test]
     fn the_journal_names_a_posted_entry() {
         let mut b = Build::new("journal-posted");
         let (cash, capital) = (b.cash, b.capital);
         let e = b.post_as("Opening deposit", d(2026, 1, 2), cash, capital, 100_000);
         let (_dir, books) = b.books();
-        let (texts, _) = render(books, Route::Journal, |_| {});
-        find(&texts, &format!("Posted #{e} Opening deposit ($1,000.00)"));
+        let want = format!("Posted #{e} Opening deposit ($1,000.00)");
+        assert!(
+            rows(&books, "", false)
+                .iter()
+                .any(|(_, ev)| ev.text == want)
+        );
     }
 }

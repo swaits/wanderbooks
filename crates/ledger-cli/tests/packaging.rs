@@ -442,8 +442,8 @@ fn desktop(text: &str) -> Vec<(String, String)> {
 fn the_desktop_entries_launch_plain_wanderbooks_with_the_icon_and_the_window_id() {
     // The id the window announces, which the launcher matches (Wayland, and
     // X11's WM class).
-    let gui = read("crates/ledger-gui/src/lib.rs");
-    assert!(gui.contains(r#".with_app_id("wanderbooks")"#));
+    let gui = read("crates/ledger-gui/src/ui/mod.rs");
+    assert!(gui.contains(r#"app_id: Some("wanderbooks".into())"#));
     for file in [
         "deploy/packaging/wanderbooks-static.desktop",
         "deploy/packaging/wanderbooks.desktop",

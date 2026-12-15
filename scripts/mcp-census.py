@@ -72,7 +72,7 @@ INTERNAL_REF_RE = re.compile(
 
 
 def compact_json(obj: Any) -> str:
-    return json.dumps(obj, separators=(",", ":"), ensure_ascii=False)
+    return json.dumps(obj, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
 
 
 def compact_bytes(obj: Any) -> int:

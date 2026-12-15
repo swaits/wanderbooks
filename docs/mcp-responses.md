@@ -41,7 +41,32 @@ CARGO_PROFILE_DEV_DEBUG=0 CARGO_BUILD_JOBS=4 \
   -- --ignored --exact --nocapture
 ```
 
-*(Note: `measure_mcp_responses_demo_books` is compiled under `#[cfg(feature = "gui")]` and was **not** executed in the headless `--no-default-features` baseline below.)*
+### Viewer demo verification
+
+The default-feature rerun included all three disposable suites and the
+projection self-check. All four tests passed. The Juniper Studio LLC demo
+added 112 measured responses across 64 distinct methods/tools to the
+115 synthetic and 90 historical responses below. All 317 were HTTP 200,
+including expected application-level refusals. Each JSON-RPC line had
+the same byte length as its compact reserialization. This checks length,
+not byte-for-byte equivalence. Setup probes are outside those counts.
+
+| Juniper request | Measured JSON-RPC response bytes |
+|---|---:|
+| Full catalog | 561,893 |
+| Populated start | 16,852 |
+| Entries handbook tool / section resource | 9,916 / 2,088 |
+| Entry search, 10 / 50 / 200 rows | 3,064 / 14,702 / 58,300 |
+| Digest, one month / full history | 12,446 / 103,324 |
+| All 139 receipts, metadata | 109,064 |
+| Five calls to create and post a two-line entry, responses only | 8,058 |
+| CPA package response / separately transferred ZIP | 3,702 / 362,738 |
+
+Catalog totals depend on the company-specific introduction and RPC
+envelope. The [catalog regression baseline](mcp-census.md) fixes both
+using an unnamed company over stdio. For relative comparisons this
+response harness rounds four-byte token estimates down, while the
+census rounds up. Use the byte columns to compare or aggregate.
 
 ---
 
@@ -67,7 +92,7 @@ CARGO_PROFILE_DEV_DEBUG=0 CARGO_BUILD_JOBS=4 \
 
 ### Metric Definitions
 
-- **Wire B:** Exact UTF-8 byte length of the verbatim JSON-RPC 2.0 message line extracted from the MCP HTTP response before parsing (verified identical to compact `serde_json::to_string` on 100% of replies).
+- **Wire B:** Exact UTF-8 byte length of the verbatim JSON-RPC 2.0 message line extracted from the MCP HTTP response before parsing (verified equal in byte length to compact `serde_json::to_string` on 100% of replies).
 - **HTTP B:** Exact raw HTTP response body bytes. Every reply from `wanderbooks server` was SSE-framed (`text/event-stream`), adding a fixed **34–48 bytes** of SSE framing (`data: ...\n\n`) per reply.
 - **Struct B:** Compact JSON UTF-8 bytes of `result.structuredContent` (`0` when absent, e.g. discovery methods, `resources/read`, `prompts/get`, and plain-text tool errors).
 - **Text B:** Unescaped UTF-8 bytes of text content (`result.content[*].text`, `result.contents[*].text`, or `result.messages[*].content.text`). Note that inside the JSON-RPC wire payload, `content[0].text` is JSON-string-escaped (`\"`, `\n`, `\\`), making its wire footprint larger than `Text B`.
@@ -336,6 +361,5 @@ CARGO_PROFILE_DEV_DEBUG=0 CARGO_BUILD_JOBS=4 \
 ## 6. Limits & What Was Not Run
 
 - **Token estimates are `floor(UTF-8 bytes / 4)`:** No external tokenizer or LLM API was invoked. Actual token counts vary by model tokenizer (JSON keys/punctuation and base64 generally expand slightly above `bytes / 4`).
-- **Demo books (`gui` feature) not executed here:** `measure_mcp_responses_demo_books` (using `ledger_gui::demo::build`) is included in [`crates/ledger-cli/tests/mcp_efficiency.rs`](../crates/ledger-cli/tests/mcp_efficiency.rs) behind `#[cfg(feature = "gui")]`, but this headless verification ran with `--no-default-features` against `synthetic-studio` (built to matching 15-month studio scale) and `p2-served`.
 - **Single-book local transport only:** Measurements reflect local Unix-socket HTTP SSE transport (`wanderbooks server`), not remote relay latency or HTTP compression (`gzip`/`zstd`).
 - **Write subset:** `entry_writes` measured the core entry lifecycle (`draft_entry`, `add_line`, `preview_entry`, `post_entry` preview+confirm, `reverse_entry` preview+confirm) plus 20-row `import_bank_csv`; bulk payroll/asset/invoice write chains were not separately timed.

@@ -50,6 +50,18 @@ MCP. The [client study](mcp-code-mode.md) remains unexecuted.
   (71,129 source bytes), six prompts (7,176) and resource handoffs.
   These are available on demand. Do not charge every session for them.
 
+The [response measurements](mcp-responses.md) cover 317 JSON-RPC replies
+on three disposable suites. In Juniper Studio, when the entries section is
+known, its plain resource costs 2,088 bytes versus 9,916 for the tool with
+the index. That saves 7,828 bytes in one exchange with no extra lookup.
+Keep the tool fallback. A monthly digest costs 12,446 bytes against
+103,324 for full history. Narrow only when the task actually covers one
+month. Across 93 synthetic replies carrying both representations,
+1,048,022 JSON-RPC bytes included 493,421 structured bytes. These are
+sample costs, not a production frequency distribution. The separate
+file transfer matters too. The Juniper CPA reply was 3,702 bytes, with
+another 362,738 bytes in the ZIP.
+
 The measured full list contains 561,664 bytes of individual tool objects.
 A client retaining those objects for validation and exposing only
 `books.start` plus 139 name/title stubs initially would present about

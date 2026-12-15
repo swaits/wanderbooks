@@ -37,6 +37,10 @@ fn preference_keys_are_scoped_to_their_root_and_folder() {
 #[path = "support/gpui_tabs.rs"]
 mod gpui_tabs_support;
 
+#[cfg(all(unix, feature = "gpui-tests"))]
+#[path = "support/read_only.rs"]
+mod read_only;
+
 #[cfg(feature = "gpui-tests")]
 mod gpui_tests {
     use super::gpui_tabs_support as support;
@@ -993,6 +997,11 @@ mod gpui_tests {
         let (view, vcx) = cx.add_window_view(move |window, cx| {
             let mut app = WbApp::new_kept(launch, None, Arc::new(|| {}), Kept::default(), cx);
             app.open(two, cx);
+            // Integration tests link the normal library. Keep both caches in
+            // memory so a warm developer cache cannot hide cold render time.
+            for tab in app.tabs() {
+                tab.pages.receipts.attach(tab.jobs().spawner(), None, None);
+            }
             app.activate(0, cx);
             window.focus(app.focus_handle_ref(), cx);
             app
@@ -1043,9 +1052,7 @@ mod gpui_tests {
         routes.extend(projects.into_iter().map(Route::Project));
         for route in routes {
             gpui_support::go(&view, vcx, route);
-            pump_until(&view, vcx, "renders", |app| {
-                !app.tab().unwrap().pages.receipts.busy()
-            });
+            super::read_only::settle(&view, vcx);
         }
         for i in [0, 1, 0, 1] {
             view.update(vcx, |app, cx| app.activate(i, cx));

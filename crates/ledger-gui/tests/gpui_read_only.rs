@@ -22,6 +22,9 @@
 
 #[path = "support/gpui.rs"]
 mod gpui_support;
+#[path = "support/read_only.rs"]
+mod read_only;
+use read_only::{pump_until, settle};
 
 use gpui::{Entity, TestAppContext, VisualTestContext, px, size};
 use ledger_gui::data::{self, Source};
@@ -34,7 +37,7 @@ use std::collections::BTreeMap;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, SystemTime};
 
 type Tree = BTreeMap<PathBuf, (Vec<u8>, u64, SystemTime)>;
 
@@ -144,39 +147,6 @@ fn page_of(route: &Route) -> &'static str {
         Route::Reconciliation(_) => "reconciliation",
         Route::Connect => "connect",
     }
-}
-
-/// Take what the threads have sent until `done` holds (they are real
-/// threads; GPUI's test scheduler takes no wake from them).
-fn pump_until(
-    view: &Entity<WbApp>,
-    cx: &mut VisualTestContext,
-    what: &str,
-    done: impl Fn(&WbApp) -> bool,
-) {
-    // A hang guard only: a debug build takes a minute over every
-    // thumbnail on a loaded machine.
-    let deadline = Instant::now() + Duration::from_secs(300);
-    loop {
-        view.update(cx, |app, cx| app.pump(cx));
-        cx.run_until_parked();
-        let (ok, error) = view.read_with(cx, |app, _| {
-            (done(app), app.tab().and_then(|t| t.error.clone()))
-        });
-        assert_eq!(error, None, "{what}");
-        if ok {
-            return;
-        }
-        assert!(Instant::now() < deadline, "{what}: never happened");
-        std::thread::sleep(Duration::from_millis(5));
-    }
-}
-
-/// Every render asked for has been answered.
-fn settle(view: &Entity<WbApp>, cx: &mut VisualTestContext) {
-    pump_until(view, cx, "renders", |app| {
-        !app.tab().unwrap().pages.receipts.busy()
-    });
 }
 
 fn go(view: &Entity<WbApp>, cx: &mut VisualTestContext, route: Route) {

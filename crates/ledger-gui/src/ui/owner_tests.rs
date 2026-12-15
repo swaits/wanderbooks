@@ -14,6 +14,7 @@ use std::time::Duration;
 struct Fake {
     asked: Mutex<Vec<String>>,
     state: Mutex<FirstRun>,
+    allow_new_books: Mutex<()>,
 }
 
 impl Fake {
@@ -27,7 +28,7 @@ impl Fake {
 
 impl Owner for Fake {
     fn new_books(&self, id: &str, cur: &str) -> Result<String, String> {
-        std::thread::sleep(Duration::from_millis(300));
+        let _guard = self.allow_new_books.lock().unwrap();
         self.said(format!("new {id} {cur}"));
         self.state.lock().unwrap().books.push(id.into());
         Ok(format!("Made \"{id}\"."))
@@ -136,6 +137,12 @@ fn root() -> (tempfile::TempDir, std::path::PathBuf) {
     (dir, p)
 }
 
+// The worker can release the window between pumps. Books stays disabled
+// until the UI also consumes its answer.
+pub(super) fn owner_job_finished(app: &WbApp) -> bool {
+    app.holding().is_empty() && app.tab().is_some_and(|t| t.owner.done.is_some())
+}
+
 fn settle(view: &Entity<WbApp>, cx: &mut VisualTestContext, until: impl Fn(&WbApp) -> bool) {
     for _ in 0..200 {
         cx.run_until_parked();
@@ -218,7 +225,7 @@ fn the_books_menu_hands_each_action_to_the_owner(cx: &mut TestAppContext) {
     click(cx, "books-menu");
     assert!(cx.debug_bounds("menu-popover").is_some());
     click(cx, "owner-back-up-now");
-    settle(&view, cx, |a| a.tab().unwrap().owner.done.is_some());
+    settle(&view, cx, owner_job_finished);
     assert!(fake.asked().contains(&"back up acme".to_string()));
     assert!(cx.debug_bounds("owner-said-0").is_some());
 
@@ -231,6 +238,8 @@ fn the_books_menu_hands_each_action_to_the_owner(cx: &mut TestAppContext) {
         _ => unreachable!(),
     });
     id.update(cx, |f, cx| f.set_text("gamma", cx));
+    // Keep the worker alive until the disabled menu has been exercised.
+    let making = fake.allow_new_books.lock().unwrap();
     click(cx, "new-books-make");
     assert_eq!(dialog_name(&view, cx), "none");
     assert!(
@@ -240,7 +249,8 @@ fn the_books_menu_hands_each_action_to_the_owner(cx: &mut TestAppContext) {
     // The menu is off while it runs: a click starts nothing.
     click(cx, "books-menu");
     assert!(cx.debug_bounds("menu-popover").is_none());
-    settle(&view, cx, |a| a.holding().is_empty());
+    drop(making);
+    settle(&view, cx, owner_job_finished);
     assert!(fake.asked().contains(&"new gamma USD".to_string()));
 
     // Restore: checked, then done only as checked; an edit drops the plan.
@@ -279,9 +289,7 @@ fn the_books_menu_hands_each_action_to_the_owner(cx: &mut TestAppContext) {
         |a| matches!(&a.tab().unwrap().owner.dialog, OwnerDialog::Restore(f) if f.plan.is_some()),
     );
     click(cx, "restore-do");
-    settle(&view, cx, |a| {
-        a.holding().is_empty() && a.tab().unwrap().owner.done.is_some()
-    });
+    settle(&view, cx, owner_job_finished);
     assert!(
         fake.asked()
             .contains(&"restore /media/other acme 7 false".to_string()),
@@ -312,9 +320,7 @@ fn the_books_menu_hands_each_action_to_the_owner(cx: &mut TestAppContext) {
     assert_eq!(dialog_name(&view, cx), "backups", "not the same: not sent");
     p2.update(cx, |f, cx| f.set_text("twelve chars!", cx));
     click(cx, "backups-save");
-    settle(&view, cx, |a| {
-        a.holding().is_empty() && a.tab().unwrap().owner.done.is_some()
-    });
+    settle(&view, cx, owner_job_finished);
     assert!(
         fake.asked()
             .contains(&"set up acme None 13 false".to_string()),
@@ -326,9 +332,7 @@ fn the_books_menu_hands_each_action_to_the_owner(cx: &mut TestAppContext) {
     // Check for updates.
     click(cx, "books-menu");
     click(cx, "owner-check-updates");
-    settle(&view, cx, |a| {
-        a.holding().is_empty() && a.tab().unwrap().owner.done.is_some()
-    });
+    settle(&view, cx, owner_job_finished);
     assert!(fake.asked().contains(&"check updates".to_string()));
 
     // The "+" lists the root's company not open, and opens it.

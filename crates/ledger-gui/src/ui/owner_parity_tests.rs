@@ -5,6 +5,7 @@
 use super::app::{Launch, WbApp, guard_close};
 use super::lifecycle::{Dialog, Kept};
 use super::owner_dialogs::OwnerDialog;
+use super::owner_tests::owner_job_finished;
 use crate::data::Source;
 use crate::nav::Route;
 use crate::owner::{
@@ -1028,17 +1029,13 @@ fn owner_backups_restore_updates_and_welcome_parity(app: &mut TestAppContext) {
     // Check for updates stages 9.1.0, which takes precedence over newer_version.
     click(cx, "books-menu");
     click(cx, "owner-check-updates");
-    settle(&view, cx, |a| {
-        a.holding().is_empty() && a.tab().unwrap().owner.done.is_some()
-    });
+    settle(&view, cx, owner_job_finished);
     cx.update(|w, _| w.refresh());
     cx.run_until_parked();
     assert!(cx.debug_bounds("notice-update").is_some());
     assert!(cx.debug_bounds("notice-newer").is_none());
     click(cx, "notice-update-now");
-    settle(&view, cx, |a| {
-        a.holding().is_empty() && a.tab().unwrap().owner.done.is_some()
-    });
+    settle(&view, cx, owner_job_finished);
     assert!(fake.asked().contains(&"apply update".to_string()));
     cx.update(|w, _| w.refresh());
     cx.run_until_parked();
@@ -1053,7 +1050,7 @@ fn owner_backups_restore_updates_and_welcome_parity(app: &mut TestAppContext) {
         |a| matches!(&a.tab().unwrap().owner.dialog, OwnerDialog::Backups(f) if f.state.is_some()),
     );
     click(cx, "backups-new-set");
-    settle(&view, cx, |a| a.holding().is_empty());
+    settle(&view, cx, owner_job_finished);
     assert!(fake.asked().contains(&"new backup set acme".to_string()));
 
     click(cx, "books-menu");
@@ -1064,7 +1061,7 @@ fn owner_backups_restore_updates_and_welcome_parity(app: &mut TestAppContext) {
         |a| matches!(&a.tab().unwrap().owner.dialog, OwnerDialog::Backups(f) if f.state.is_some()),
     );
     click(cx, "backups-passphrase-off");
-    settle(&view, cx, |a| a.holding().is_empty());
+    settle(&view, cx, owner_job_finished);
     assert!(
         fake.asked()
             .contains(&"set up acme None 0 true".to_string())
@@ -1117,7 +1114,7 @@ fn owner_backups_restore_updates_and_welcome_parity(app: &mut TestAppContext) {
         |a| matches!(&a.tab().unwrap().owner.dialog, OwnerDialog::Restore(f) if f.plan.is_some()),
     );
     click(cx, "restore-do");
-    settle(&view, cx, |a| a.holding().is_empty());
+    settle(&view, cx, owner_job_finished);
     assert!(
         fake.asked()
             .contains(&"restore /media/new acme true 7".to_string())

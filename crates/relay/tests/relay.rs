@@ -42,6 +42,7 @@ async fn an_assistant_reaches_the_app_by_name_with_the_apps_own_certificate() {
         .expect("TLS completes with the app");
     let local = tls.get_ref().0.local_addr().unwrap();
     tls.write_all(b"hello app").await.unwrap();
+    tls.flush().await.unwrap();
     let mut buf = [0u8; 64];
     let got = tls.read(&mut buf).await.unwrap();
     assert_eq!(&buf[..got], b"echo:hello app");
@@ -52,6 +53,8 @@ async fn an_assistant_reaches_the_app_by_name_with_the_apps_own_certificate() {
         let big = big.clone();
         async move {
             wr.write_all(&big).await.unwrap();
+            // The TLS writer may still hold records after accepting every byte.
+            wr.flush().await.unwrap();
             wr
         }
     });

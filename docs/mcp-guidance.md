@@ -11,7 +11,8 @@ unchanged. In this file paths under `src` refer to
 Run `python3 scripts/mcp-guidance.py` from the checkout. The
 [scanner](../scripts/mcp-guidance.py) compares literal tool declarations
 with the scope table, checks the Markdown files against their Rust
-registrations and counts distinct literal names. It fails for an unknown
+registrations and counts distinct literal names. It also checks for one row per tool in each of the handler and workflow
+reviews. It fails for an unknown
 name in a prompt or handbook file. A name match cannot verify arguments,
 effect or correct sequencing. The scanner assumes the current Rust
 attribute and include syntax. Repeat against the wire catalog when either

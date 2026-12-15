@@ -1,12 +1,18 @@
 # Wanderbooks MCP Tool Surface — Comprehensive Static Review
 
-**Scope:** Static source-code, schema, documentation, handbook, prompt, and workflow audit of every MCP tool, resource, resource template, and prompt exposed by `ledger-mcp` on branch `t3/mcp-audit`.  
-**Canonical Tool Count (verified against source):** **140** tools across 27 sub-routers in [`crates/ledger-mcp/src/server.rs:642-670`](crates/ledger-mcp/src/server.rs#L642-L670), 1-to-1 with [`crates/ledger-mcp/src/scopes.rs:59-214`](crates/ledger-mcp/src/scopes.rs#L59-L214).  
+**Scope:** Static source-code, schema, documentation, handbook, prompt, and workflow audit of every MCP tool, resource, resource template, and prompt exposed by `ledger-mcp` at `e9bd65b9a`.
+**Canonical Tool Count (verified against source):** **140** tools across 27 sub-routers in [`crates/ledger-mcp/src/server.rs:642-670`](../crates/ledger-mcp/src/server.rs#L642-L670), 1-to-1 with [`crates/ledger-mcp/src/scopes.rs:59-214`](../crates/ledger-mcp/src/scopes.rs#L59-L214).
 **MCP Primitives Inventory:** 140 tools, 33 static resources (9 JSON + 24 handbook markdown sections), 5 RFC 6570 resource templates (`server.rs:1288-1408`), and 6 prompts (`tools/prompts.rs:52-102`).
 
 > **Boundary & Limits:** This document is a **static** review of source code, Rust/JSON schemas, docstrings, connect text, handbook sections, prompts, tests, and `docs/mcp-interface.md`. Live wire-byte measurements and empirical workflow/turn counts are handled by companion work and are **not** executed here. No builds, live MCP servers, financial records, behavior changes, or Code Mode R&D were performed. All savings numbers below are **static estimates** derived from source structures, string lengths, and call-graph analysis.
 
 ---
+
+Read with the [ranked assessment](mcp-efficiency.md). The row advice
+records alternatives for review. In particular, recommendations to merge
+or retire individual tools are rejected in M05. The wire census controls
+where a source estimate differs from the serialized contract. Static
+findings are candidates for regression tests, not observed incidents.
 
 ## 1. Executive Summary
 
@@ -23,7 +29,7 @@ However, organic feature growth across phases P0–P15 has produced **140 tools*
 | **Extend** | 48 | Keep tool; add pagination/filters/projection, missing linkage fields, batch/composite inputs, or server-side deterministic computation. |
 | **Fix + Extend** | 17 | Contains a confirmed static correctness, invariant, or prompt/doc drift defect that must be fixed alongside contract improvements. |
 | **Refactor** | 6 | Structural contract mismatch (shared cross-tool param struct, flat 10-way union, CLI-only file handoff, or unframed write/`READS_THAT_SEAL` scope defect). |
-| **Consolidate** | 17 | Legacy subset or direct twin of a newer tool/resource; candidate for deprecation and consolidation into canonical tools/resources. |
+| **Consolidate** | 17 | Legacy subset or direct twin of a newer tool/resource; share implementation or route guidance while keeping named operations. |
 | **Total** | **140** | **100% named coverage verified 1-to-1 against source.** |
 
 ### Highest-Impact Findings at a Glance
@@ -160,11 +166,11 @@ Common defects are keyed here once and referenced in the 140-tool catalog to eli
     4. `books.add_line` (line 3) -> `{ ok: true }`
     5. `books.add_line` (line 4) -> `{ ok: true }`
     6. `books.post_entry(confirmed: false)` -> preview
-    7. `books.post_entry(confirmed: true, preview)` -> posted  
+    7. `books.post_entry(confirmed: true, preview)` -> posted
     (**7 tool calls, 6 `request_key`s, 6 journal call-transaction frames.**)
   - *After (atomic `books.draft_entry` accepting optional `lines` + optional `preview: true`):*
     1. `books.draft_entry({ date, description, party, instrument, lines: [line1..line4] })` -> `{ entry_id: 42, balanced: true, total: "...", lines: [...], preview?: "..." }`
-    2. `books.post_entry({ entry_id: 42, confirmed: true, preview })` -> posted  
+    2. `books.post_entry({ entry_id: 42, confirmed: true, preview })` -> posted
     (**2–3 tool calls total, 1–2 `request_key`s**, with all lines rehearsed atomically before journaling.)
   - *Before (monthly bank reconciliation with 60 transactions):* 60 sequential `books.mark_cleared` calls.
   - *After:* `books.mark_cleared` accepts `lines: [{ entry_id, line_index?, account?, cleared }]` (backwards-compatible alongside single `entry_id`/`line_index`), clearing all 60 lines in **1 atomic call** and returning `{ updated: 60, cleared_balance, difference? }`.
@@ -231,7 +237,7 @@ Common defects are keyed here once and referenced in the 140-tool catalog to eli
 
 ---
 
-### M05 — Tool-Surface Sprawl & Legacy Duplication (140 Tools -> ~120–123 Target)
+### M05 — Overlapping tools and the cost of removing them (removal rejected)
 
 - **Source:**
   - Parties/Vendors/Customers (`tools/parties.rs:240-339, 480-552, 1304-1584`): `add_customer`, `add_vendor` vs `add_party`; `list_vendors` vs `parties`; `set_entry_vendor` vs `set_entry_party`.
@@ -241,28 +247,10 @@ Common defects are keyed here once and referenced in the 140-tool catalog to eli
   - Previews (`tools/drafts.rs:258-275` vs `tools/entries.rs:336-510`): `preview_entry` is a 1-line wrapper around `post_entry(confirmed: None)`.
   - Static/format wrappers (`tools/kept.rs:1447-1460`, `tools/tax.rs:9-37`, `tools/chart.rs:330-341`): `export_settings` (TOML view of `settings`), `tax_categories` (static catalog), `roles` (small config lookup).
   - Parameter-level duplication: `PaymentParams` (`types.rs:3393`) shared by `receive_payment` & `pay_bill` (exposing mutually-refused fields `invoice`/`bill`/`deposit_to`/`paid_from`/`fee`); `AgingParams` (`types.rs:3728`) shared by `control_check` (exposing ignored `detail`); deprecated asset aliases (`purchase_date`, `in_service`, `tax_basis_rule`, `contributor_basis` in `tools/assets.rs:12-77, 300, 372, 478, 539`).
-- **Before / After:**
-  - *Before:* 140 tools advertised in `tools/list`, with 17 direct consolidation/resource-migration candidates (plus optional `attach_receipt`/`file_document` merge) forcing models to disambiguate between near-identical names (e.g., `unlink_receipt` vs `unlink_attachment` throws an error if you pick the wrong one for how the file was originally stored; `add_party` refuses `vendor`/`customer` roles and redirects to `add_vendor`/`add_customer`; `list_vendors` has 1099 decisions while `parties(role: "vendor")` has totals and W-9/TIN status).
-  - *After:*
-    1. **Unify Party/Vendor/Customer (saves 3 tools):** Let `add_party` accept `vendor`/`customer` roles; include `decision_1099` on `parties` (when `role: "vendor"` or `include_1099: true`); deprecate `add_vendor`, `add_customer`, `list_vendors`, `set_entry_vendor` (already subsumed by `set_entry_party`).
-    2. **Unify Class/Project (saves 2 tools):** Deprecate `add_class` and `list_classes` in favor of `add_project` and `projects` (with `summary: true` for lightweight `{id, name}` listing).
-    3. **Unify Attachment/Receipt Surface (saves 4–5 tools):**
-       - Make `unlink_attachment` handle BOTH filed (`entry_id`) and linked attachments seamlessly (eliminating the `unlink_receipt` cognitive trap!).
-       - Make `link_attachment` handle entry links uniformly (retiring `link_receipt`).
-       - Unify `list_receipts` + `attachments` + `find_attachment` into one filterable, paginated `books.attachments({ subject?, entry_id?, category?, sha256?, receipt_number?, text?, unlinked_only?, include_withdrawn?, limit?, offset? })`.
-       - Optionally unify `attach_receipt` + `file_document` (or keep `attach_receipt` only if `file_document` stays distinct for non-entry categories; at minimum allow `category` on `attach_receipt` and `entry_id` on `file_document`).
-    4. **Unify Report Twins (saves 2–3 tools):** Add `group_by: "class"` to `profit_and_loss` (retiring `profit_and_loss_by_class`); merge `ar_aging` + `ap_aging` into `books.aging({ kind: "ar"|"ap", as_of?, detail? })` matching `books.documents({ kind })`; add `format: "toml"` to `books.settings` or expose `books://settings.toml` resource (retiring `export_settings`).
-    5. **Split polluted shared param structs & drop expired aliases:** Give `receive_payment` (`ReceivePaymentParams`) and `pay_bill` (`PayBillParams`) distinct schemas; give `control_check` its own `AsOfParams`; remove 1-release-old asset param aliases (`purchase_date`, `in_service`, `tax_basis_rule`, `contributor_basis`).
-- **Estimated Savings (Static):** Removing 17 redundant/static-catalog tools (15–17 net slots after `ar_aging`+`ap_aging` -> `aging`, or up to 18 with `attach_receipt`/`file_document` merged) + 4 deprecated param aliases + polluted cross-tool fields cuts `tools/list` surface by **~12–15% (~2.2k–3.5k tokens static estimate per session)** and eliminates 4 high-friction tool-selection traps (`unlink_receipt`/`unlink_attachment`, `add_party`/`add_vendor`, `list_vendors`/`parties`, `receive_payment`/`pay_bill` swapped field names).
-- **Effort:** **M–L** (staged: first make canonical tools full supersets, then hide deprecated aliases from `tools/list` while optionally keeping dispatch compatibility for one release before removal).
-- **Compatibility:** Making canonical tools supersets is 100% additive. Removing deprecated tool names from `tools/list` is a breaking change for pinned prompts/evals/clients (requires updating `scopes.rs`, `docs/mcp-interface.md`, `handbook/*.md`, `prompts/*.md`, and tests).
-- **Security / Accounting / Proof:** Unifying `unlink_attachment` with `unlink_receipt` MUST preserve `ensure_receipt_not_required` (`server.rs:1105-1144`) on BOTH primary `entry_id` and secondary `Subject::Entry` links, plus reconciliation statement protection (`attachments.rs:395-406`). Zero ledger-core / proof impact.
-- **Acceptance:**
-  1. `books.unlink_attachment({ attachment_id, subject: { kind: "entry", id } })` detaches both filed and linked receipts, enforcing `receipt_required` identically.
-  2. `books.receive_payment`'s `inputSchema` contains zero `bill`/`paid_from` properties; `books.pay_bill`'s `inputSchema` contains zero `invoice`/`deposit_to`/`fee` properties; `books.control_check`'s `inputSchema` contains no `detail` property.
-  3. `books.parties(role: "vendor")` includes `decision_1099` and `books.add_party(roles: ["vendor"])` creates both party and vendor records atomically.
-
----
+- **Before and after** — a client deciding between classes and projects can fetch both definitions. Point new workflows directly at projects where the meanings match, and keep class callers working. Apply the same test to party roles and attachments. Keep the read-only entry preview separate from write-authorized operations.
+- **Savings** — one avoided discovery lookup per ambiguous choice on a deferred client, zero guaranteed wire savings. The 17 overlaps below are review candidates. No target tool count.
+- **Effort and compatibility** — S for guidance, M for shared implementation. Removing names breaks pinned clients and prompts. A resource-only replacement would exclude tool-only clients.
+- **Safety and acceptance** — keep all existing names, scopes, audit identities, validators and effects. Test old and new paths against the same ledger and exact reports, including refusals. Do not merge operations with different authority or evidence rules. Read routing alone needs no new accounting law.
 
 ### M06 — Schema Bloat, Weak JSON Schemas & Undeclared Result Envelope (`outputSchema` Drift)
 
@@ -513,7 +501,7 @@ Every actual Wanderbooks MCP tool from `BooksServer::tool_router()` (`server.rs:
 | 8 | `books.add_project` | `tools/projects.rs:181` | `W` / `M`, `no-deny` | `K01`, `K02`, `K03` | **Tighten** | Clean canonical project creator with atomic rehearsal (`projects.rs:196-221`). Trim 553-char description, make `status` and `kind` JSON Schema `enum`s, and add `deny_unknown_fields`. |
 | 9 | `books.add_vendor` | `tools/parties.rs:504` | `W` / `M`, `no-deny` | `K02`, `K06`, `K07` | **Consolidate** | Legacy twin of `add_party`; forces `add_vendor` -> `update_party` -> `set_party_roles` -> `set_vendor_1099` N+1 onboarding. Fold into `books.add_party` (`roles: ["vendor"]`) and deprecate. |
 | 10 | `books.annotate_attachment` | `tools/evidence.rs:113` | `W` / `M`, `deny` | `K06`, `K09`, `K13`, `K16` | **Fix + Extend** | **Bug:** Parses `fields.amount` via `str::parse::<Decimal>()` (`evidence.rs:131`) instead of `parse_amount()`, accepting `"1e2"`/`"+5"` in violation of `server.rs` INVARIANT 3. Fix to `parse_amount`, add `idempotent_hint = true`, and consider optional batch `items[]` for receipt-review sprints. |
-| 11 | `books.ap_aging` | `tools/settlements.rs:474` | `R` / `RO`, `no-deny` | `K02`, `K04`, `K07`, `K08`, `K15`, `K16` | **Consolidate** | **Bug:** `r.total()?.to_string()` (`settlements.rs:501`) violates `money()` 2-decimal invariant. Identical twin of `books.ar_aging` (`AgingParams`/`AgingOut`); omits `party_id` and `limit`, omitted from handbook. Fix `money()`, add `party_id`, and consolidate with `ar_aging` into `books.aging({ kind: "ar"|"ap" })` (or document both). |
+| 11 | `books.ap_aging` | `tools/settlements.rs:474` | `R` / `RO`, `no-deny` | `K02`, `K04`, `K07`, `K08`, `K15`, `K16` | **Consolidate** | **Bug:** `r.total()?.to_string()` (`settlements.rs:501`) violates `money()` 2-decimal invariant. Identical twin of `books.ar_aging` (`AgingParams`/`AgingOut`); omits `party_id` and `limit`, omitted from handbook. Fix `money()`, add `party_id`, and consolidate with `ar_aging` into `books.aging({ kind: "ar" or "ap" })` (or document both). |
 | 12 | `books.approve_entry` | `tools/kept.rs:1829` | `P` / `M`, `no-deny` | `K02`, `K08`, `K13` | **Tighten** | Clean approval gate (`Scope::Post`), but returns bare `DoneOut { ok: true }` without remaining `approvals_missing` (forcing another `preview_entry` call). Return `{ ok, entry_id, approvals_missing }` and add `deny_unknown_fields` + `idempotent_hint = true`. |
 | 13 | `books.ar_aging` | `tools/settlements.rs:461` | `R` / `RO`, `no-deny` | `K02`, `K04`, `K07`, `K08`, `K15`, `K16` | **Consolidate** | **Bug:** `r.total()?.to_string()` (`settlements.rs:501`) skips `money()` formatting. Identical twin of `books.ap_aging`; omits `party_id` and paging, omitted from handbook. Fix `money()`, add `party_id`, and consolidate with `ap_aging` into `books.aging({ kind })`. |
 | 14 | `books.asset_labels` | `tools/assets.rs:401` | `R` / `RO`, `no-deny` | `K02`, `K13`, `K14` | **Tighten** | Useful printable Avery 5160 PDF generator with `skip` support. Add `deny_unknown_fields`, clarify `readOnlyHint` convention for tools calling `hand_over()` (export store side effect), and address remote download parity (`M11`). |
@@ -540,7 +528,7 @@ Every actual Wanderbooks MCP tool from `BooksServer::tool_router()` (`server.rs:
 | 35 | `books.correct_asset` | `tools/assets.rs:284` | `P` / `MD`, `no-deny` | `K01`, `K02`, `K11`, `K15`, `K17` | **Tighten** | Good safety check (refuses once depreciation posted). Remove deprecated `in_service` alias (`assets.rs:303`), trim 629-char description, add `deny_unknown_fields`, consider preview/`confirmed` (`Scope::Post` + `destructive_hint`), and mention in `handbook/fixed-assets.md` (currently omitted). |
 | 36 | `books.create_bill` | `tools/documents.rs:586` | `C` / `MD`, `no-deny` | `K01`, `K02`, `K10`, `K11`, `K14`, `K15` | **Tighten** | Strong `documents_v2` preview-then-post bill creation with duplicate `vendor_ref` guard and attached invoice filing. Fix stale `handbook.rs:331` / `handbook/evidence-and-receipts.md:5` ("post at once" / "not receipt-checked"), return posting `lines` on confirm too (currently empty `Vec::new()` at `documents.rs:786`), add `deny_unknown_fields`, trim 590-char description. |
 | 37 | `books.create_invoice` | `tools/documents.rs:445` | `C` / `MD`, `no-deny` | `K01`, `K02`, `K10`, `K11`, `K14`, `K15` | **Tighten** | Strong preview-then-post invoice creation (abandoned preview consumes no invoice number). Preview unconditionally renders & writes a Typst draft PDF (`documents.rs:516-527`) even when not requested; confirm clears `lines: Vec::new()`. Add `include_draft_pdf?: bool`, add `deny_unknown_fields`, trim 612-char description, fix stale connect text (`handbook.rs:331`). |
-| 38 | `books.create_period` | `tools/periods.rs:9` | `W` / `M`, `no-deny` | `K02`, `K06`, `K15` | **Extend** | Concise 84-char tool, but 1 period/call forces 12 calls per fiscal year and tool is missing from `handbook/`/`prompts/`. Add optional `periods[]` (or `year` + `granularity: "month"|"quarter"` helper), add `deny_unknown_fields`, and document in handbook. |
+| 38 | `books.create_period` | `tools/periods.rs:9` | `W` / `M`, `no-deny` | `K02`, `K06`, `K15` | **Extend** | Concise 84-char tool, but 1 period/call forces 12 calls per fiscal year and tool is missing from `handbook/`/`prompts/`. Add optional `periods[]` (or `year` + `granularity: "month" or "quarter"` helper), add `deny_unknown_fields`, and document in handbook. |
 | 39 | `books.create_recurring` | `tools/schedules.rs:239` | `W` / `M`, `no-deny` | `K02`, `K03`, `K06`, `K08` | **Extend** | Missing `party`, `instrument`, and per-line `class` (so every draft generated by `run_recurring` needs manual N+1 tagging under `policy.parties = "require"`!). Add `party`/`instrument`/`class`, make `frequency` and `side` `enum`s, return `lines` in `RecurringOut`, add `deny_unknown_fields`. |
 | 40 | `books.create_schedule` | `tools/schedules.rs:67` | `W` / `M`, `no-deny` | `K01`, `K02`, `K03` | **Tighten** | Clean exact-cent amortization planner. Trim 639-char description (detail belongs in `handbook/prepaid-and-recurring.md`), make `kind` and `convention` JSON Schema `enum`s, add `deny_unknown_fields`, and consider optional `source_entry_id` linkage. |
 | 41 | `books.decisions` | `tools/kept.rs:1633` | `R` / `RO`, `no-deny` | `K02`, `K04`, `K05`, `K15` | **Extend** | Omitted from `handbook/`/`prompts/`; unbounded list with no `limit`/`offset`, `text` search, `date_from`/`date_to`, or `id` lookup. Add paging + filters + `deny_unknown_fields` and mention in `handbook/settings-and-conventions.md`. |
@@ -656,12 +644,12 @@ Every actual Wanderbooks MCP tool from `BooksServer::tool_router()` (`server.rs:
 
 ### Phase 2 — High-Leverage Additive Upgrades (N+1, Paging, Projection, Determinism, Schema)
 1. **Eliminate top N+1 bottlenecks (`M03`):** Atomic `lines[]` on `books.draft_entry`; batch `lines[]`/`items[]` on `mark_cleared`, `attest_receipt`, `review_entry`, `set_entry_party`, `set_entry_instrument`, `add_account`, `set_tax_category`, `create_period`; multi-month `through_period` on `run_depreciation`; `vendor`/`customer` + contact fields on `add_party`.
-2. **Bound & project payloads (`M04`):** Summary-first `reconciliations`/`reconcile` (eliminating $O(M^2)$ blowup), compact `as_of_status` counts on statements, `detail: false` default on `cash_flow`, `include[]` + paging on `party`/`project`/`digest`/`documents`/`parties`/`attachments`/`attestations`/`list_schedules`/`list_drafts`, omit 8 KiB `text` on `get_receipt(view: "page_image"|"bytes")`, deduplicate `books.start` `needs_attention` vs `next_steps`.
+2. **Bound & project payloads (`M04`):** Summary-first `reconciliations`/`reconcile` (eliminating $O(M^2)$ blowup), compact `as_of_status` counts on statements, `detail: false` default on `cash_flow`, `include[]` + paging on `party`/`project`/`digest`/`documents`/`parties`/`attachments`/`attestations`/`list_schedules`/`list_drafts`, omit 8 KiB `text` on `get_receipt(view: "page_image" or "bytes")`, deduplicate `books.start` `needs_attention` vs `next_steps`.
 3. **Complete linkage & deterministic server work (`M08`, `M09`):** `search_entries` (`account` code/id, `party`, `project`, `missing_receipt`, `total_count`, `has_more`, `include_lines`), `get_entry` (FX, `settles`, `cleared`, `draft_state`), `documents`/`document` (`number`, `vendor_ref`, `terms`, line `account`/`qty`/`unit_price`), `list_recurring` (`lines[]`), `add_line` running balance, statement `compare`/`columns`, direct JSON queries for `tax_summary`/`members_equity`/`general_ledger`/`fx_rates`, and direct `chart_template` application without CSV upload.
 4. **Schema & envelope hardening (`M06`):** Rust `enum`s for all closed string domains, shorten `request_key` schema text & make optional on preview tools, declare `head`/`next_steps` in `outputSchema`, stop cloning large `args` into preview `next_steps`, split `PaymentParams` -> `ReceivePaymentParams`/`PayBillParams`, expand structured `guards.rs` error codes.
 
 ### Phase 3 — Surface Consolidation & Remote Transport Parity
-1. **Consolidate ~18–20 legacy/twin tools (`M05`):** Merge `unlink_receipt`/`link_receipt`/`list_receipts`/`find_attachment` into unified `books.attachments`/`link_attachment`/`unlink_attachment`; retire `add_vendor`/`add_customer`/`list_vendors`/`set_entry_vendor`, `add_class`/`list_classes`, `profit_and_loss_by_class`, `export_settings`, `ar_aging`/`ap_aging` -> `books.aging`, and expired asset param aliases.
+Keep individual tools discoverable and share guidance where contracts overlap (M05).
 2. **Remote web assistant file parity & MCP primitives (`M11`):** Expose `books://attachments/{id}/page/{n}` via `get_receipt` `ResourceLink`/URI, add authenticated remote HTTP upload/download endpoints (or MCP-native file channel) alongside `local/remote/http.rs`, add MCP `completions`, and promote static catalogs (`books://tax-categories`, `books://roles`, `books://settings.toml`) to resources.
 
 ---

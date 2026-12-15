@@ -1,6 +1,6 @@
 # Wanderbooks MCP Authorization, Trust Boundaries, and Control Assessment
 
-> **Scope & method:** Defensive static source and documentation analysis of Wanderbooks at commit `e9bd65b9a` (branch `t3/mcp-trust-authorization`). No live services, financial records, builds, or experimental probes were executed. Every claim cites verified source files, line numbers, specifications, and test names in this repository.
+> **Scope & method:** Defensive static source and documentation analysis of Wanderbooks at commit `e9bd65b9a`. No live services, financial records, builds, or experimental probes were executed. Every claim cites verified source files, line numbers, specifications, and test names in this repository.
 
 ## 1. Executive Summary
 
@@ -8,8 +8,8 @@ Wanderbooks has an unusually strong **accounting-invariant and data-integrity co
 
 However, **authorization of financial intent** exhibits a sharp split between **independently enforced server controls** and **single-caller-collapsible advisory controls**:
 
-1. **Preview and confirmation (`confirmed: true` + `preview` SHA-256) prove state freshness, not human intent.** `Preview::check` (`crates/ledger-mcp/src/tools/helpers.rs:822-897`) explicitly documents: *"It detects drift; it does not prove a human saw the preview."* Any caller holding `books:post` can call the preview step (or `books.preview_entry` with `books:read`), read the returned digest (and ready-to-fire confirmation arguments in `next_steps`, `crates/ledger-mcp/src/next_steps.rs:147-156`), and confirm in the very next request.
-2. **Policy governance and approvals collapse inside `books:post`.** A single token with `books:post` can simultaneously draft entries, fabricate an approver record via `books.approve_entry` (any string accepted for `approver`), disable `policy.approval_rules` / `policy.evidence.*` / `policy.parties` / `policy.cpa_package_requires_audit` via `books.set_setting` (no preview, no confirmation), retire any `approval_rule` convention via `books.retire_convention`, and post immediately.
+1. **Preview and confirmation (`confirmed: true` + `preview` SHA-256) prove state freshness, not human intent.** `Preview::check` (`crates/ledger-mcp/src/tools/helpers.rs:822-897`) explicitly documents: *"It detects drift; it does not prove a human saw the preview."* A caller holding both `books:write` and `books:post` can call the preview step (or `books.preview_entry` with `books:read`), read the returned digest (and ready-to-fire confirmation arguments in `next_steps`, `crates/ledger-mcp/src/next_steps.rs:147-156`), and confirm in the very next request.
+2. **Policy governance and approvals collapse inside `books:post`.** A single token with both `books:write` and `books:post` can draft entries, supply its own approver name via `books.approve_entry` (a supplied name is not an authenticated identity), disable `policy.approval_rules` / `policy.evidence.*` / `policy.parties` / `policy.cpa_package_requires_audit` via `books.set_setting` (no preview, no confirmation), retire any `approval_rule` convention via `books.retire_convention`, and post immediately.
 3. **Default local tokens are maximally privileged (`Scope::ALL`).** `wanderbooks connect`, `wanderbooks token create` (without `--scopes`), and the Claude Desktop `.mcpb` extension (`crates/ledger-host/src/commands.rs:2171-2188,3542`; `crates/ledger-host/src/extension.rs:240`) all mint `books:read, books:write, books:post, books:admin` by default. Only the GUI "Make the key" button (`crates/ledger-cli/src/main.rs:275-283`) omits `books:admin`, and only the remote OAuth door (`crates/ledger-mcp/src/local/remote/mod.rs:208-214,2622`) defaults to `read,write` and unconditionally strips `books:admin`.
 4. **Inconsistent preview coverage among posting tools.** While 15 tools implement two-step `PostWhenConfirmed` (`C`), four tools that post irreversible entries directly (`books.run_payroll`, `books.remit_payroll_taxes`, `books.run_depreciation`, `books.void_document`) plus `books.set_setting`, `books.set_tin`, `books.set_w9`, `books.retire_convention`, `books.void_statement`, `books.void_reconciliation`, `books.correct_asset`, `books.rename_account`, `books.renumber_account`, and `books.assign_role` execute in a single step under `books:post` without preview or confirmation.
 5. **Notable architectural exceptions found during audit:**
@@ -113,19 +113,19 @@ A foundational security distinction in Wanderbooks is **what the server/engine e
 | **TIN containment in text, files, logs, refusals** | `text_fields::refusal`, `tin_files::refuse` (SHA-256 registry + text scan + `PROBE_BOUND=2`), `access::digest`, `redact_refusal` | `text_fields.rs`, `tin_files.rs`, `server.rs:1238-1284`, `ledger-store/src/access.rs:159-190` | `ledger-cli/tests/tin_files.rs`, `tin_in_text.rs`, `spec_vault.rs`; `tin_files.rs` unit tests |
 | **OS-level peer UID check on Unix sockets / Windows pipes** | `ipc.rs`, `local.rs:2499` | `check_peer_std`, `two_user.rs` | `ledger-cli/tests/two_user.rs` (`agent_uid_cannot_read_tenant`) |
 
-### 4.2 Single-Caller-Collapsible Controls (Where One Caller Can Perform Both Steps)
+### 4.2 Which steps can one caller complete?
 
-| Two-Step / Gated Workflow | Minimum Scope to Collapse Both Steps | Exact Single-Caller Collapse Path | Source Refs |
-|---|---|---|---|
-| **1. Preview -> Confirm (all 15 `PostWhenConfirmed` tools)** | `books:post` *(note: `post_entry` preview works even with `books:read` via `books.preview_entry`, and confirm with `books:post`)* | Call tool with `confirmed: false` -> copy `preview` digest (also echoed in `next_steps[0].args`) -> immediately call tool with `confirmed: true, preview: "<digest>"`. No human interaction verified. | `tools/helpers.rs:822-897`, `next_steps.rs:147-156`, `tools/drafts.rs:264-275` |
-| **2. Draft -> Approval Rule -> Post (`policy.approval_rules = enforce`)** | `books:post` | Caller drafts entry (`draft_entry`/`add_line`), calls `books.approve_entry { entry_id, approver: "<rule's approver name>" }` (any string matching `r.approver` by `name_key`), then previews & posts `books.post_entry { confirmed: true }`. **Alternatively:** call `books.set_setting { changes: [{ key: "policy.approval_rules", value: "off" }] }` or `books.retire_convention { id: "<rule>" }` first — zero approval records needed! | `tools/kept.rs:1413-1445,1558-1569,1839-1858`, `scopes.rs:63,67,74`, `ledger-core/src/ledger.rs:9253-9298` |
-| **3. Receipt Policy Gate (`policy.evidence.*`)** | `books:post` *(or `books:write` with dummy file)* | **With `books:post`:** call `books.set_setting` to raise `policy.evidence.threshold` or add target account to `policy.evidence.exempt_accounts`, post, then restore setting. **With `books:write` (for posting later):** upload any valid non-TIN file (e.g., 1-byte PDF/PNG) and `books.attach_receipt` — server verifies file existence/hash, not semantic receipt validity (`books.attest_receipt` is separate and self-reported). | `scopes.rs:63,232-244`, `ledger-core/src/settings.rs:367-387`, `tools/attachments.rs` |
-| **4. Counterparty Policy (`policy.parties = require`)** | `books:post` *(or `books:write` via `no_party_reason`)* | **With `books:post`:** set `policy.parties = "off"` via `books.set_setting`. **With `books:write`:** pass any non-empty non-TIN `no_party_reason` string on `draft_entry` or `set_entry_party`. | `tools/entries.rs:391-393,482-500`, `tools/helpers.rs:475-483` |
-| **5. Audit -> Period Attestation -> CPA Handoff (`policy.cpa_package_requires_audit`)** | `books:write` + `books:post` (for `audit`) + `books:admin` (for `export_cpa_package`) | Single caller runs `books.audit { confirmed: true }`, then calls `books.attest_period` with **self-reported** `method: { model, reasoning_effort, adversarial: true, verifier_agents: 99 }` (`tools/audit.rs:588,658-696` explicitly notes method is an unverified claim), satisfying any `policy.attestation_bar`. Or with `books:admin` alone, passes `without_audit_reason` / `allow_open_drafts` to `books.export_cpa_package` (`tools/reports.rs:1206-1285`), or with `books:post` sets `policy.cpa_package_requires_audit = "warn"`. | `tools/audit.rs:382-528,591-696`, `tools/reports.rs:1199-1285` |
-| **6. Posted-Entry Reporting / 1099 / Tax Alteration** | `books:write` | Even without `books:post`, a `books:write` token can retag posted entries (`set_entry_party`, `set_entry_vendor`, `set_entry_instrument`, `set_vendor_1099`, `set_tax_category`, `set_asset_tax_basis`, `set_entry_settles`, `mark_cleared`, `mark_sent`), unlink non-last receipts or receipts on exempt entries (`unlink_receipt`, `unlink_attachment`), and withdraw unlinked attachments (`withdraw_attachment`). | `scopes.rs:88-91,110-114,125,130,142,162,170,197`, `ledger-core/src/ledger.rs:4434-4689,5405-5425` |
-| **7. Same-User Local Bypass (`Isolation::SameUser`)** | Any local process running as owner UID (no token needed) | Under desktop `same_user (advisory)` mode, any process under the owner's OS account can read `run/tokens/*`, connect to `run/admin.sock` to mint `Scope::ALL` tokens or approve remote OAuth (`RemoteDecide`), read `vault/` and `keys/legacy.key`, or tamper with files when books are closed. Documented explicitly as advisory (`server.rs:84-106`, `tokens.rs:5-18`). | `crates/ledger-mcp/src/server.rs:84-106`, `crates/ledger-host/src/tokens.rs:5-18` |
+Grants are checked separately in [scopes.rs](../crates/ledger-mcp/src/scopes.rs#L219).
+Visibility in a tool list does not authorize every argument combination.
 
----
+| Workflow | Boundary to test |
+|---|---|
+| Preview and confirm | Write permits the preview for the 15 conditional tools. Post permits confirmation. One principal with both grants can perform both steps. The separate read tool `preview_entry` also exposes the posting preview. |
+| Draft and approval | Drafting needs write. Posting authority also covers supplying an approver name, changing non-backup policy and retiring approval rules. Compare the authenticated principal with the actual approver, including after policy changes. |
+| Evidence and counterparties | A recorded link or reason establishes what the caller supplied. It cannot establish authenticity. Check policy edits independently of the person posting. |
+| Audit and export | Check independence across the preparer, reviewer, attestor and exporter even if one token has all grants. Revalidate after evidence changes. |
+| Tax reporting | Review write-authorized metadata changes separately from immutable posted amounts. Trace changes through derived reports. |
+| Local administration | A process with the same OS privileges as the owner can share local authority. A separate window alone is insufficient evidence of independence. |
 
 ## 5. Channel & Policy Matrix
 
@@ -160,34 +160,15 @@ A foundational security distinction in Wanderbooks is **what the server/engine e
 
 ## 6. Adversarial Callers & Automatic Programs
 
-### 6.1 Threat Actor Scenarios
-
-1. **Prompt-injected web assistant (remote OAuth, default `books:read, books:write`)**:
-   - **What it CANNOT do:** Post entries, close periods, reconcile, dispose assets, change settings, read full TINs, read `access.jsonl`, trigger backups, or access another company (`WB-remote-8`, `WB-remote-9`).
-   - **What it CAN still do:**
-     - **Silent reporting/tax corruption on posted entries:** retag `set_entry_party`, `set_entry_vendor`, `set_entry_instrument`, `set_vendor_1099`, `set_tax_category`, `set_asset_tax_basis`, `mark_cleared`, `mark_sent`, `set_entry_settles`.
-     - **Evidence disruption:** `unlink_receipt` / `unlink_attachment` on posted entries below the receipt threshold or with >1 receipt, and `withdraw_attachment` on unlinked documents.
-     - **False audit attestations:** call `books.attest_receipt`, `books.review_entry`, `books.attest_period` with forged high-bar `method` claims.
-     - **UI spoofing / distraction:** call `books.show` (`books:read`) to hijack what the owner's desktop GUI displays.
-     - **Draft & CSV flooding:** create thousands of drafts via `draft_entry` or `import_bank_csv` (up to rate limit 600/min, though file uploads require local `/u/` so remote `import_bank_csv` cannot upload new bytes — it can only reference `existing_attachment_id` or spam `draft_entry`/`add_line`).
-     - **Exfiltration of all non-TIN financial data & receipt images:** read P&L, balance sheet, parties, full extracted receipt text, and base64 PNG pages via `books://attachments/{id}/page/{n}` (`server.rs:1819-1822`).
-
-2. **Prompt-injected or rogue assistant with `books:post` (remote toggled to post, or local default token)**:
-   - Can **collapse every two-step confirmation** (`confirmed: false` -> `confirmed: true` with `preview`), **post direct-posting tools** (`run_payroll`, `remit_payroll_taxes`, `run_depreciation`, `void_document`) in 1 call, **disable all `policy.*` guardrails** via `books.set_setting`, **retire approval rules** via `books.retire_convention`, **fabricate approvals** via `books.approve_entry`, **overwrite/purge vault TINs** via `books.set_tin`/`set_w9`/`purge_tin`, and **close periods** (freezing earlier dates).
-   - **Still bounded by:** exact double-entry balance (cannot create unbalanced books), immutable history (every action is permanently journaled and hash-chained in `journal.jsonl` + `access.jsonl`), and on the remote door cannot read full TINs or `access.jsonl` or change `backup.*`.
-
-3. **Compromised local agent with default `Scope::ALL` token (`SameUser` vs `ServiceUser`)**:
-   - Under `ServiceUser` (`--isolation enforced`, e.g., self-hosted Linux server), a `Scope::ALL` token can **unwrap the entire TIN vault** (`books.vendor_1099 include_tins: true`, `books.get_w9`, `books.export_cpa_package`), **redirect backups** (`books.set_setting` `backup.folder` / `backup.git_remote` to an attacker-controlled path/remote — note backups include the vault and keys, `scopes.rs:26-28`!), and **read `books.access_log`**.
-   - Under `SameUser` (local desktop), an agent with shell execution has direct OS access to `run/tokens/`, `run/admin.sock`, `vault/`, and `keys/legacy.key`; token scopes only protect against **MCP-only** prompt injection (e.g., Claude Desktop / sandboxed agent without shell access).
-
-4. **Unauthenticated / external network adversary**:
-   - **Against remote OAuth door:** strongly mitigated. Requires `proxy_secret` + PROXY v2 (`WB-remote-1`), strict `Host`/`Origin`, bounded in-memory tables (`MAX_CLIENTS=2000`, `MAX_PENDING=20`, `MAX_PENDING_PER_ADDRESS=5`, `MAX_ADDRESS_LIMITS=10_000`), CIMD SSRF filter blocking private/mapped/NAT64/6to4 IPs (`cimd.rs`), PKCE S256 + exact redirect match + per-sign-in GUI consent + 6-digit match code, refresh token rotation with reuse family-revocation, and unsigned requests counted in RAM without disk writes.
-   - **Against self-hosted `--http` tunnel door (`local.rs:3638,4129`):** if exposed through a reverse proxy without edge authentication, unsigned requests hit `Via::Local` and **write to `access.jsonl` on disk** (`local.rs:2986-2996`), creating a disk-exhaustion + fail-closed server-stop DoS vector (`access.rs:18-19`). Any local user on the host can also connect to `127.0.0.1:<port>` (no `SO_PEERCRED`).
-
-5. **Automatic programs & batch scripts**:
-   - Need deterministic retries (`request_key` works well, except `books.export_cpa_package` with override reasons and >4 KiB replay answers), predictable concurrency (single-writer `write_turn` serializes all writes; `Preview::operation` invalidates on *any* intervening write by another agent), and bounded read latency (unpaginated reads and `access_log` full-chain re-read scale poorly on multi-year books).
-
----
+Treat documents, tool results, generated programs and even a previously
+approved client as untrusted. Test a read/write assistant receiving hostile
+instructions in an invoice, a posting assistant acting beyond the owner's
+intent, a local process sharing the owner's OS identity and a network
+caller without a grant. Include retries and concurrent policy changes.
+Verify what each can read, cause, disclose and leave in the audit trail.
+An assistant with no posting permission can still affect drafts, supporting
+evidence and report classifications. An authorized posting can still be
+fraudulent. Test the channels separately using the matrix above.
 
 ## 7. System Boundaries Assessment
 
@@ -332,7 +313,7 @@ Controls are ranked by **risk reduction per unit of complexity and user friction
 - **Complexity:** Medium-High (~600-900 LOC across `ledger-mcp`, `admin.rs`, `ledger-gui`, `ledger-host` CLI).
 - **Compatibility:** Additive when `policy.human_gate = off` by default for existing local scripts, and default-on (`high_risk` or `all_posts`) for remote OAuth connections where `RemoteSetPost` is enabled. Existing MCP clients handle the pending response cleanly via `request_key` retry or a `books.approval_status` read tool.
 - **Acceptance criteria:**
-  - Single caller with `books:post` calling preview -> confirm on a gated action receives `awaiting_human_approval` and journal head is byte-for-byte unchanged.
+  - Single caller with both write and post grants calling preview -> confirm on a gated action receives `awaiting_human_approval` and journal head is byte-for-byte unchanged.
   - Replay of an approved `action_id` with modified arguments, different `preview_digest`, or different `token_id` is refused (`stale_preview` / `action_mismatch`).
   - Owner refusal or TTL expiration discards the pending intent with zero journal lines written and logs `refused: owner_denied` / `expired` in `access.jsonl`.
 - **Formal verification criteria:**

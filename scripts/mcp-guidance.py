@@ -22,6 +22,12 @@ def compact(value):
     return len(json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode())
 
 
+def check_review(names, document):
+    rows = re.findall(r"^\| \d+ \| `(books\.[a-z0-9_]+)` \|", document, re.M)
+    check(set(rows) == names and len(rows) == len(names),
+          f"missing, extra or repeated tool rows: {sorted(names ^ set(rows))}")
+
+
 def inventory():
     tools = [n for path in (MCP / "src/tools").glob("*.rs")
              for n in TOOL.findall(read(path))]
@@ -33,6 +39,8 @@ def inventory():
     spec = read(ROOT / "docs/mcp-interface.md")
     missing = names - set(NAME.findall(spec))
     check(not missing, f"missing in the interface spec: {sorted(missing)}")
+    for report in ("tool-review", "workflows"):
+        check_review(names, read(ROOT / f"docs/mcp-{report}.md"))
     print(f"{len(names)} names in both the scope table and the interface spec")
     for group, source in [("handbook", "handbook.rs"), ("prompts", "tools/prompts.rs")]:
         files = sorted((MCP / group).glob("*.md"))

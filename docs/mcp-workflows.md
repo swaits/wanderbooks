@@ -6,6 +6,16 @@
 
 ---
 
+The [engineering review](mcp-efficiency.md) sets the recommended order.
+The P-numbered scenarios here model more aggressive alternatives. They
+are sensitivity estimates, not a combined implementation plan. In particular,
+keep global preview invalidation until the complete set of dependencies
+is proved. Grouping human review into one sitting must preserve a distinct,
+authorized decision for every item. Worst-case rows describe specified
+stress cases. Without bounds on ledger growth, retries or refusal, there
+is no finite maximum. Rounds count tool-producing turns and exclude a
+final narrative reply.
+
 ## 1. Surface Census, Counting Model, and Architectural Constraints
 
 ### 1.1 Exact MCP Surface Census (100% Verified from Source)

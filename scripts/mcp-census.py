@@ -41,7 +41,7 @@ import statistics
 import subprocess
 import sys
 import tempfile
-import time
+import threading
 from typing import Any
 
 PROTOCOL_VERSION_DEFAULT = "2025-06-18"
@@ -395,6 +395,21 @@ def wrap_prlimit(cmd: list[str]) -> list[str]:
     return cmd
 
 
+def receive(proc: subprocess.Popen[str], phase: str, marker: str = "", timeout: float = 30) -> str:
+    """Bound even a partial line. The enclosing capture reaps each child."""
+    assert proc.stdout is not None
+    timer = threading.Timer(timeout, proc.kill)
+    timer.start()
+    try:
+        for line in proc.stdout:
+            if marker in line:
+                return line
+        raise RuntimeError(f"No complete {phase} response within {timeout}s")
+    finally:
+        timer.cancel()
+        timer.join()
+
+
 def capture_live_wire(
     binary: pathlib.Path,
     protocol_version: str = PROTOCOL_VERSION_DEFAULT,
@@ -427,10 +442,8 @@ def capture_live_wire(
             timeout=timeout,
         )
         if res.returncode != 0:
-            raise RuntimeError(
-                f"wanderbooks {' '.join(args)} failed (exit {res.returncode}): "
-                f"stdout={res.stdout!r} stderr={res.stderr!r}"
-            )
+            # Never copy CLI output (including token material) into CI logs.
+            raise RuntimeError(f"wanderbooks {args[0]} failed (exit {res.returncode})")
         return res
 
     try:
@@ -460,23 +473,10 @@ def capture_live_wire(
             env=env,
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
             text=True,
         )
-        ready = False
-        deadline = time.monotonic() + 30.0
-        assert serve_proc.stdout is not None
-        while time.monotonic() < deadline:
-            line = serve_proc.stdout.readline()
-            if not line:
-                break
-            if "The books are open" in line:
-                ready = True
-                break
-        if not ready:
-            stderr = serve_proc.stderr.read() if serve_proc.stderr else ""
-            raise RuntimeError(f"`wanderbooks serve` did not become ready: stderr={stderr!r}")
-
+        receive(serve_proc, "startup", "The books are open")
         scope_captures: dict[str, Any] = {}
         full_init: dict[str, Any] | None = None
         full_init_raw_bytes = 0
@@ -502,7 +502,7 @@ def capture_live_wire(
                 env=env,
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
                 text=True,
             )
             assert active_mcp.stdin is not None and active_mcp.stdout is not None
@@ -524,20 +524,14 @@ def capture_live_wire(
                     },
                 }
             )
-            init_line = active_mcp.stdout.readline()
-            if not init_line:
-                stderr = active_mcp.stderr.read() if active_mcp.stderr else ""
-                raise RuntimeError(f"Empty initialize response for token {token_name}: {stderr!r}")
+            init_line = receive(active_mcp, "initialize")
             init_obj = json.loads(init_line)
             if "error" in init_obj:
                 raise RuntimeError(f"initialize error for token {token_name}: {init_obj}")
 
             send({"jsonrpc": "2.0", "method": "notifications/initialized"})
             send({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}})
-            tools_line = active_mcp.stdout.readline()
-            if not tools_line:
-                stderr = active_mcp.stderr.read() if active_mcp.stderr else ""
-                raise RuntimeError(f"Empty tools/list response for token {token_name}: {stderr!r}")
+            tools_line = receive(active_mcp, "tools/list")
             tools_obj = json.loads(tools_line)
             if "error" in tools_obj:
                 raise RuntimeError(f"tools/list error for token {token_name}: {tools_obj}")

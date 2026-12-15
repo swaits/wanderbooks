@@ -8,6 +8,26 @@ exposes both over the Model Context Protocol — the open standard, so the
 books are drivable by any MCP client (Muse, Claude Code, IDE agents), not
 locked to one assistant.
 
+## Decision on tool granularity and execution · 2026-12-14
+
+Keep pure MCP as the primary interface. Individually addressable, typed
+tools are intentional. A standards-compliant client must be able to do
+the work without a vendor-specific discovery service, generated SDK or
+code runner. Keep tool names discoverable and preserve the ordinary
+text path for clients that cannot consume structured results. A new
+domain operation is worthwhile when it removes repeated work and has a
+clear contract for authority, failure, retry and audit.
+
+Judge changes by the cost of reaching a correct, authorized outcome,
+including human review and recovery. Tool count alone says little about
+that cost. The engine remains the authority for every caller. Never treat
+a balanced entry or a returned preview as evidence of independent consent.
+Keep arbitrary code, SQL and interpreters outside Wanderbooks.
+
+The [client-side composition study](mcp-code-mode.md) is a future decision
+gate. This decision authorizes measurement and documentation only. Changes
+to MCP behavior require a separate review.
+
 ## Crates
 
 | Crate | Role | Spec |

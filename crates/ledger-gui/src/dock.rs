@@ -1,6 +1,6 @@
-//! The agent dock (plan P11b, D-27): a terminal along the bottom of the
-//! viewer's window that runs Claude Code (the default) or Codex in the
-//! book's books home.
+//! The agent dock's neutral PTY session and terminal emulation (plan P11b,
+//! D-27): runs Claude Code (the default) or Codex in the book's books home
+//! over a real PTY, toolkit-free.
 //!
 //! ```text
 //! GOAL: the owner talks to the agent that keeps the books without leaving
@@ -30,28 +30,16 @@
 //!   7. Offered only where it has been checked to work (Linux and macOS):
 //!      a ConPTY agent on Windows must pass the four checks (it starts,
 //!      `/login` works, resize redraws, Ctrl-C reaches it) before it is.
-//!   8. The agent belongs to its tab. The start (finding the agent and
-//!      making its books home, off the UI thread) is one of the tab's
-//!      threads (jobs.rs) and is told to stop with it; the child process
-//!      is started only by a tab that is shown, on the UI thread, once
-//!      the start's answer is in, so a tab closed mid-start starts none.
-//!      A session dropped (its tab closed, the agent restarted) is shut
-//!      down, its child hung up on (SIGHUP) and reaped, its terminal
-//!      closed; one that has not gone [`AGENT_GRACE`] later is killed
-//!      (SIGKILL, that pid alone, which this dock started) and reaped.
-//!      On Windows the agent ends when its pty is dropped; no kill after
-//!      a grace (its pty type has no child handle).
-//!      The reaping is a thread of the tab's, so the tab can say when
-//!      nothing of its agent is left (`CompanyView::jobs_watch`).
-//!   9. The panel's height, and whether the dock is open by default, are
-//!      the app's, not a tab's: one layout for the assistant dock in
-//!      every tab. egui keys a panel's size by its id as given, `push_id`
-//!      scoping notwithstanding, so the panel's raw ids ("dock-open",
-//!      "dock-closed") are the one place the tabs share; that is the
-//!      rule, said and tested (`tests/tabs.rs`).
+//!   8. The agent belongs to its tab. A session dropped (its tab closed,
+//!      the agent restarted) is shut down, its child hung up on (SIGHUP)
+//!      and reaped, its terminal closed; one that has not gone
+//!      [`AGENT_GRACE`] later is killed (SIGKILL, that pid alone, which
+//!      this dock started) and reaped. On Windows the agent ends when its
+//!      pty is dropped; no kill after a grace (its pty type has no child
+//!      handle). The reaping is a thread of the tab's, so the tab can say
+//!      when nothing of its agent is left.
 //! ```
 
-use crate::owner::{Agent, AgentStart, Installer, Owner};
 use alacritty_terminal::event::{Event as TermEvent, EventListener, WindowSize};
 use alacritty_terminal::event_loop::{EventLoop, EventLoopSender, Msg};
 use alacritty_terminal::grid::{Dimensions, Scroll};
@@ -62,11 +50,8 @@ use alacritty_terminal::term::cell::Flags;
 use alacritty_terminal::term::{Config, Term, TermMode, point_to_viewport, viewport_to_point};
 use alacritty_terminal::tty;
 use alacritty_terminal::vte::ansi::{Color as TermColor, NamedColor, Rgb};
-use egui::{Color32, Event, FontId, Key, Modifiers, Pos2, Rect, RichText, Sense, Ui, vec2};
-use egui_phosphor::regular as icon;
 use std::borrow::Cow;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{Receiver, channel};
 use std::sync::{Arc, Mutex};
 
 thread_local! {
@@ -172,7 +157,6 @@ pub struct Session {
     cells: Cells,
     exited: Arc<AtomicBool>,
     title: Arc<Mutex<String>>,
-    /// The child's process id (this session started it).
     /// The child's pid, where it is known (Unix); Windows has none.
     pid: Option<u32>,
     /// Waits for the event loop's thread to end and drops what it returns,
@@ -530,55 +514,6 @@ impl Drop for Session {
     }
 }
 
-/// The bytes a key sends to a program on a terminal (None: nothing, or the
-/// key's text comes separately as typed text). `app_cursor` is the
-/// program's application-cursor mode.
-pub fn key_bytes(key: Key, mods: Modifiers, app_cursor: bool) -> Option<Vec<u8>> {
-    let k = match key {
-        Key::Enter => TermKey::Enter,
-        Key::Backspace => TermKey::Backspace,
-        Key::Tab => TermKey::Tab,
-        Key::Escape => TermKey::Escape,
-        Key::ArrowUp => TermKey::Up,
-        Key::ArrowDown => TermKey::Down,
-        Key::ArrowRight => TermKey::Right,
-        Key::ArrowLeft => TermKey::Left,
-        Key::Home => TermKey::Home,
-        Key::End => TermKey::End,
-        Key::PageUp => TermKey::PageUp,
-        Key::PageDown => TermKey::PageDown,
-        Key::Insert => TermKey::Insert,
-        Key::Delete => TermKey::Delete,
-        Key::F1 => TermKey::F(1),
-        Key::F2 => TermKey::F(2),
-        Key::F3 => TermKey::F(3),
-        Key::F4 => TermKey::F(4),
-        Key::F5 => TermKey::F(5),
-        Key::F6 => TermKey::F(6),
-        Key::F7 => TermKey::F(7),
-        Key::F8 => TermKey::F(8),
-        Key::F9 => TermKey::F(9),
-        Key::F10 => TermKey::F(10),
-        Key::F11 => TermKey::F(11),
-        Key::F12 => TermKey::F(12),
-        Key::Space => TermKey::Space,
-        k => {
-            let name = k.name();
-            let c = name.chars().next().filter(|_| name.chars().count() == 1)?;
-            TermKey::Char(c)
-        }
-    };
-    term_key_bytes(
-        k,
-        TermMods {
-            shift: mods.shift,
-            alt: mods.alt,
-            ctrl: mods.ctrl,
-        },
-        app_cursor,
-    )
-}
-
 /// A key as a terminal knows it, whatever toolkit reported it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TermKey {
@@ -739,13 +674,7 @@ pub fn ansi16_rgb(dark: bool) -> [Rgb; 16] {
     }
 }
 
-/// The 16 colors, as egui draws them.
-fn ansi16(dark: bool) -> [Color32; 16] {
-    ansi16_rgb(dark).map(|Rgb { r, g, b }| Color32::from_rgb(r, g, b))
-}
-
-/// A color the terminal asks for, toolkit-free: the color and its opacity
-/// (dim colors are drawn see-through, as the egui dock draws them).
+/// A color the terminal asks for, toolkit-free: the color and its opacity.
 pub fn term_rgb(c: TermColor, dark: bool, fg: Rgb, bg: Rgb, bold: bool) -> (Rgb, f32) {
     let table = ansi16_rgb(dark);
     let solid = |c: Rgb| (c, 1.0);
@@ -782,651 +711,124 @@ pub fn term_rgb(c: TermColor, dark: bool, fg: Rgb, bg: Rgb, bold: bool) -> (Rgb,
     }
 }
 
-/// A color the terminal asks for, as the dock draws it.
-fn color(c: TermColor, dark: bool, fg: Color32, bg: Color32, bold: bool) -> Color32 {
-    let table = ansi16(dark);
-    match c {
-        TermColor::Spec(Rgb { r, g, b }) => Color32::from_rgb(r, g, b),
-        TermColor::Indexed(i) => match i {
-            0..=7 if bold => table[i as usize + 8],
-            0..=15 => table[i as usize],
-            16..=231 => {
-                let n = i - 16;
-                let level = |v: u8| if v == 0 { 0 } else { 55 + 40 * v };
-                Color32::from_rgb(level(n / 36), level(n % 36 / 6), level(n % 6))
-            }
-            _ => {
-                let v = 8 + 10 * (i - 232);
-                Color32::from_rgb(v, v, v)
-            }
-        },
-        TermColor::Named(n) => match n {
-            NamedColor::Foreground | NamedColor::BrightForeground | NamedColor::Cursor => fg,
-            NamedColor::Background => bg,
-            NamedColor::DimForeground => fg.gamma_multiply(0.6),
-            n if (n as usize) < 8 && bold => table[n as usize + 8],
-            n if (n as usize) < 16 => table[n as usize],
-            n => {
-                // Dim black .. dim white follow the cursor color.
-                let i = (n as usize).saturating_sub(NamedColor::DimBlack as usize);
-                table[i.min(7)].gamma_multiply(0.7)
-            }
-        },
-    }
-}
-
-/// What the dock is doing.
-enum State {
-    /// Closed or not started: nothing runs.
-    Idle,
-    /// The owner is finding the agent and its books home.
-    Starting(Receiver<Result<AgentStart, String>>),
-    /// The agent runs.
-    Running(Box<Session>),
-    /// The agent isn't installed.
-    Missing(Installer),
-    /// It couldn't be started.
-    Failed(String),
-}
-
-/// The dock's state and look: one per window.
-pub struct Dock {
-    /// Whether the panel is open (INVARIANT 6).
-    pub open: bool,
-    /// The agent chosen (INVARIANT 6).
-    pub agent: Agent,
-    state: State,
-    /// The book it was started for.
-    book: Option<String>,
-    /// Has the keyboard (INVARIANT 4).
-    focused: bool,
-}
-
-impl Default for Dock {
-    fn default() -> Self {
-        Self {
-            open: false,
-            agent: Agent::Claude,
-            state: State::Idle,
-            book: None,
-            focused: false,
-        }
-    }
-}
-
-impl Dock {
-    /// A closed dock with `agent` chosen: another company's tab opening
-    /// beside one whose dock is in use.
-    pub fn closed_with(agent: Agent) -> Dock {
-        Dock {
-            agent,
-            ..Default::default()
-        }
-    }
-
-    /// The dock as kept: the `agent` key and the `open` flag.
-    pub fn restored(get: impl Fn(&str) -> Option<String>) -> Dock {
-        Dock {
-            open: get("dock_open").is_some_and(|v| v == "true"),
-            agent: get("dock_agent")
-                .and_then(|k| Agent::from_key(&k))
-                .unwrap_or(Agent::Claude),
-            ..Default::default()
-        }
-    }
-
-    /// Keep the preferences.
-    pub fn keep(&self, set: &mut dyn FnMut(&str, String)) {
-        set("dock_open", self.open.to_string());
-        set("dock_agent", self.agent.key().to_string());
-    }
-
-    /// Whether the dock has the keyboard: the viewer's own shortcuts wait.
-    pub fn has_keyboard(&self) -> bool {
-        self.focused && self.open
-    }
-
-    /// The screen of the running agent, as text (tests).
-    pub fn screen(&self) -> Option<String> {
-        match &self.state {
-            State::Running(s) => Some(s.text()),
-            _ => None,
-        }
-    }
-
-    /// The running agent's terminal size (tests).
-    pub fn cells(&self) -> Option<Cells> {
-        match &self.state {
-            State::Running(s) => Some(s.cells()),
-            _ => None,
-        }
-    }
-
-    /// Send keystrokes to the running agent (tests).
-    pub fn send(&self, bytes: &'static [u8]) {
-        if let State::Running(s) = &self.state {
-            s.write(bytes);
-        }
-    }
-
-    /// Start (or restart) the agent for `book`: found and its books home
-    /// made off the UI thread, then run.
-    fn start(
-        &mut self,
-        ctx: &egui::Context,
-        owner: &Arc<dyn Owner>,
-        book: &str,
-        jobs: &crate::jobs::Spawner,
-    ) {
-        let (tx, rx) = channel();
-        let (o, agent, b, ctx) = (owner.clone(), self.agent, book.to_string(), ctx.clone());
-        let started = jobs.spawn("agent start", crate::jobs::Hold::Free, move |stop| {
-            if stop.requested() {
-                return;
-            }
-            let answer = o.agent_start(agent, &b);
-            // Its tab closed meanwhile: the answer is nobody's.
-            if stop.requested() {
-                return;
-            }
-            let _ = tx.send(answer);
-            ctx.request_repaint();
-        });
-        self.state = if started {
-            State::Starting(rx)
-        } else {
-            State::Failed("the system gave no thread to start it".into())
-        };
-        self.book = Some(book.to_string());
-    }
-
-    /// The panel along the bottom of the window, for `book`'s agent.
-    pub fn show(
-        &mut self,
-        ui: &mut Ui,
-        owner: &Arc<dyn Owner>,
-        book: &str,
-        jobs: &crate::jobs::Spawner,
-    ) {
-        let p = crate::theme::pal(ui.ctx());
-        // Another book is shown: its own agent, not the last one's.
-        if self.book.as_deref().is_some_and(|b| b != book) {
-            self.state = State::Idle;
-            self.book = None;
-        }
-        // Starting finished?
-        if let State::Starting(rx) = &self.state
-            && let Ok(done) = rx.try_recv()
-        {
-            let ctx = ui.ctx().clone();
-            self.state = match done {
-                Ok(AgentStart::Ready {
-                    program,
-                    args,
-                    dir,
-                    env,
-                    ..
-                }) => {
-                    let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(move || ctx.request_repaint());
-                    match Session::spawn(
-                        &program,
-                        &args,
-                        &dir,
-                        &env,
-                        Cells {
-                            cols: 100,
-                            rows: 24,
-                        },
-                        wake,
-                        jobs,
-                    ) {
-                        Ok(s) => {
-                            self.focused = true;
-                            State::Running(Box::new(s))
-                        }
-                        Err(why) => State::Failed(why),
-                    }
-                }
-                Ok(AgentStart::Missing(i)) => State::Missing(i),
-                Err(why) => State::Failed(why),
-            };
-        }
-        if self.open && matches!(self.state, State::Idle) {
-            self.start(ui.ctx(), owner, book, jobs);
-        }
-        let header = 34.0;
-        let panel = // Its own id open and closed: a size is remembered for each.
-        egui::Panel::bottom(if self.open { "dock-open" } else { "dock-closed" }).frame(
-            egui::Frame::new()
-                .fill(p.surface)
-                .stroke(egui::Stroke::new(1.0, p.border)),
-        );
-        let panel = if self.open {
-            panel
-                .resizable(true)
-                .default_size(280.0)
-                .size_range(120.0..=2000.0)
-        } else {
-            panel.resizable(false).exact_size(header)
-        };
-        panel.show(ui, |ui| {
-            // The panel keeps the size it has, whatever it holds just now.
-            if self.open {
-                ui.set_min_height(ui.available_height());
-            }
-            self.header(ui, owner, book, jobs);
-            if !self.open {
-                return;
-            }
-            ui.add_space(0.0);
-            self.body(ui, &p);
-        });
-    }
-
-    fn header(
-        &mut self,
-        ui: &mut Ui,
-        owner: &Arc<dyn Owner>,
-        book: &str,
-        jobs: &crate::jobs::Spawner,
-    ) {
-        let p = crate::theme::pal(ui.ctx());
-        let mut restart = false;
-        ui.horizontal(|ui| {
-            ui.set_height(30.0);
-            ui.add_space(8.0);
-            let chevron = if self.open {
-                icon::CARET_DOWN
-            } else {
-                icon::CARET_UP
-            };
-            if ui
-                .add(egui::Button::new(RichText::new(chevron).size(14.0)).frame(false))
-                .on_hover_text(if self.open {
-                    "Collapse the assistant panel"
-                } else {
-                    "Open the assistant panel"
-                })
-                .clicked()
-            {
-                self.open = !self.open;
-            }
-            ui.label(
-                RichText::new(format!("{} Assistant", icon::TERMINAL_WINDOW))
-                    .font(crate::theme::semibold(12.5))
-                    .color(p.text),
-            );
-            for agent in [Agent::Claude, Agent::Codex] {
-                if ui
-                    .selectable_label(self.agent == agent, agent.label())
-                    .on_hover_text(format!("Run {} in this book's books home", agent.label()))
-                    .clicked()
-                    && self.agent != agent
-                {
-                    self.agent = agent;
-                    self.open = true;
-                    restart = true;
-                }
-            }
-            if self.open {
-                let running = matches!(self.state, State::Running(_));
-                let ended = matches!(&self.state, State::Running(s) if s.exited());
-                if (ended || !running)
-                    && !matches!(self.state, State::Starting(_))
-                    && ui.button("Start").clicked()
-                {
-                    restart = true;
-                }
-                if running
-                    && !ended
-                    && ui
-                        .button(icon::ARROW_CLOCKWISE)
-                        .on_hover_text("Restart the assistant")
-                        .clicked()
-                {
-                    restart = true;
-                }
-                if let State::Running(s) = &self.state {
-                    let title = s.title();
-                    if !title.is_empty() {
-                        ui.label(RichText::new(title).size(12.0).color(p.faint));
-                    }
-                }
-            } else {
-                ui.label(
-                    RichText::new("Optional: any assistant can use these books")
-                        .size(12.0)
-                        .color(p.faint),
-                );
-            }
-        });
-        if restart {
-            self.state = State::Idle;
-            self.start(ui.ctx(), owner, book, jobs);
-        }
-    }
-
-    fn body(&mut self, ui: &mut Ui, p: &crate::theme::Palette) {
-        match &mut self.state {
-            State::Idle => {}
-            State::Starting(_) => {
-                ui.label(RichText::new("Starting the assistant…").color(p.muted));
-            }
-            State::Failed(why) => {
-                ui.add_space(6.0);
-                ui.colored_label(p.warning, format!("{} {why}", icon::WARNING));
-            }
-            State::Missing(i) => {
-                ui.add_space(6.0);
-                ui.label(
-                    RichText::new(format!("{} isn't installed here.", i.label))
-                        .font(crate::theme::semibold(13.0)),
-                );
-                ui.label(
-                    "Install it with its vendor's installer, in a terminal, then press Start:",
-                );
-                ui.horizontal(|ui| {
-                    ui.code(&i.command);
-                    if ui.button(format!("{} Copy", icon::COPY)).clicked() {
-                        ui.ctx().copy_text(i.command.clone());
-                    }
-                });
-                ui.hyperlink_to(format!("{} instructions", i.label), &i.page);
-                ui.label(
-                    RichText::new(
-                        "You never need this: any assistant you run yourself reaches the same books.",
-                    )
-                    .color(p.faint),
-                );
-            }
-            State::Running(session) => {
-                let (focused, _) = terminal(ui, session, p, self.focused);
-                self.focused = focused;
-            }
-        }
-    }
-}
-
-/// The terminal's cell, in points.
-fn cell_size(ui: &Ui, font: &FontId) -> egui::Vec2 {
-    let w = ui.ctx().fonts_mut(|f| f.glyph_width(font, 'M'));
-    let h = ui.ctx().fonts_mut(|f| f.row_height(font));
-    vec2(w.max(1.0), h.max(1.0))
-}
-
-/// Draw the terminal in the space left, feed it the keyboard while it has
-/// it, and keep its size the panel's (INVARIANT 5). Whether it has the
-/// keyboard now.
-fn terminal(
-    ui: &mut Ui,
-    session: &mut Session,
-    p: &crate::theme::Palette,
-    had: bool,
-) -> (bool, Rect) {
-    let font = FontId::monospace(13.0);
-    let cell = cell_size(ui, &font);
-    let avail = ui.available_size();
-    let (rect, response) = ui.allocate_exact_size(avail, Sense::click_and_drag());
-    let id = response.id;
-    let dark = ui.visuals().dark_mode;
-    // The keyboard: given by a click in the terminal, kept until a click
-    // outside it (INVARIANT 4).
-    let mut focused = had;
-    if response.clicked() || response.drag_started() {
-        focused = true;
-    } else if ui.input(|i| i.pointer.any_pressed())
-        && !ui
-            .input(|i| i.pointer.interact_pos())
-            .is_some_and(|pos| rect.contains(pos))
-    {
-        focused = false;
-    }
-    if focused {
-        ui.memory_mut(|m| {
-            m.request_focus(id);
-            m.set_focus_lock_filter(
-                id,
-                egui::EventFilter {
-                    tab: true,
-                    horizontal_arrows: true,
-                    vertical_arrows: true,
-                    escape: true,
-                },
-            );
-        });
-    }
-    // Its size: the panel's, in cells.
-    let cols = ((rect.width() / cell.x).floor() as i64).clamp(2, 1000) as u16;
-    let rows = ((rect.height() / cell.y).floor() as i64).clamp(1, 500) as u16;
-    session.resize(Cells { cols, rows });
-
-    // The mouse: select with a drag, scroll with the wheel.
-    let point_at = |pos: Pos2, offset: usize| -> Point {
-        let col =
-            (((pos.x - rect.min.x) / cell.x).floor().max(0.0) as usize).min(cols as usize - 1);
-        let line =
-            (((pos.y - rect.min.y) / cell.y).floor().max(0.0) as usize).min(rows as usize - 1);
-        viewport_to_point(offset, Point::new(line, Column(col)))
-    };
-    {
-        let mut term = session.term.lock();
-        let offset = term.grid().display_offset();
-        if let Some(pos) = response.interact_pointer_pos() {
-            if response.drag_started() {
-                term.selection = Some(Selection::new(
-                    SelectionType::Simple,
-                    point_at(pos, offset),
-                    Side::Left,
-                ));
-            } else if response.dragged()
-                && let Some(sel) = term.selection.as_mut()
-            {
-                sel.update(point_at(pos, offset), Side::Right);
-            } else if response.clicked() {
-                term.selection = None;
-            }
-        }
-        if response.hovered() {
-            let wheel = ui.input(|i| i.smooth_scroll_delta.y);
-            let lines = (wheel / cell.y).round() as i32;
-            if lines != 0 {
-                term.scroll_display(Scroll::Delta(lines));
-            }
-        }
-    }
-
-    // The keyboard.
-    if focused {
-        let app_cursor = session.term.lock().mode().contains(TermMode::APP_CURSOR);
-        let bracketed = session
-            .term
-            .lock()
-            .mode()
-            .contains(TermMode::BRACKETED_PASTE);
-        let events = ui.input(|i| i.events.clone());
-        let mods = ui.input(|i| i.modifiers);
-        for ev in events {
-            match ev {
-                Event::Text(t) if !mods.alt && !mods.ctrl => {
-                    session.write(t.into_bytes());
-                }
-                Event::Paste(t) => session.write(paste_bytes(&t, bracketed)),
-                Event::Key {
-                    key,
-                    pressed: true,
-                    modifiers,
-                    ..
-                } => {
-                    // Ctrl-Shift-C copies the selection; Ctrl-V is a paste (its
-                    // own event), anything else a program's.
-                    if modifiers.ctrl && modifiers.shift && key == Key::C {
-                        if let Some(text) = session.term.lock().selection_to_string() {
-                            ui.ctx().copy_text(text);
-                        }
-                    } else if modifiers.ctrl && !modifiers.shift && key == Key::V {
-                    } else if let Some(bytes) = key_bytes(key, modifiers, app_cursor) {
-                        // Typing back to the bottom.
-                        session.term.lock().scroll_display(Scroll::Bottom);
-                        session.write(bytes);
-                    }
-                }
-                _ => {}
-            }
-        }
-    }
-
-    // The picture.
-    let painter = ui.painter_at(rect);
-    let (fg, bg) = (p.text, p.surface);
-    painter.rect_filled(rect, 0.0, bg);
-    let term = session.term.lock();
-    let content = term.renderable_content();
-    let offset = content.display_offset;
-    for cell_at in content.display_iter {
-        let Some(vp) = point_to_viewport(offset, cell_at.point) else {
-            continue;
-        };
-        let flags = cell_at.cell.flags;
-        if flags.contains(Flags::WIDE_CHAR_SPACER) {
-            continue;
-        }
-        let bold = flags.contains(Flags::BOLD);
-        let mut cfg = color(cell_at.cell.fg, dark, fg, bg, bold);
-        let mut cbg = color(cell_at.cell.bg, dark, fg, bg, false);
-        if flags.contains(Flags::INVERSE) {
-            std::mem::swap(&mut cfg, &mut cbg);
-        }
-        if flags.contains(Flags::DIM) {
-            cfg = cfg.gamma_multiply(0.7);
-        }
-        let selected = content
-            .selection
-            .is_some_and(|sel| sel.contains(cell_at.point));
-        if selected {
-            cbg = p.selected;
-            cfg = p.text;
-        }
-        let width = if flags.contains(Flags::WIDE_CHAR) {
-            2.0
-        } else {
-            1.0
-        };
-        let top_left = rect.min + vec2(vp.column.0 as f32 * cell.x, vp.line as f32 * cell.y);
-        let r = Rect::from_min_size(top_left, vec2(cell.x * width, cell.y));
-        if cbg != bg {
-            painter.rect_filled(r, 0.0, cbg);
-        }
-        let c = cell_at.cell.c;
-        if c != ' ' && c != '\0' && !flags.contains(Flags::HIDDEN) {
-            painter.text(top_left, egui::Align2::LEFT_TOP, c, font.clone(), cfg);
-        }
-        if flags.intersects(Flags::ALL_UNDERLINES) {
-            let y = r.bottom() - 1.0;
-            painter.line_segment(
-                [Pos2::new(r.left(), y), Pos2::new(r.right(), y)],
-                (1.0, cfg),
-            );
-        }
-    }
-    // The cursor, a block that is hollow when the keyboard is elsewhere.
-    if !content.mode.contains(TermMode::SHOW_CURSOR) {
-        return (focused, rect);
-    }
-    if let Some(vp) = point_to_viewport(offset, content.cursor.point) {
-        let top_left = rect.min + vec2(vp.column.0 as f32 * cell.x, vp.line as f32 * cell.y);
-        let r = Rect::from_min_size(top_left, cell);
-        if focused {
-            painter.rect_filled(r, 0.0, p.accent.gamma_multiply(0.8));
-        } else {
-            painter.rect_stroke(r, 0.0, (1.0, p.accent), egui::StrokeKind::Inside);
-        }
-    }
-    (focused, rect)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn keys_become_what_a_terminal_sends() {
-        let none = Modifiers::NONE;
-        let ctrl = Modifiers::CTRL;
-        assert_eq!(key_bytes(Key::C, ctrl, false), Some(vec![3]));
-        assert_eq!(key_bytes(Key::D, ctrl, false), Some(vec![4]));
-        assert_eq!(key_bytes(Key::A, ctrl, false), Some(vec![1]));
-        assert_eq!(key_bytes(Key::Enter, none, false), Some(b"\r".to_vec()));
-        assert_eq!(key_bytes(Key::Backspace, none, false), Some(vec![0x7f]));
-        assert_eq!(key_bytes(Key::Escape, none, false), Some(vec![0x1b]));
+        let none = TermMods::default();
+        let ctrl = TermMods { ctrl: true, ..none };
+        let shift = TermMods {
+            shift: true,
+            ..none
+        };
+        let alt = TermMods { alt: true, ..none };
         assert_eq!(
-            key_bytes(Key::ArrowUp, none, false),
+            term_key_bytes(TermKey::Char('c'), ctrl, false),
+            Some(vec![3])
+        );
+        assert_eq!(
+            term_key_bytes(TermKey::Char('d'), ctrl, false),
+            Some(vec![4])
+        );
+        assert_eq!(
+            term_key_bytes(TermKey::Char('a'), ctrl, false),
+            Some(vec![1])
+        );
+        assert_eq!(
+            term_key_bytes(TermKey::Enter, none, false),
+            Some(b"\r".to_vec())
+        );
+        assert_eq!(
+            term_key_bytes(TermKey::Backspace, none, false),
+            Some(vec![0x7f])
+        );
+        assert_eq!(
+            term_key_bytes(TermKey::Escape, none, false),
+            Some(vec![0x1b])
+        );
+        assert_eq!(
+            term_key_bytes(TermKey::Up, none, false),
             Some(b"\x1b[A".to_vec())
         );
         assert_eq!(
-            key_bytes(Key::ArrowUp, none, true),
+            term_key_bytes(TermKey::Up, none, true),
             Some(b"\x1bOA".to_vec())
         );
         assert_eq!(
-            key_bytes(Key::ArrowLeft, ctrl, true),
+            term_key_bytes(TermKey::Left, ctrl, true),
             Some(b"\x1b[1;5D".to_vec()),
             "a modifier takes the arrow out of application mode"
         );
         assert_eq!(
-            key_bytes(Key::Delete, none, false),
+            term_key_bytes(TermKey::Delete, none, false),
             Some(b"\x1b[3~".to_vec())
         );
         assert_eq!(
-            key_bytes(Key::Tab, Modifiers::SHIFT, false),
+            term_key_bytes(TermKey::Tab, shift, false),
             Some(b"\x1b[Z".to_vec())
         );
         assert_eq!(
-            key_bytes(Key::B, Modifiers::ALT, false),
+            term_key_bytes(TermKey::Char('b'), alt, false),
             Some(b"\x1bb".to_vec())
         );
         // Plain letters are typed text, not keys.
-        assert_eq!(key_bytes(Key::A, none, false), None);
-        assert_eq!(key_bytes(Key::Space, none, false), None);
+        assert_eq!(term_key_bytes(TermKey::Char('a'), none, false), None);
+        assert_eq!(term_key_bytes(TermKey::Space, none, false), None);
     }
 
     #[test]
     fn colors_follow_the_terminals_palette() {
-        let (fg, bg) = (Color32::WHITE, Color32::BLACK);
-        let red = color(TermColor::Named(NamedColor::Red), true, fg, bg, false);
-        assert_eq!(red, ansi16(true)[1]);
-        let bold_red = color(TermColor::Named(NamedColor::Red), true, fg, bg, true);
-        assert_eq!(bold_red, ansi16(true)[9]);
+        let fg = Rgb {
+            r: 255,
+            g: 255,
+            b: 255,
+        };
+        let bg = Rgb { r: 0, g: 0, b: 0 };
+        let red = term_rgb(TermColor::Named(NamedColor::Red), true, fg, bg, false);
+        assert_eq!(red, (ansi16_rgb(true)[1], 1.0));
+        let bold_red = term_rgb(TermColor::Named(NamedColor::Red), true, fg, bg, true);
+        assert_eq!(bold_red, (ansi16_rgb(true)[9], 1.0));
         assert_eq!(
-            color(
+            term_rgb(
                 TermColor::Named(NamedColor::Foreground),
                 true,
                 fg,
                 bg,
                 false
             ),
-            fg
+            (fg, 1.0)
         );
         assert_eq!(
-            color(
+            term_rgb(
                 TermColor::Spec(Rgb { r: 1, g: 2, b: 3 }),
                 true,
                 fg,
                 bg,
                 false
             ),
-            Color32::from_rgb(1, 2, 3)
+            (Rgb { r: 1, g: 2, b: 3 }, 1.0)
         );
         // The 6x6x6 cube and the grays.
         assert_eq!(
-            color(TermColor::Indexed(16), true, fg, bg, false),
-            Color32::from_rgb(0, 0, 0)
+            term_rgb(TermColor::Indexed(16), true, fg, bg, false),
+            (Rgb { r: 0, g: 0, b: 0 }, 1.0)
         );
         assert_eq!(
-            color(TermColor::Indexed(231), true, fg, bg, false),
-            Color32::from_rgb(255, 255, 255)
+            term_rgb(TermColor::Indexed(231), true, fg, bg, false),
+            (
+                Rgb {
+                    r: 255,
+                    g: 255,
+                    b: 255
+                },
+                1.0
+            )
         );
         assert_eq!(
-            color(TermColor::Indexed(232), true, fg, bg, false),
-            Color32::from_rgb(8, 8, 8)
+            term_rgb(TermColor::Indexed(232), true, fg, bg, false),
+            (Rgb { r: 8, g: 8, b: 8 }, 1.0)
         );
     }
 }

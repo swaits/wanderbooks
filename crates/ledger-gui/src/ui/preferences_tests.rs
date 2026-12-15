@@ -15,22 +15,6 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::Duration;
 
-#[derive(Default)]
-struct Storage(BTreeMap<String, String>);
-
-impl eframe::Storage for Storage {
-    fn get_string(&self, key: &str) -> Option<String> {
-        self.0.get(key).cloned()
-    }
-    fn set_string(&mut self, key: &str, value: String) {
-        self.0.insert(key.to_string(), value);
-    }
-    fn remove_string(&mut self, key: &str) {
-        self.0.remove(key);
-    }
-    fn flush(&mut self) {}
-}
-
 fn restore(root: &Path) -> Launch {
     Launch::Start(Start::Restore {
         root: root.to_path_buf(),
@@ -47,29 +31,14 @@ fn loaded(view: &Entity<WbApp>, cx: &mut VisualTestContext) {
     });
 }
 
-/// What the egui viewer writes after starting over `kv`: what it read.
-fn egui_reads_and_writes(root: &Path, kv: &BTreeMap<String, String>) -> BTreeMap<String, String> {
-    let ctx = egui::Context::default();
-    let mut app = crate::app::App::start_with(
-        &ctx,
-        &|k| kv.get(k).cloned(),
-        Start::Restore {
-            root: root.to_path_buf(),
-            fallback: source(root, "acme"),
-        },
-    );
-    let mut out = Storage(kv.clone());
-    eframe::App::save(&mut app, &mut out);
-    out.0
-}
-
 fn pairs(list: &[(String, &str)]) -> BTreeMap<String, String> {
     list.iter()
         .map(|(k, v)| (k.clone(), v.to_string()))
         .collect()
 }
 
-/// Everything the egui viewer keeps, two companies, and its hidden keys.
+/// Frozen legacy storage fixture: every key the old eframe/egui viewer kept,
+/// two companies, and its hidden keys (`window`, `egui`, `open_companies`).
 fn legacy(root: &Path) -> BTreeMap<String, String> {
     let dir = |id: &str| source(root, id).data_dir;
     let key = |id: &str, thing: &str| company_key(&dir(id), thing);
@@ -100,7 +69,7 @@ fn legacy(root: &Path) -> BTreeMap<String, String> {
 }
 
 #[gpui::test]
-fn what_egui_kept_comes_back_and_goes_back_to_egui(cx: &mut TestAppContext) {
+fn what_legacy_storage_kept_comes_back_and_stays_compatible(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let root = root_with(dir.path(), &["acme", "beta"]);
     let path = dir.path().join("viewer.ron");
@@ -133,7 +102,8 @@ fn what_egui_kept_comes_back_and_goes_back_to_egui(cx: &mut TestAppContext) {
     assert!(now.contains_key(&company_key(&acme, "identity")));
     assert!(now.contains_key(&company_key(&acme, "name")));
 
-    // Changed here, read by the egui viewer as changed.
+    // Changed here, written in the exact same storage format and preserving
+    // untouched legacy keys.
     view.update(cx, |v, cx| {
         v.activate(0, cx);
         v.go(Route::Journal, cx);
@@ -145,14 +115,30 @@ fn what_egui_kept_comes_back_and_goes_back_to_egui(cx: &mut TestAppContext) {
         v.save(cx);
     });
     let now = parse_map(&std::fs::read_to_string(&path).unwrap()).unwrap();
-    assert_eq!(now[&company_key(&acme, "page")], "journal");
-    assert_eq!(now[&company_key(&acme, "range")], "all-time");
-    assert_eq!(now[&company_key(&acme, "columns")], "year");
-    assert_eq!(now[&company_key(&acme, "compare")], "none");
-    assert_eq!(now[&active_key(&root)], "acme");
-    assert_eq!(now["dark"], "false");
-    let egui = egui_reads_and_writes(&root, &now);
-    assert_eq!(egui, now);
+    let mut expected = was.clone();
+    expected.insert(company_key(&acme, "page"), "journal".into());
+    expected.insert(company_key(&acme, "range"), "all-time".into());
+    expected.insert(company_key(&acme, "columns"), "year".into());
+    expected.insert(company_key(&acme, "compare"), "none".into());
+    expected.insert(active_key(&root), "acme".into());
+    expected.insert("scheme".into(), scheme_menu::own(false).key());
+    expected.insert("dark".into(), "false".into());
+    for (k, value) in &expected {
+        assert_eq!(now.get(k), Some(value), "{k}");
+    }
+    assert_eq!(
+        crate::scheme_menu::restored(|k| now.get(k).cloned(), true),
+        (scheme_menu::own(false), crate::schemes::Filter::Dark)
+    );
+    let acme_kept = crate::company::read_kept(&|k| now.get(&company_key(&acme, k)).cloned());
+    assert_eq!(acme_kept.page, Some(Route::Journal));
+    assert_eq!(acme_kept.range, Some(Range::AllTime));
+    assert_eq!(acme_kept.columns, Some(Columns::Year));
+    assert_eq!(acme_kept.compare, Some(Compare::None));
+    assert_eq!(
+        acme_kept.identity.as_deref(),
+        now.get(&company_key(&acme, "identity")).map(String::as_str)
+    );
 
     // A closed tab comes back as it was left, a change not yet saved too.
     view.update(cx, |v, cx| {

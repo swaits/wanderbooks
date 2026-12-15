@@ -1,26 +1,13 @@
-//! Ctrl+K: jump to anything. Pages, reports, accounts, entries (by text,
-//! amount, or #id), fixed assets (by tag, serial, or description), parties
-//! (vendors and customers among them, by name or display name),
-//! documents, bank and card statements, and reconciliations (by account
-//! and date), ranked by a simple fuzzy match.
+//! Ctrl+K search and route breadcrumbs: jump to anything. Pages, reports,
+//! accounts, entries (by text, amount, or #id), fixed assets (by tag, serial,
+//! or description), parties (vendors and customers among them, by name or
+//! display name), documents, bank and card statements, and reconciliations
+//! (by account and date), ranked by a simple fuzzy match.
 
 use crate::books::Books;
 use crate::fmt;
+use crate::icons as icon;
 use crate::nav::{ReportKind, Route, Section};
-use crate::theme::{self, pal};
-use egui::{CornerRadius, Key, Margin, RichText, Sense, Stroke, vec2};
-use egui_phosphor::regular as icon;
-
-#[derive(Default)]
-pub struct Palette {
-    /// The view that owns it: its modal's id is scoped by it, so two
-    /// views' palettes never share egui state.
-    scope: Option<egui::Id>,
-    open: bool,
-    query: String,
-    selected: usize,
-    focus: bool,
-}
 
 /// One search result.
 pub struct Item {
@@ -29,135 +16,6 @@ pub struct Item {
     pub detail: String,
     pub route: Route,
     pub score: i32,
-}
-
-impl Palette {
-    /// A palette whose ids belong to the view `scope`.
-    pub fn scoped(scope: egui::Id) -> Self {
-        Self {
-            scope: Some(scope),
-            ..Default::default()
-        }
-    }
-    pub fn open(&mut self) {
-        self.open = true;
-        self.query.clear();
-        self.selected = 0;
-        self.focus = true;
-    }
-
-    /// Show the palette if open; returns where to go.
-    pub fn show(&mut self, ctx: &egui::Context, books: &Books) -> Option<Route> {
-        if !self.open {
-            return None;
-        }
-        let p = pal(ctx);
-        let items = search(books, &self.query);
-        let mut go = None;
-        let (up, down, enter, esc) = ctx.input(|i| {
-            (
-                i.key_pressed(Key::ArrowUp),
-                i.key_pressed(Key::ArrowDown),
-                i.key_pressed(Key::Enter),
-                i.key_pressed(Key::Escape),
-            )
-        });
-        if down {
-            self.selected = (self.selected + 1).min(items.len().saturating_sub(1));
-        }
-        if up {
-            self.selected = self.selected.saturating_sub(1);
-        }
-        if esc {
-            self.open = false;
-            return None;
-        }
-        if enter && let Some(it) = items.get(self.selected) {
-            self.open = false;
-            return Some(it.route.clone());
-        }
-        let modal = egui::Modal::new(self.scope.unwrap_or(egui::Id::NULL).with("palette"))
-            .frame(
-                egui::Frame::new()
-                    .fill(p.surface)
-                    .stroke(Stroke::new(1.0, p.border))
-                    .corner_radius(CornerRadius::same(14))
-                    .inner_margin(Margin::same(10)),
-            )
-            .show(ctx, |ui| {
-                // Never wider or taller than the window allows.
-                let screen = ctx.content_rect().size();
-                ui.set_width(620.0_f32.min(screen.x - 48.0).max(200.0));
-                let edit = egui::TextEdit::singleline(&mut self.query)
-                    .hint_text("Search entries, accounts, assets, vendors, documents, reports…")
-                    .font(theme::regular(16.0))
-                    .frame(egui::Frame::NONE)
-                    .desired_width(f32::INFINITY);
-                let r = ui.add(edit);
-                if self.focus {
-                    r.request_focus();
-                    self.focus = false;
-                }
-                if r.changed() {
-                    self.selected = 0;
-                }
-                ui.add_space(6.0);
-                crate::widgets::rule(ui);
-                ui.add_space(4.0);
-                egui::ScrollArea::vertical()
-                    .max_height(420.0_f32.min(screen.y - 160.0).max(120.0))
-                    .show(ui, |ui| {
-                        if items.is_empty() {
-                            ui.label(RichText::new("Nothing matches.").color(p.muted));
-                        }
-                        for (i, it) in items.iter().enumerate() {
-                            let (rect, resp) = ui.allocate_exact_size(
-                                vec2(ui.available_width(), 40.0),
-                                Sense::click(),
-                            );
-                            if i == self.selected || resp.hovered() {
-                                ui.painter()
-                                    .rect_filled(rect, CornerRadius::same(8), p.hover);
-                            }
-                            if i == self.selected {
-                                ui.scroll_to_rect(rect, None);
-                            }
-                            let painter = ui.painter_at(rect);
-                            painter.text(
-                                rect.left_center() + vec2(12.0, 0.0),
-                                egui::Align2::LEFT_CENTER,
-                                it.icon,
-                                egui::FontId::proportional(16.0),
-                                p.muted,
-                            );
-                            painter.text(
-                                rect.left_center() + vec2(38.0, -7.0),
-                                egui::Align2::LEFT_CENTER,
-                                &it.title,
-                                theme::regular(14.0),
-                                p.text,
-                            );
-                            painter.text(
-                                rect.left_center() + vec2(38.0, 9.0),
-                                egui::Align2::LEFT_CENTER,
-                                &it.detail,
-                                theme::regular(11.5),
-                                p.faint,
-                            );
-                            if resp.clicked() {
-                                go = Some(it.route.clone());
-                            }
-                        }
-                    });
-            });
-        if modal.should_close() {
-            self.open = false;
-        }
-        if go.is_some() {
-            self.open = false;
-        }
-        go
-    }
 }
 
 /// Subsequence match: every query character in order, rewarding

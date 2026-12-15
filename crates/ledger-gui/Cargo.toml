@@ -36,11 +36,13 @@ harness = false
 required-features = ["gpui-tests"]
 
 [features]
-# The GPUI viewer, off by default while the port from egui is under way. It
-# needs Rust 1.100 or newer (gpui-macros 0.3.0).
-gpui-ui = ["dep:gpui", "dep:gpui_platform", "dep:async-channel", "dep:pulldown-cmark"]
+default = ["gpui-ui"]
+# The GPUI viewer (the sole desktop viewer; needs Rust 1.100 or newer because
+# gpui-macros 0.3.0 uses str::trim_prefix). Kept enabled by default so
+# `--features gpui-ui` callers continue to work.
+gpui-ui = []
 # GPUI's headless test support, as features so that no dev-dependency brings
-# GPUI into a build that did not ask for it (the server-only build's tests).
+# test-support into a production build.
 gpui-tests = ["gpui-ui", "gpui/test-support", "gpui_platform/test-support"]
 
 [dependencies]
@@ -50,17 +52,6 @@ ledger-config = { path = "../ledger-config" }
 ledger-import = { path = "../ledger-import" }
 ledger-vault = { path = "../ledger-vault" }
 ledger-package = { path = "../ledger-package" }
-# No `default_fonts`, on eframe or on egui: egui's own font set includes
-# Ubuntu Light, under the Ubuntu Font Licence, which Debian and Fedora class
-# as non-free. The viewer names every font it draws with (theme.rs,
-# assets/fonts/README.md), and `just deny` refuses that licence.
-eframe = { version = "0.36", default-features = false, features = ["wgpu", "wayland", "x11", "persistence"] }
-egui = { version = "0.36", default-features = false }
-egui_extras = { version = "0.36", features = ["image", "datepicker", "serde"] }
-egui-phosphor = "0.14"
-# Markdown documents, drawn as text. No image loading (no `load-images`,
-# no `fetch`): a document never makes the viewer read a file or the network.
-egui_commonmark = { version = "0.25", default-features = false, features = ["pulldown_cmark"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
 notify = "8"
 jiff = "0.2"
@@ -69,20 +60,16 @@ rust_decimal = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 zeroize = "1"
-# The system's own folder and file dialogs for "Back up to..." and "Save a
-# backup...": the portal on Linux, the native ones on Windows and macOS. The
-# window shows nothing but what the system's dialog gives back, a path.
-rfd = { version = "0.17", default-features = false, features = ["xdg-portal"] }
 # The dock: a terminal emulator over a PTY (ConPTY on Windows), P11b
 alacritty_terminal = "0.26"
 # `wayland` and `x11` are not default features: without them Linux falls back
 # to a text system that draws no glyphs.
-gpui = { version = "0.3.0", optional = true }
-# Markdown documents in the GPUI viewer (already built for egui_commonmark).
-pulldown-cmark = { version = "0.13", default-features = false, optional = true }
-gpui_platform = { version = "0.3.0", features = ["font-kit", "wayland", "x11"], optional = true }
+gpui = "0.3.0"
+# Markdown documents in the viewer.
+pulldown-cmark = { version = "0.13", default-features = false }
+gpui_platform = { version = "0.3.0", features = ["font-kit", "wayland", "x11"] }
 # The loader and PTY use this channel to wake the GPUI event loop.
-async-channel = { version = "2", optional = true }
+async-channel = "2"
 
 [target.'cfg(unix)'.dependencies]
 # The dock ends a dropped session's child that ignores the hang-up (dock.rs
@@ -92,7 +79,6 @@ libc = "0.2"
 [dev-dependencies]
 skrifa = "0.46"
 chrono = "0.4"
-egui_kittest = { version = "0.36", features = ["wgpu", "snapshot", "eframe"] }
 proptest = "1"
 tempfile = "3"
 ledger-link = { path = "../ledger-link" }

@@ -28,17 +28,13 @@ mod scheme_menu;
 mod schemes;
 pub mod serving;
 pub mod show;
-pub mod tabs;
 #[cfg(test)]
 mod test_support;
 mod theme;
-#[cfg(feature = "gpui-ui")]
 pub mod ui;
 pub mod welcome;
-mod widgets;
 
-pub use app::{App, Start};
-pub use company::CompanyView;
+pub use app::Start;
 pub use data::Source;
 
 use std::path::PathBuf;
@@ -142,61 +138,14 @@ pub fn run(
             },
         },
     };
-    #[cfg(feature = "gpui-ui")]
-    {
-        // The GPUI viewer (ui/): the same start, drawn natively, the
-        // first-run page among it.
-        ui::run(match start {
-            Some(s) => ui::Launch::Start(s),
-            None => ui::Launch::FirstRun {
-                root,
-                today,
-                state: first_run.unwrap_or_default(),
-            },
-        })
-    }
-    #[cfg(not(feature = "gpui-ui"))]
-    run_egui(start, first_run, root, today)
-}
-
-/// The egui viewer's window over `start` (or the first-run page).
-#[cfg_attr(feature = "gpui-ui", allow(dead_code))]
-fn run_egui(
-    start: Option<Start>,
-    first_run: Option<owner::FirstRun>,
-    root: Option<PathBuf>,
-    today: Option<chrono::NaiveDate>,
-) -> Result<(), Box<dyn std::error::Error>> {
-    let mut viewport = egui::ViewportBuilder::default()
-        .with_title("Wanderbooks")
-        .with_app_id("wanderbooks")
-        .with_inner_size([1440.0, 920.0])
-        // Small on purpose: tiling window managers hand out small slots
-        // regardless, and every screen lays itself out to fit.
-        .with_min_inner_size([360.0, 400.0]);
-    // The window's own icon (the taskbar on Windows, X11): the packages'
-    // icon. macOS takes its icon from the app bundle, Wayland from the
-    // desktop entry; a failure to decode leaves the system's default.
-    if let Some(icon) = window_icon() {
-        viewport = viewport.with_icon(std::sync::Arc::new(icon));
-    }
-    let options = eframe::NativeOptions {
-        viewport,
-        // The platform's place for app settings, never the books' folder
-        // (prefs.rs).
-        persistence_path: prefs::prepare(),
-        ..Default::default()
-    };
-    Ok(eframe::run_native(
-        "wanderbooks",
-        options,
-        Box::new(move |cc| {
-            Ok(Box::new(match (start, first_run) {
-                (Some(start), _) => App::start(cc, start),
-                (None, state) => App::first_run(cc, root, today, state.unwrap_or_default()),
-            }))
-        }),
-    )?)
+    ui::run(match start {
+        Some(s) => ui::Launch::Start(s),
+        None => ui::Launch::FirstRun {
+            root,
+            today,
+            state: first_run.unwrap_or_default(),
+        },
+    })
 }
 
 /// The folder of a book in the data root (plan 3.4): `root`, else the
@@ -235,25 +184,5 @@ mod exit_tests {
     fn an_exit_says_its_code() {
         assert_eq!(Exit(2).to_string(), "exit code 2");
         assert_eq!(Exit(1).to_string(), "exit code 1");
-    }
-}
-
-/// The icon every package carries (`deploy/packaging/icons`), as the window's
-/// own (WB-pkg-6).
-#[cfg_attr(feature = "gpui-ui", allow(dead_code))]
-fn window_icon() -> Option<egui::IconData> {
-    eframe::icon_data::from_png_bytes(include_bytes!(
-        "../../../deploy/packaging/icons/512x512.png"
-    ))
-    .ok()
-}
-
-#[cfg(test)]
-mod window_icon_tests {
-    #[test]
-    fn the_windows_icon_is_the_packages_icon() {
-        let icon = super::window_icon().expect("the icon decodes");
-        assert_eq!((icon.width, icon.height), (512, 512));
-        assert_eq!(icon.rgba.len(), 512 * 512 * 4);
     }
 }

@@ -1,4 +1,4 @@
-//! The viewer's menu (plan P2 "Viewer menu", D-29): the files the books
+//! The viewer's exports (plan P2 "Viewer menu", D-29): the files the books
 //! make for the human, made by the viewer itself into the Downloads
 //! folder, with their full TINs from the vault. Nothing here writes the
 //! books.
@@ -30,141 +30,10 @@
 //! ```
 
 use crate::books::Books;
-use chrono::Datelike;
-use egui::{RichText, Ui, vec2};
-use egui_phosphor::regular as icon;
 use std::path::PathBuf;
-use std::sync::Arc;
-use std::sync::mpsc::{Receiver, channel};
 
 /// What a menu job came to: the file saved, and anything to say about it.
 pub type Done = Result<(PathBuf, Option<String>), String>;
-
-/// The menu's state: the job under way, and the last one's outcome.
-#[derive(Default)]
-pub struct Menu {
-    job: Option<(String, Receiver<Done>)>,
-    done: Option<(String, Done)>,
-    /// The tab's threads: the job is one of them (INVARIANT 4).
-    jobs: crate::jobs::Spawner,
-}
-
-impl Menu {
-    /// A menu whose jobs are threads of a tab.
-    pub fn in_tab(jobs: crate::jobs::Spawner) -> Self {
-        Self {
-            jobs,
-            ..Default::default()
-        }
-    }
-
-    /// The menu button, its items, and a note of the last job's outcome.
-    pub fn ui(&mut self, ui: &mut Ui, books: &Arc<Books>, compact: bool) {
-        let p = crate::theme::pal(ui.ctx());
-        if let Some((what, rx)) = &self.job
-            && let Ok(done) = rx.try_recv()
-        {
-            self.done = Some((what.clone(), done));
-            self.job = None;
-        }
-        let text = if compact {
-            RichText::new(icon::ARCHIVE).size(16.0).color(p.muted)
-        } else {
-            RichText::new(format!("{} Export", icon::ARCHIVE))
-                .font(crate::theme::regular(12.5))
-                .color(p.muted)
-        };
-        let mut button = egui::Button::new(text).frame(false);
-        if compact {
-            button = button.min_size(vec2(32.0, ui.spacing().interact_size.y + 4.0));
-        }
-        let busy = self.job.is_some();
-        let year = books.today.year();
-        let mut start: Option<Job> = None;
-        let response = ui
-            .add_enabled_ui(!busy, |ui| {
-                egui::containers::menu::MenuButton::from_button(button).ui(ui, |ui| {
-                    ui.set_min_width(240.0);
-                    if ui
-                        .button(format!("{} Export for CPA", icon::PACKAGE))
-                        .on_hover_text(
-                            "The CPA package as of today, full TINs included, into your Downloads folder",
-                        )
-                        .clicked()
-                    {
-                        start = Some(Job::Package);
-                    }
-                    ui.separator();
-                    for y in [year - 1, year] {
-                        if ui
-                            .button(format!("{} 1099 worksheet, {y}", icon::FILE_TEXT))
-                            .on_hover_text(
-                                "The year's 1099 worksheet as a CSV, full TINs included, into your Downloads folder",
-                            )
-                            .clicked()
-                        {
-                            start = Some(Job::Worksheet(y));
-                        }
-                    }
-                })
-            })
-            .inner;
-        if let Some(job) = start {
-            self.start(ui.ctx(), books.clone(), job);
-        }
-        let said = if self.job.is_some() {
-            Some(("Making the file…".to_string(), p.muted))
-        } else {
-            self.done.as_ref().map(|(what, done)| match done {
-                Ok((path, None)) => (format!("{what}: saved {}", path.display()), p.muted),
-                Ok((path, Some(note))) => (
-                    format!("{what}: saved {}. {note}", path.display()),
-                    p.warning,
-                ),
-                Err(why) => (format!("{what} couldn't be made: {why}"), p.warning),
-            })
-        };
-        // Beside the button; in the narrow rail, on hovering it.
-        match said {
-            Some((text, _)) if compact => {
-                response.0.on_hover_text(text);
-            }
-            Some((text, color)) => {
-                ui.add(egui::Label::new(RichText::new(text).size(12.0).color(color)).wrap());
-            }
-            None => {}
-        }
-    }
-
-    fn start(&mut self, ctx: &egui::Context, books: Arc<Books>, job: Job) {
-        let what = job.label();
-        self.start_with(ctx, what, Box::new(move |stop| job.run_until(&books, stop)));
-    }
-
-    /// Run `work` as an export job: off the UI thread, one of the tab's
-    /// threads, told to stop with the tab (INVARIANT 4).
-    pub fn start_with(
-        &mut self,
-        ctx: &egui::Context,
-        what: String,
-        work: Box<dyn FnOnce(&crate::jobs::Stop) -> Done + Send>,
-    ) {
-        let (tx, rx) = channel();
-        let ctx = ctx.clone();
-        let started = self
-            .jobs
-            .spawn("export", crate::jobs::Hold::Free, move |stop| {
-                let _ = tx.send(work(stop));
-                ctx.request_repaint();
-            });
-        if !started {
-            self.done = Some((what, Err("the system gave no thread for it".into())));
-            return;
-        }
-        self.job = Some((what, rx));
-        self.done = None;
-    }
-}
 
 /// A file the menu makes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

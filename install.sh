@@ -66,7 +66,7 @@ if [ -z "$rustc_ver" ] || [ "$rustc_major" -lt 1 ] || { [ "$rustc_major" -eq 1 ]
     die "Needs Rust 1.100 or newer (found ${rustc_ver:-unknown}). Install Rust from https://rustup.rs, then run this again."
 fi
 
-# Note: building with opt-in GPUI (`ledger-gui/gpui-ui`) on Linux also requires
+# Building the GPUI viewer on Linux also requires
 # pkg-config and development headers for fontconfig, freetype2, wayland, xcb,
 # libxkbcommon, and libxkbcommon-x11.
 say "Installing wanderbooks from $REPO (a few minutes, once)…"

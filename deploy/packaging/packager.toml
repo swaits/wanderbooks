@@ -25,8 +25,8 @@ section = "utils"
 # and says to use apt (plan 3.9).
 desktop-template = "deploy/packaging/wanderbooks.desktop"
 # Backups need nothing installed (WB-pkg-4): they are plain files.
-# Graphics/windowing runtime libraries cover both egui (dlopen) and GPUI
-# (linked libxkbcommon/libxkbcommon-x11 plus fontconfig, freetype, wayland, xcb, vulkan).
+# GPUI links libxkbcommon and libxkbcommon-x11. The desktop also needs
+# fontconfig, FreeType, Wayland, XCB and a Vulkan loader.
 depends = ["libc6", "libgcc-s1", "libfontconfig1", "libfreetype6", "libvulkan1", "libwayland-client0", "libxcb1", "libxkbcommon0", "libxkbcommon-x11-0"]
 
 [deb.files]

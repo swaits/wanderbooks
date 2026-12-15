@@ -383,13 +383,7 @@ miri:
 coverage crate="all":
     #!/usr/bin/env bash
     set -euo pipefail
-    # The shared sccache wrapper (~/.cargo/config.toml) would hand rustc to
-    # whatever toolchain it finds, and a `RUSTUP_TOOLCHAIN` in the caller's
-    # environment (1.99.1 in a session here) would beat `+nightly` for the
-    # rustc cargo-llvm-cov invokes. Both are overridden explicitly: branch
-    # coverage needs the pinned nightly. The build is its own target dir
-    # (`target/llvm-cov-target`), so sccache would not be shared anyway.
-    export RUSTC_WRAPPER=
+    # Branch coverage requires the pinned nightly, even from a stable shell.
     export RUSTUP_TOOLCHAIN=nightly-2026-10-01
     # Name the compiler itself: the mise shim around cargo-llvm-cov can put
     # its pinned stable toolchain back, and a bare `rustc` then loses the

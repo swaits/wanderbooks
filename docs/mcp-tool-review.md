@@ -34,7 +34,7 @@ However, organic feature growth across phases P0–P15 has produced **140 tools*
 
 ### Highest-Impact Findings at a Glance
 
-1. **Silent-Posting Trap from Prompt/Connect-Text Drift + Missing `deny_unknown_fields` (`M01`):** `prompts/month_end_close.md:6` and `prompts/annual_compliance.md:6` instruct agents to run `books.run_depreciation` (and `books.run_recurring`) *"previewed first"*; `tools/kept.rs:1011` tells onboarding agents `books.set_setting` is *"a preview first"*. None of these three tools has a `confirmed` parameter, and **100 of 123** `*Params` structs lack `#[serde(deny_unknown_fields)]`. Passing `confirmed: false` is silently ignored and **immediately commits permanent entries/settings**. Meanwhile `handbook.rs:331-332` (connect text) still falsely tells every agent that invoice, bill, and payment tools *"post at once, unchecked"*.
+1. **Silent-Posting Trap from Prompt/Connect-Text Drift + Missing `deny_unknown_fields` (`M01`):** `prompts/month_end_close.md:6` and `prompts/annual_compliance.md:6` instruct agents to run `books.run_depreciation` (and `books.run_recurring`) *"previewed first"*; `tools/kept.rs:1011` tells onboarding agents `books.set_setting` is *"a preview first"*. None of these three tools has a `confirmed` parameter, and **100 of 123** `*Params` structs lack `#[serde(deny_unknown_fields)]`. For an otherwise valid, authorized call with a fresh key, Serde can ignore `confirmed: false`. The handler can post depreciation, create recurring drafts or apply settings. Meanwhile `handbook.rs:331-332` (connect text) still falsely tells every agent that invoice, bill, and payment tools *"post at once, unchecked"*.
 2. **Unframed Journal Writes in `books.export_cpa_package` (`M02`):** `calls.rs:89-99` places `books.export_cpa_package` in `READS_THAT_SEAL` ("write nothing to the books… take no request key and are no transaction"), yet `tools/reports.rs:1328-1330` calls `store.record_decision(...)` when `without_audit_reason` or `allow_open_drafts` is supplied — mutating the journal without `request_key`, `write_turn`, or a call transaction frame (`WB-format-8..12`).
 3. **Static Correctness Bugs Found in Handlers (`M07`):**
    - `books.documents` matches `party` against `doc_id(doc)` instead of `party_id`/`customer_id`/`vendor_id` (`tools/documents.rs:920`).
@@ -91,13 +91,13 @@ Common defects are keyed here once and referenced in the 140-tool catalog to eli
   - `crates/ledger-mcp/src/tools/assets.rs:767-859` (`books.run_depreciation`: no `confirmed`, single month `YYYY-MM`, `Scope::Post`, `RunDepreciationParams` lacks `deny_unknown_fields`)
   - `crates/ledger-mcp/src/tools/schedules.rs:310-353` (`books.run_recurring`: no `confirmed`, creates drafts, `Scope::Post`, `RunRecurringParams` lacks `deny_unknown_fields`)
   - `crates/ledger-mcp/src/tools/kept.rs:444-451, 1402-1445` (`books.set_setting`: no `confirmed`, commits immediately, `SetSettingParams` lacks `deny_unknown_fields`)
-  - `crates/ledger-mcp/src/types.rs` (100 of 123 `*Params` structs omit `#[serde(deny_unknown_fields)]`)
+  - `crates/ledger-mcp/src/` (including parameter structs defined in tool modules, 100 of 123 `*Params` structs omit `#[serde(deny_unknown_fields)]`)
 - **Before / After:**
   - *Before:* An agent following `prompts/month_end_close.md` calls:
     ```json
-    {"tool": "books.run_depreciation", "arguments": {"period": "2026-10", "confirmed": false, "request_key": "uuid-1"}}
+    {"tool": "books.run_depreciation", "arguments": {"period": "2026-10", "confirmed": false, "request_key": "example-0001"}}
     ```
-    Serde silently ignores `"confirmed": false`; the server immediately posts permanent depreciation journal entries without human review. Likewise, passing `"confirmed": false` to `books.set_setting` immediately mutates company settings. Meanwhile, connect text tells agents `create_invoice`/`create_bill`/`receive_payment`/`pay_bill` post at once, causing agents to omit preview flows or pass wrong expectations.
+    The unknown flag does not request a preview. With authorization and depreciation due, this can create permanent entries. Do not use this example as a probe. Likewise, passing `"confirmed": false` to `books.set_setting` immediately mutates company settings. Meanwhile, connect text tells agents `create_invoice`/`create_bill`/`receive_payment`/`pay_bill` post at once, causing agents to omit preview flows or pass wrong expectations.
   - *After:*
     1. Add `#[serde(deny_unknown_fields)]` across all `*Params` structs (after `calls::take_key` strips `request_key`, which already runs before deserialization at `server.rs:1855`).
     2. Add preview/`confirmed` (`PostWhenConfirmed`) support to `books.run_depreciation`, `books.run_payroll`, `books.remit_payroll_taxes`, `books.void_document`, and `books.set_setting` (or explicitly align prompts/connect-text/onboarding steps with actual preview semantics where immediate commit is intended).

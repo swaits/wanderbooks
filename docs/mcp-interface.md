@@ -24,6 +24,7 @@ that cost. The engine remains the authority for every caller. Never treat
 a balanced entry or a returned preview as evidence of independent consent.
 Keep arbitrary code, SQL and interpreters outside Wanderbooks.
 
+The [engineering assessment](mcp-efficiency.md) ranks the opportunities.
 The [client-side composition study](mcp-code-mode.md) is a future decision
 gate. This decision authorizes measurement and documentation only. Changes
 to MCP behavior require a separate review.

@@ -175,6 +175,7 @@ enum Link {
 }
 
 /// How a request sent upstream came out.
+#[cfg_attr(test, derive(Debug, PartialEq))]
 enum Sent {
     /// Answered (none, one or several messages for the agent).
     Answered(Vec<Value>),
@@ -1939,15 +1940,6 @@ mod against_a_server {
         b.link.send_replace(Link::Ready(Arc::new(up(epoch))));
     }
 
-    fn what(sent: &Sent) -> String {
-        match sent {
-            Sent::Answered(m) => format!("answered {}", Value::Array(m.clone())),
-            Sent::NotRun(why) => format!("not run {why:?}"),
-            Sent::MaybeRan => "maybe ran".into(),
-            Sent::Refused(why) => format!("refused {why}"),
-        }
-    }
-
     const CALL: &str =
         r#"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"books.start"}}"#;
 
@@ -1964,22 +1956,28 @@ mod against_a_server {
             body: "there are no books called \"x\"".into(),
             cut: false,
         };
-        let cases: Vec<(Reply, &str)> = vec![
-            (reply(202, "text/plain", ""), "answered []"),
+        // Object key order can vary with serde_json's preserve_order feature.
+        // Compare the messages themselves, including their order in the response.
+        let answered = || Sent::Answered(vec![json!({"id": 7, "jsonrpc": "2.0", "result": {}})]);
+        let cases = [
+            (reply(202, "text/plain", ""), Sent::Answered(vec![])),
+            (json_reply(200, answer.clone()), answered()),
             (
-                json_reply(200, answer.clone()),
-                "answered [{\"id\":7,\"jsonrpc\":\"2.0\",\"result\":{}}]",
+                json_reply(200, json!({"x": 1})),
+                Sent::Answered(vec![json!({"x": 1})]),
             ),
-            (json_reply(200, json!({"x": 1})), "answered [{\"x\":1}]"),
             (
                 reply(200, "text/event-stream", &format!("data: {answer}\n\n")),
-                "answered [{\"id\":7,\"jsonrpc\":\"2.0\",\"result\":{}}]",
+                answered(),
             ),
-            (json_reply(200, closing.clone()), "not run Closing"),
-            (reply(404, "text/plain", NO_SESSION), "not run NoSession"),
+            (json_reply(200, closing), Sent::NotRun(NotRun::Closing)),
+            (
+                reply(404, "text/plain", NO_SESSION),
+                Sent::NotRun(NotRun::NoSession),
+            ),
             (
                 reply(404, "text/plain", "Not Found: Session not found."),
-                "refused Not Found: Session not found.",
+                Sent::Refused("Not Found: Session not found.".into()),
             ),
             (
                 reply(
@@ -1987,22 +1985,21 @@ mod against_a_server {
                     "text/plain",
                     "the books are closing: this request wasn't run",
                 ),
-                "not run Closing",
+                Sent::NotRun(NotRun::Closing),
             ),
-            (reply(503, "text/plain", "overloaded"), "maybe ran"),
-            (refused_header, "refused there are no books called \"x\""),
+            (reply(503, "text/plain", "overloaded"), Sent::MaybeRan),
             (
-                json_reply(500, answer.clone()),
-                "answered [{\"id\":7,\"jsonrpc\":\"2.0\",\"result\":{}}]",
+                refused_header,
+                Sent::Refused("there are no books called \"x\"".into()),
             ),
-            (reply(400, "text/plain", "bad"), "refused bad"),
-            (reply(500, "text/plain", "boom"), "maybe ran"),
+            (json_reply(500, answer.clone()), answered()),
+            (reply(400, "text/plain", "bad"), Sent::Refused("bad".into())),
+            (reply(500, "text/plain", "boom"), Sent::MaybeRan),
         ];
         let message: Value = serde_json::from_str(CALL).unwrap();
         for (r, want) in cases {
             server.script([r]);
-            let got = what(&b.send(&message, &up(1)).await);
-            assert_eq!(got, want);
+            assert_eq!(b.send(&message, &up(1)).await, want);
         }
         // Every request carried its session and version.
         for seen in server.seen() {
@@ -2028,19 +2025,22 @@ mod against_a_server {
             cut: true,
         }]);
         assert_eq!(
-            what(&b.send(&message, &up(1)).await),
-            "refused the books server refused the call"
+            b.send(&message, &up(1)).await,
+            Sent::Refused("the books server refused the call".into())
         );
         // An answer cut off: it may have run.
         server.script([Reply {
             cut: true,
-            ..json_reply(200, answer.clone())
+            ..json_reply(200, answer)
         }]);
-        assert_eq!(what(&b.send(&message, &up(1)).await), "maybe ran");
+        assert_eq!(b.send(&message, &up(1)).await, Sent::MaybeRan);
         // Nobody listening: not run, safe to send again.
         let gone = server.socket.with_file_name("gone.sock");
         let (b, _rx) = bridge_at(&gone, knobs(1000, 1000));
-        assert_eq!(what(&b.send(&message, &up(1)).await), "not run Unreachable");
+        assert_eq!(
+            b.send(&message, &up(1)).await,
+            Sent::NotRun(NotRun::Unreachable)
+        );
     }
 
     #[tokio::test]
@@ -2158,7 +2158,9 @@ mod against_a_server {
         let file = keeper.file(&account);
         std::fs::create_dir_all(&file).unwrap();
         server.script([no_token_at_the_door(), no_token_at_the_door()]);
-        let said = what(&b.send(&call, &up(1)).await);
+        let Sent::Refused(said) = b.send(&call, &up(1)).await else {
+            panic!("expected a refusal");
+        };
         assert!(
             said.contains("token file in the data root couldn't be read")
                 && said.contains("token itself is fine")
@@ -2182,7 +2184,9 @@ mod against_a_server {
         // No file at all: the door's own words.
         std::fs::remove_dir_all(&file).unwrap();
         server.script([no_token_at_the_door()]);
-        let said = what(&b.send(&call, &up(1)).await);
+        let Sent::Refused(said) = b.send(&call, &up(1)).await else {
+            panic!("expected a refusal");
+        };
         assert!(said.contains("wanderbooks token create"), "{said}");
     }
 
@@ -2805,8 +2809,8 @@ mod against_a_server {
         let message: Value = serde_json::from_str(CALL).unwrap();
         server.script([closed_reply()]);
         assert_eq!(
-            what(&b.send(&message, &up(1)).await),
-            format!("refused {CLOSED_WORDS}")
+            b.send(&message, &up(1)).await,
+            Sent::Refused(CLOSED_WORDS.into())
         );
     }
 }

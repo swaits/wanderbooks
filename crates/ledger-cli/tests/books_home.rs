@@ -42,7 +42,7 @@ impl Home {
             .arg(self.root())
             .args(["--test-knobs", KNOBS])
             .env_clear()
-            .env("PATH", format!("{}:/usr/bin:/bin", path.display()))
+            .env("PATH", path)
             .env("HOME", self.dir.path())
             .stdin(Stdio::null());
         c

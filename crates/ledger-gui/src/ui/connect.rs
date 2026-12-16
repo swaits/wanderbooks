@@ -552,7 +552,7 @@ impl WbApp {
         if !s.serves {
             return None;
         }
-        let hover = p.hover;
+        let (hover, focus) = (p.hover, p.accent);
         let tip = format!(
             "{}{}\nClick to open Assistants",
             s.word(),
@@ -567,6 +567,8 @@ impl WbApp {
                 .id("assistant-chip")
                 .debug_selector(|| "assistant-chip".to_string())
                 .role(Role::Button)
+                .tab_index(0)
+                .focus_visible(move |style| style.bg(hover).border_1().border_color(focus))
                 .aria_label(SharedString::from(s.word()))
                 .aria_description(SharedString::from(tip.clone()))
                 .tooltip(super::navigation::text_tooltip(tip, *p))

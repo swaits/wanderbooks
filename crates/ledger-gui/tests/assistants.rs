@@ -671,6 +671,24 @@ fn the_assistant_button_is_one_icon_that_stays_put_in_every_state_name_and_width
     }
     assert_eq!(cases, 3 * known.len() + 3);
 
+    cx.update(|window, cx| window.focus_next(cx));
+    cx.run_until_parked();
+    gpui_support::keystrokes(cx, "enter");
+    // GPUI activates a button on release. simulate_keystrokes sends only key down.
+    let keystroke =
+        cx.update(|_, cx| gpui::Keystroke::parse_with_os("enter", cx.platform_info().os).unwrap());
+    cx.simulate_event(gpui::KeyUpEvent { keystroke });
+    cx.run_until_parked();
+    assert_eq!(
+        gpui_support::route(&view, cx),
+        ledger_gui::nav::Route::Connect,
+        "keyboard activation opens Assistants"
+    );
+    gpui_support::mouse_back(cx, "page-scroll");
+    assert_eq!(
+        gpui_support::route(&view, cx),
+        ledger_gui::nav::Route::Overview
+    );
     gpui_support::click(cx, "assistant-chip");
     assert_eq!(
         gpui_support::route(&view, cx),

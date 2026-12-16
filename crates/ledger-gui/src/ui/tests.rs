@@ -425,3 +425,127 @@ fn a_grouped_attention_item_opens_each_entry(cx: &mut TestAppContext) {
         assert_eq!(books.attention.len(), initial);
     }
 }
+
+/// The account has one expandable reminder exactly when it has matches to review.
+fn check_group(
+    view: &Entity<WbApp>,
+    cx: &mut VisualTestContext,
+    acct: u64,
+    want: &[u64],
+    others: usize,
+) {
+    for width in [360.0, 1440.0] {
+        cx.simulate_resize(size(px(width), px(3600.0)));
+        cx.run_until_parked();
+        let books = view.read_with(cx, |v, _| v.tab().unwrap().books.clone().unwrap());
+        let groups: Vec<_> = books
+            .attention
+            .iter()
+            .enumerate()
+            .filter(|(_, item)| item.target == Some(Route::Account(acct)))
+            .collect();
+        let count = usize::from(!want.is_empty());
+        assert_eq!(groups.len(), count, "group count at {width}");
+        assert_eq!(books.attention.len(), others + count, "total at {width}");
+        let Some(&(i, group)) = groups.first() else {
+            continue;
+        };
+        assert_eq!(group.entries, want, "the group's entries at {width}");
+        assert!(group.title.contains("1 member-paid expense to match"));
+        click(cx, &format!("review-toggle-{i}"));
+        let row = |cx: &mut VisualTestContext, j: usize| {
+            cx.debug_bounds(Box::leak(format!("review-entry-{i}-{j}").into_boxed_str()))
+        };
+        assert!(row(cx, want.len()).is_none(), "no extra row at {width}");
+        for (j, &id) in want.iter().enumerate() {
+            assert!(
+                row(cx, j).expect("a row").right() <= px(width),
+                "row {j} fits {width}"
+            );
+            click(cx, &format!("review-entry-{i}-{j}"));
+            assert_eq!(route(view, cx), Route::Entry(id));
+            click(cx, "nav-back");
+            assert_eq!(route(view, cx), Route::Overview);
+            assert!(row(cx, j).is_some(), "still open after Back");
+        }
+        click(cx, &format!("review-toggle-{i}"));
+    }
+}
+
+/// Only the separate advance needs a match after a corrected purchase is reimbursed.
+#[gpui::test]
+fn the_group_follows_cancelled_purchases_and_reversed_payments(cx: &mut TestAppContext) {
+    use ledger_core::{AccountType, Currency, Money, Side};
+    use rust_decimal::Decimal;
+    let dir = tempfile::tempdir().unwrap();
+    let data_dir = dir.path().join("books-data");
+    let mut store = ledger_store::Store::create(&data_dir, Currency::USD).unwrap();
+    let mut account =
+        |code: &str, name: &str, kind| store.add_account(code, name, kind, None, false).unwrap();
+    let owed = account("2100", "Due to members", AccountType::Liability);
+    let cash = account("1000", "Cash", AccountType::Asset);
+    let expense = account("6100", "Supplies", AccountType::Expense);
+    let post = |s: &mut ledger_store::Store, what: &str, debit, credit| {
+        let id = s.create_entry(today(), what).unwrap();
+        for (acct, side) in [(debit, Side::Debit), (credit, Side::Credit)] {
+            s.add_line(id, acct, side, Money::new(Decimal::ONE, Currency::USD))
+                .unwrap();
+        }
+        s.post_entry(id).unwrap();
+        id
+    };
+    let original = post(&mut store, "Original paper", expense, owed);
+    let replacement = post(&mut store, "Replacement paper", expense, owed);
+    store
+        .reverse_entry(original, today(), "Cancel original")
+        .unwrap();
+    let reimbursement = post(&mut store, "Reimburse replacement", owed, cash);
+    store
+        .set_entry_settles(reimbursement, &[replacement])
+        .unwrap();
+    let advance = post(&mut store, "Live advance", expense, owed);
+    let source = Source {
+        data_dir,
+        today: Some(today()),
+    };
+    let (view, cx) = cx.add_window_view(move |_, cx| {
+        WbApp::new_with(
+            Launch::Start(crate::app::Start::Only(source)),
+            None,
+            Arc::new(|| {}),
+            cx,
+        )
+    });
+    let sync = |cx: &mut VisualTestContext, store: &ledger_store::Store| {
+        for _ in 0..600 {
+            view.update(cx, |v, cx| v.pump(cx));
+            cx.run_until_parked();
+            let head = view.read_with(cx, |v, _| {
+                v.tab().and_then(|t| t.books.as_ref()).map(|b| b.head_seq)
+            });
+            if head == Some(store.journal_seq()) {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        panic!("the live books never caught up");
+    };
+    sync(cx, &store);
+    let books = view.read_with(cx, |v, _| v.tab().unwrap().books.clone().unwrap());
+    let others = books
+        .attention
+        .iter()
+        .filter(|i| i.target != Some(Route::Account(owed)))
+        .count();
+    check_group(&view, cx, owed, &[advance], others);
+    let payment = post(&mut store, "Pay advance", owed, cash);
+    store.set_entry_settles(payment, &[advance]).unwrap();
+    sync(cx, &store);
+    check_group(&view, cx, owed, &[], others);
+    let undo = store.reverse_entry(payment, today(), "Undo").unwrap();
+    sync(cx, &store);
+    check_group(&view, cx, owed, &[advance], others);
+    store.reverse_entry(undo, today(), "Restore").unwrap();
+    sync(cx, &store);
+    check_group(&view, cx, owed, &[], others);
+}

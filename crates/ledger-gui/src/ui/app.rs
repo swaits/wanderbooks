@@ -619,7 +619,7 @@ impl WbApp {
                 }
             }
             DockEvent::AgentChosen(a) => self.dock_agent = a,
-            DockEvent::Opened(_) => {}
+            DockEvent::Opened(_) | DockEvent::PromptAvailabilityChanged => {}
         }
         cx.notify();
     }
@@ -1555,9 +1555,13 @@ impl WbApp {
                 status: &status,
                 owner: self.owner.as_ref(),
                 book: book.as_deref(),
+                dock_active: t
+                    .dock
+                    .as_ref()
+                    .is_some_and(|d| d.read(cx).accepts_prompts_for(book.as_deref())),
             };
             let pg = page::render(&pc, cx);
-            let ask = self.ask_header(&route, p, cx);
+            let ask = self.ask_header(&pc, cx);
             return div()
                 .w_full()
                 .flex()

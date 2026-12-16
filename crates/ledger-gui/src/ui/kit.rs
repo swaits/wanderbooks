@@ -10,9 +10,9 @@
 use super::theme::{Palette, icon_font};
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    AnyElement, App, ClickEvent, ClipboardItem, Div, ElementId, FontWeight, Hsla,
-    InteractiveElement, IntoElement, ParentElement, Role, SharedString, Stateful,
-    StatefulInteractiveElement, Styled, Window, div, px,
+    AnyElement, App, ClickEvent, Div, ElementId, FontWeight, Hsla, InteractiveElement, IntoElement,
+    ParentElement, Role, SharedString, Stateful, StatefulInteractiveElement, Styled, Window, div,
+    px,
 };
 
 /// A click handler, as GPUI's `on_click` takes it.
@@ -249,30 +249,44 @@ pub fn pill(text: impl Into<SharedString>, fg: Hsla, bg: Hsla) -> Div {
         .child(text.into())
 }
 
-/// A button that puts `text` on the clipboard and says so once it has.
-/// `copied`: this button's text is the one last copied (the caller keeps
-/// which one that is, so it says "Copied" until another is copied).
-pub fn copy_button(
+/// A button for an assistant prompt: routes `text` into the front company's
+/// running in-app assistant (with `active_label`), or copies `text` to the
+/// clipboard when none is running.
+#[allow(clippy::too_many_arguments)]
+pub fn prompt_button(
     id: impl Into<SharedString>,
+    active_label: &'static str,
     what: &str,
     text: String,
+    pc: &super::page::PageCx<'_>,
     copied: bool,
-    p: &Palette,
-    after: impl Fn(&mut Window, &mut App) + 'static,
+    on_copied: impl Fn(&mut super::app::WbApp) + 'static,
+    cx: &mut gpui::Context<super::app::WbApp>,
 ) -> Stateful<Div> {
-    let label = if copied { "Copied ✓" } else { "Copy prompt" };
-    let aria = format!("Copy assistant prompt for {what}");
+    let (label, tone, aria, desc) = if pc.dock_active {
+        (
+            active_label,
+            Tone::Accent,
+            format!("{active_label}: {what}"),
+            "Puts this prompt into the assistant input for you to review or edit before sending",
+        )
+    } else {
+        (
+            if copied { "Copied ✓" } else { "Copy prompt" },
+            if copied { Tone::Done } else { Tone::Plain },
+            format!("Copy assistant prompt for {what}"),
+            "Copies a prompt to paste into your assistant",
+        )
+    };
     button(
         id,
         label,
-        if copied { Tone::Done } else { Tone::Plain },
-        p,
-        move |_, window, cx| {
-            cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
-            after(window, cx);
-        },
+        tone,
+        &pc.p,
+        super::app::WbApp::prompt_action(pc, text, move |this, _, _| on_copied(this), cx),
     )
     .aria_label(aria)
+    .aria_description(desc)
 }
 
 /// One KPI tile's content (egui's widgets::Kpi).

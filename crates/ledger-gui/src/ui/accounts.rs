@@ -13,7 +13,6 @@ use super::documents;
 use super::kit::{self, OnPick, Tone};
 use super::page::PageCx;
 use super::theme::Palette;
-use crate::books::Books;
 use crate::fmt;
 use crate::icons as icon;
 use crate::nav::Route;
@@ -355,7 +354,7 @@ pub fn render_account(pc: &PageCx<'_>, id: u64, cx: &mut Context<WbApp>) -> AnyE
                 )),
         );
     let mut page = page.aria_label(a.name.clone()).child(head);
-    if let Some(badge) = reconciled_badge(b, id, st, &p, cx) {
+    if let Some(badge) = reconciled_badge(pc, id, st, cx) {
         page = page.child(badge);
     }
     let hist = balance_history(&b.ledger, &[id]);
@@ -741,12 +740,12 @@ fn register(lines: Vec<RegLine>, pc: &PageCx<'_>, cx: &mut Context<WbApp>) -> An
 /// account the books expect to reconcile or one with statements. None
 /// for other accounts.
 fn reconciled_badge(
-    b: &Books,
+    pc: &PageCx<'_>,
     id: u64,
     st: &State,
-    p: &Palette,
     cx: &mut Context<WbApp>,
 ) -> Option<AnyElement> {
+    let (b, p) = (pc.books, &pc.p);
     let expected = b.reconcilable_accounts().contains(&id);
     let through = b.reconciled_through(id);
     if !expected && through.is_none() && b.statements_for(id).is_empty() {
@@ -785,12 +784,18 @@ fn reconciled_badge(
                             fmt::date(due)
                         )),
                 )
-                .child(copy_chip(
-                    "reconcile-prompt",
-                    "Copy prompt",
+                .child(kit::prompt_button(
+                    "copy-reconcile-prompt",
+                    "Reconcile",
+                    &b.account_label(id),
                     reconcile_prompt(b, id, due),
-                    st,
-                    p,
+                    pc,
+                    st.copied.as_deref() == Some("reconcile-prompt"),
+                    |this| {
+                        if let Some(t) = this.tab_mut() {
+                            t.pages.accounts.copied = Some("reconcile-prompt".into());
+                        }
+                    },
                     cx,
                 ))
             })

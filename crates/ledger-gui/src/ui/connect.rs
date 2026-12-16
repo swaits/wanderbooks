@@ -26,9 +26,9 @@
 //!      what an assistant says of itself is shown in quotes, never trusted.
 //!   5. Closing a tab or the window warns of the assistants connected, by
 //!      the server's answer within WARN_AGE, only while it is up.
-//!   6. "Ask your assistant" only copies a sentence, only in a window that
-//!      runs a server; what follows is a popover (nothing moves), gone
-//!      after ASKED_FOR, a click elsewhere or another page.
+//!   6. "Ask your assistant" is offered when this window runs a server.
+//!      Insert once into the same company’s ready assistant for review.
+//!      Otherwise copy, with a popover until ASKED_FOR or the next click.
 //!   7. The Connect page opens by itself once per installation, only when
 //!      the server has answered that no assistant was ever connected.
 //!   8. What the server work says is shown until dismissed, with "Close
@@ -47,9 +47,9 @@ use crate::nav::Route;
 use crate::owner::{Agent, Owner, WebConnect, WebRequest, WebStep};
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    AnyElement, ClipboardItem, Context, Div, FontWeight, Hsla, InteractiveElement, IntoElement,
-    ParentElement, Role, SharedString, StatefulInteractiveElement, Styled, anchored, deferred, div,
-    px,
+    AnyElement, ClipboardItem, Context, Div, Focusable, FontWeight, Hsla, InteractiveElement,
+    IntoElement, ParentElement, Role, SharedString, StatefulInteractiveElement, Styled, anchored,
+    deferred, div, px,
 };
 use std::collections::BTreeSet;
 use std::sync::mpsc::{Receiver, channel};
@@ -417,39 +417,102 @@ impl WbApp {
         Some(bar.into_any_element())
     }
 
-    /// "Ask your assistant" at the right over a page that the books can be
-    /// changed from (INVARIANT 6); nothing in a window with no server.
+    /// Recheck the tab and the terminal at click time. A mouse release can
+    /// still belong to the last drawn frame after a keyboard tab switch.
+    pub(super) fn prompt_action(
+        pc: &super::page::PageCx<'_>,
+        text: String,
+        copied: impl Fn(&mut Self, &str, &mut Context<Self>) + 'static,
+        cx: &mut Context<Self>,
+    ) -> kit::OnClick {
+        let origin = pc.books.clone();
+        let book = pc.book.map(str::to_owned);
+        let active = pc.dock_active;
+        Box::new(
+            cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
+                let Some(tab) = this.tab() else { return };
+                if tab.source.data_dir != origin.data_dir {
+                    return;
+                }
+                // The second mouse-down moved focus back to the button.
+                // Restore it without inserting a second copy.
+                if event.click_count() > 1 {
+                    if active
+                        && let Some(dock) = &tab.dock
+                        && dock.read(cx).is_open()
+                    {
+                        window.focus(&dock.read(cx).focus_handle(cx), cx);
+                    }
+                    return;
+                }
+                if active
+                    && let Some(dock) = &tab.dock
+                    && dock.update(cx, |d, cx| {
+                        d.paste_prompt(book.as_deref(), &text, window, cx)
+                    })
+                {
+                    this.assist.asked = None;
+                } else {
+                    cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+                    copied(this, &text, cx);
+                }
+                cx.notify();
+            }),
+        )
+    }
+
+    /// Offer help on pages where a person might look for an edit button.
     pub(super) fn ask_header(
         &self,
-        route: &Route,
-        p: &Palette,
+        pc: &super::page::PageCx<'_>,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
+        let (route, p, s) = (pc.route, &pc.p, pc.status);
         let what = ask_what(route)?;
-        let s = self.status_of(self.active);
         if !s.serves {
             return None;
         }
+        let active = pc.dock_active;
         let said = crate::connect::sentence(&s.company, what);
-        let popover = self
-            .assist
-            .asked
-            .as_ref()
-            .filter(|(r, copied, _)| r == route && *copied == said)
-            .map(|(_, copied, _)| asked_popover(copied, s.link, p, cx));
-        let copy = said.clone();
+        let popover = (!active)
+            .then(|| {
+                self.assist
+                    .asked
+                    .as_ref()
+                    .filter(|(r, copied, _)| r == route && *copied == said)
+                    .map(|(_, copied, _)| asked_popover(copied, s.link, p, cx))
+            })
+            .flatten();
         let here = route.clone();
+        let (label, aria, desc) = if active {
+            (
+                format!("{}  Ask assistant", icon::CHAT_CENTERED_TEXT),
+                "Ask assistant",
+                "Puts a prompt into the assistant input for you to review or edit before sending",
+            )
+        } else {
+            (
+                format!("{}  Ask your assistant", icon::CHAT_CENTERED_TEXT),
+                "Ask your assistant",
+                "Copies a sentence to paste into your assistant: this window only reads the books",
+            )
+        };
         let button = kit::button(
             "ask-assistant",
-            format!("{}  Ask your assistant", icon::CHAT_CENTERED_TEXT),
+            label,
             Tone::Accent,
             p,
-            cx.listener(move |this, _, _, cx| this.ask(here.clone(), copy.clone(), cx)),
+            Self::prompt_action(
+                pc,
+                said,
+                move |this, text, cx| {
+                    this.show_copied(here.clone(), text.to_owned(), cx);
+                },
+                cx,
+            ),
         )
-        .aria_label("Ask your assistant")
-        .aria_description(
-            "Copies a sentence to paste into your assistant: this window only reads the books",
-        );
+        .aria_label(aria)
+        .aria_description(desc);
         Some(
             div()
                 .w_full()
@@ -463,8 +526,7 @@ impl WbApp {
         )
     }
 
-    fn ask(&mut self, route: Route, sentence: String, cx: &mut Context<Self>) {
-        cx.write_to_clipboard(ClipboardItem::new_string(sentence.clone()));
+    fn show_copied(&mut self, route: Route, sentence: String, cx: &mut Context<Self>) {
         self.assist.clicks += 1;
         let click = self.assist.clicks;
         self.assist.asked = Some((route, sentence, click));

@@ -1001,6 +1001,11 @@ fn books_show_waits_for_a_click_and_ignores_invalid_requests(app: &mut TestAppCo
     for width in [360., 640., 700., 820., 920., 1024., 1440.] {
         cx.simulate_resize(size(px(width), px(400.)));
         assert!(drawn(cx, "view-offer"));
+        assert_eq!(
+            drawn(cx, "crumb-here"),
+            width > 360.,
+            "breadcrumb at {width}"
+        );
         let bar = cx.debug_bounds("top-bar").unwrap();
         assert_eq!(bar.size.height, px(52.));
         for id in [

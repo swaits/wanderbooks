@@ -149,6 +149,11 @@ impl EventListener for Proxy {
     }
 }
 
+type PtyThread = std::thread::JoinHandle<(
+    EventLoop<tty::Pty, Proxy>,
+    alacritty_terminal::event_loop::State,
+)>;
+
 /// An agent running on a terminal of its own.
 pub struct Session {
     term: Arc<FairMutex<Term<Proxy>>>,
@@ -161,7 +166,7 @@ pub struct Session {
     pid: Option<u32>,
     /// Waits for the event loop's thread to end and drops what it returns,
     /// the PTY with it (which hangs up on the child and reaps it).
-    end: Option<Box<dyn FnOnce() + Send>>,
+    end: Option<PtyThread>,
     /// The session's count in its tab's threads, until it is reaped.
     ticket: Option<crate::jobs::Ticket>,
 }
@@ -172,7 +177,7 @@ pub const AGENT_GRACE: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// End a dropped session's child: wait for its hang-up to be answered,
 /// kill it if it is not within [`AGENT_GRACE`], and reap it (INVARIANT 8).
-fn reap(end: Box<dyn FnOnce() + Send>, pid: Option<u32>, ticket: Option<crate::jobs::Ticket>) {
+fn reap(end: PtyThread, pid: Option<u32>, ticket: Option<crate::jobs::Ticket>) {
     let work = move || {
         let _ticket = ticket;
         let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
@@ -181,7 +186,7 @@ fn reap(end: Box<dyn FnOnce() + Send>, pid: Option<u32>, ticket: Option<crate::j
         let dropper = std::thread::Builder::new()
             .name("dock-pty-drop".into())
             .spawn(move || {
-                end();
+                drop(end.join());
                 let _ = done_tx.send(());
             });
         let Ok(dropper) = dropper else {
@@ -287,7 +292,7 @@ impl Session {
             exited,
             title,
             pid,
-            end: Some(Box::new(move || drop(handle.join()))),
+            end: Some(handle),
             ticket: Some(ticket),
         })
     }
@@ -325,6 +330,10 @@ impl Session {
     /// Whether the program has ended.
     pub fn exited(&self) -> bool {
         self.exited.load(Ordering::SeqCst)
+            || self
+                .end
+                .as_ref()
+                .is_none_or(std::thread::JoinHandle::is_finished)
     }
 
     /// The window title the program set, if any.
@@ -366,6 +375,25 @@ impl Session {
     pub fn paste(&self, text: &str) {
         let (_, bracketed) = self.modes();
         self.write(paste_bytes(text, bracketed));
+    }
+
+    /// A freshly spawned process may still flush its input or read a menu.
+    /// Only the agent can signal that its input accepts bracketed pastes.
+    pub fn accepts_prompts(&self) -> bool {
+        !self.exited() && self.modes().1
+    }
+
+    /// Queue a single paste for editing. If the agent is no longer accepting
+    /// pastes, let the caller offer a copy instead of typing raw keystrokes.
+    pub fn paste_prompt(&self, text: &str) -> bool {
+        let bytes = prompt_paste_bytes(text);
+        let mut term = self.term.lock();
+        if bytes.is_empty() || self.exited() || !term.mode().contains(TermMode::BRACKETED_PASTE) {
+            return false;
+        }
+        term.scroll_display(Scroll::Bottom);
+        term.selection = None;
+        self.to_pty.send(Msg::Input(Cow::Owned(bytes))).is_ok()
     }
 
     /// Start a selection at a cell of the screen (`line` from the top).
@@ -502,6 +530,26 @@ pub fn paste_bytes(text: &str, bracketed: bool) -> Vec<u8> {
         format!("\x1b[200~{t}\x1b[201~").into_bytes()
     } else {
         t.into_bytes()
+    }
+}
+
+/// Bytes for inserting a prompt into an assistant's input without submitting
+/// it: line breaks become spaces and control characters (including ESC and C1
+/// controls) are stripped so untrusted text can never inject keys or Enter.
+fn prompt_paste_bytes(text: &str) -> Vec<u8> {
+    let clean: String = text
+        .replace("\r\n", "\n")
+        .chars()
+        .filter_map(|c| match c {
+            '\r' | '\n' | '\t' | '\u{0085}' | '\u{2028}' | '\u{2029}' => Some(' '),
+            c if c.is_control() => None,
+            c => Some(c),
+        })
+        .collect();
+    if clean.is_empty() {
+        Vec::new()
+    } else {
+        paste_bytes(&clean, true)
     }
 }
 
@@ -776,6 +824,26 @@ mod tests {
         // Plain letters are typed text, not keys.
         assert_eq!(term_key_bytes(TermKey::Char('a'), none, false), None);
         assert_eq!(term_key_bytes(TermKey::Space, none, false), None);
+    }
+
+    #[test]
+    fn prompt_paste_strips_controls_and_never_submits() {
+        let plain = "In my Wanderbooks books for Acme, please add an account.";
+        assert_eq!(
+            prompt_paste_bytes(plain),
+            format!("\x1b[200~{plain}\x1b[201~").into_bytes()
+        );
+
+        let hostile =
+            "A\x1b[201~\r\nB\rC\nD\tE\x03\x04\x1b[31m\x7f\u{0085}\u{009b}201~\u{2028}\u{2029}F";
+        let bp = prompt_paste_bytes(hostile);
+        assert!(bp.starts_with(b"\x1b[200~") && bp.ends_with(b"\x1b[201~"));
+        let inner = std::str::from_utf8(&bp[6..bp.len() - 6]).unwrap();
+        assert_eq!(inner, "A[201~ B C D E[31m 201~  F");
+        assert!(!inner.chars().any(|c| c.is_control()));
+
+        assert!(prompt_paste_bytes("").is_empty());
+        assert!(prompt_paste_bytes("\x1b\x03\x04").is_empty());
     }
 
     #[test]

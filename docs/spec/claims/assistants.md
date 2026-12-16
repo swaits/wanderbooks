@@ -65,16 +65,21 @@ invoices and bills, parties, accounts, fixed assets, projects, documents, the
 company's settings) "Ask your assistant" prepares a sentence naming the
 company and the task. This action is available when the window runs the
 books server. Needs attention, reconciliation and W-9 requests also prepare
-prompts. When the current company’s in-app assistant is ready, the window
-opens its panel, inserts the prompt and focuses the input. The person can
+prompts. When the current company's in-app assistant is running and has
+enabled bracketed paste, the window opens its panel, inserts one prompt and
+focuses the input. The person can
 review or edit the text and chooses when to send it. Otherwise the action
 copies the prompt and says it did. With no assistant connected, "Ask your
 assistant" also offers a link to the Connect page.
-*Enforced:* `WbApp::ask_header`,
-`WbApp::ask`, `asked_popover`, `sentence`.
+*Enforced:* `WbApp::ask_header`, `WbApp::prompt_action`, `AgentDock::paste_prompt`,
+`Session::paste_prompt` and `asked_popover`.
 *Checked:* `ledger-gui` `tests/assistants.rs`
 (`ask_your_assistant_copies_one_ready_sentence`,
-`a_window_with_no_server_offers_no_assistant`).
+`a_window_with_no_server_offers_no_assistant`) and `tests/dock_prompt_routing.rs`
+(`running_in_app_agents_route_all_four_prompt_paths_for_both_clis`,
+`non_running_states_keep_honest_clipboard_fallback_across_all_paths`,
+`prompts_never_cross_companies` and
+`untrusted_control_and_newline_input_never_submits_or_injects`).
 
 **WB-assist-4 The Connect page connects an assistant on this computer and ends
 a key.** The page ("Assistants", under the company) says in its first sentence

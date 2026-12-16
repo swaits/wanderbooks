@@ -1212,13 +1212,8 @@ fn copy_tin(
 
 /// The W-9: what it said (never more of the TIN than its last four), or
 /// that it's missing, with the prompt that collects one.
-fn w9_card(
-    b: &Books,
-    party: &Party,
-    st: &State,
-    p: &Palette,
-    cx: &mut Context<WbApp>,
-) -> AnyElement {
+fn w9_card(pc: &PageCx<'_>, party: &Party, st: &State, cx: &mut Context<WbApp>) -> AnyElement {
+    let (b, p) = (pc.books, &pc.p);
     let status = w9_status(b, party);
     let pill = match &status {
         W9Status::OnFile { .. } => Some(kit::pill("On file", p.positive, p.positive_soft)),
@@ -1249,23 +1244,19 @@ fn w9_card(
                         })
                         .child(text),
                 )
-                .child(kit::copy_button(
+                .child(kit::prompt_button(
                     "party-w9-prompt",
+                    "Collect W-9",
                     "collecting the W-9",
                     prompt,
+                    pc,
                     copied,
-                    p,
-                    {
-                        let e = cx.entity();
-                        move |_, cx| {
-                            e.update(cx, |this, cx| {
-                                if let Some(t) = this.tab_mut() {
-                                    t.pages.parties.copied = Some("party-w9-prompt".into());
-                                }
-                                cx.notify();
-                            })
+                    |this| {
+                        if let Some(t) = this.tab_mut() {
+                            t.pages.parties.copied = Some("party-w9-prompt".into());
                         }
                     },
+                    cx,
                 ))
                 .into_any_element()
         }
@@ -1887,7 +1878,7 @@ pub fn render_party(pc: &PageCx<'_>, id: PartyId, cx: &mut Context<WbApp>) -> An
     let mut right = div().flex().flex_col().gap(px(16.0));
     let mut any = false;
     if b.files_1099(party) || party.w9.is_some() {
-        right = right.child(w9_card(b, party, st, &p, cx));
+        right = right.child(w9_card(pc, party, st, cx));
         any = true;
     }
     if roles.contains(&Role::Employee) || party.w4.is_some() {

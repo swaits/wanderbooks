@@ -1241,7 +1241,10 @@ pub fn topbar(app: &WbApp, p: &Palette, width: f32, cx: &mut Context<WbApp>) -> 
     };
     // Narrow, the last crumb alone says where you are.
     let crumb_room = room - 28.0 * 3.0 - 32.0 - if room >= 640.0 { 260.0 } else { 90.0 };
-    let skip = if crumb_room >= 260.0 {
+    let skip = if offer.is_some() && crumb_room < 46.0 {
+        // Keep the spacer, but do not draw just one letter and an ellipsis.
+        crumbs.len()
+    } else if crumb_room >= 260.0 {
         0
     } else {
         crumbs.len().saturating_sub(1)

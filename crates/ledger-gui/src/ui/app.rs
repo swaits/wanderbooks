@@ -90,7 +90,7 @@ pub struct Tab {
     pub nav: Nav,
     /// Its pages' state (what is expanded, what was copied, ranges).
     pub pages: PageState,
-    scroll: ScrollHandle,
+    pub(super) scroll: ScrollHandle,
     /// Updates taken from the loader, for "Live · N updates".
     pub updates: usize,
     /// Its agent dock, when the viewer offers one (INVARIANT 5).
@@ -100,6 +100,17 @@ pub struct Tab {
     pub owner: super::owner_dialogs::OwnerUi,
     /// What is kept of its company (ui/preferences.rs).
     pub company: Company,
+    /// The agent's latest `books.show`, offered and not done: only the
+    /// person's View opens it (`Tab::view`).
+    pub offer: Option<Offer>,
+}
+
+/// A valid `books.show`, kept until viewed, dismissed or the company changes.
+#[derive(Clone, Debug)]
+pub struct Offer {
+    target: ledger_store::ops::ViewerTarget,
+    /// Where View goes, in the page's own title.
+    pub label: String,
 }
 
 impl Tab {
@@ -131,6 +142,7 @@ impl Tab {
             _dock_events: None,
             owner: Default::default(),
             company: Company::default(),
+            offer: None,
         }
     }
 
@@ -157,27 +169,29 @@ impl Tab {
             dock: None,
             _dock_events: None,
             owner: Default::default(),
+            offer: None,
         }
     }
 
     /// Take what the loader has sent (INVARIANT 1). Whether anything came.
-    /// An agent's `books.show` goes where it asked, in this tab
-    /// (crate::show: the egui viewer's resolver; a target it can't honour
-    /// changes nothing).
+    /// An agent's `books.show` is offered, never done: books refresh in
+    /// place, and only View (crate::show's resolver) goes where it asked.
     pub fn pump(&mut self) -> bool {
         let updates = self.loader.as_ref().map(Loader::poll).unwrap_or_default();
         let any = !updates.is_empty();
         for u in updates {
             match u {
                 Update::Books(b) => {
-                    self.company.loaded(&b, &mut self.nav, &mut self.pages);
+                    if self.company.loaded(&b, &mut self.nav, &mut self.pages) {
+                        self.offer = None;
+                    }
                     self.books = Some(b);
                     self.error = None;
                     self.updates += 1;
                     self.pages.receipts.refresh();
                 }
                 Update::Error(e) => self.error = Some(e),
-                Update::Show(target) => self.show(target),
+                Update::Show(target) => self.offer(target),
             }
         }
         any | self.pages.receipts.pump() | self.owner.poll()
@@ -185,6 +199,26 @@ impl Tab {
 
     fn can_reload(&self) -> bool {
         self.loader.is_some() || self.error.is_some()
+    }
+
+    /// Keep `target` as the one pending offer if it resolves; it moves
+    /// nothing (tab, scroll, filters, range, history).
+    pub fn offer(&mut self, target: ledger_store::ops::ViewerTarget) {
+        let Some(b) = self.books.as_deref() else {
+            return;
+        };
+        let Some(s) = crate::show::resolve(b, target.clone()) else {
+            return;
+        };
+        let label = page::title(&s.route, Some(b));
+        self.offer = Some(Offer { target, label });
+    }
+
+    /// The person chose View: go to the offer, if it still resolves.
+    pub fn view(&mut self) {
+        if let Some(o) = self.offer.take() {
+            self.show(o.target);
+        }
     }
 
     /// Apply the complete resolved target only after all its fields validate.

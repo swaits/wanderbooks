@@ -1306,6 +1306,65 @@ pub fn topbar(app: &WbApp, p: &Palette, width: f32, cx: &mut Context<WbApp>) -> 
                 }),
         );
     let hover = p.hover;
+    let offer = tab.and_then(|t| t.offer.as_ref()).map(|o| {
+        let label: SharedString = format!("View {}", o.label).into();
+        let word: SharedString = if width >= 560.0 {
+            label.clone()
+        } else {
+            "View".into()
+        };
+        div()
+            .flex_shrink_0()
+            .flex()
+            .flex_row()
+            .items_center()
+            .child(
+                div()
+                    .id("view-offer")
+                    .debug_selector(|| "view-offer".to_string())
+                    .role(Role::Button)
+                    .aria_label(label.clone())
+                    .aria_description(format!(
+                        "The assistant suggests {}. Opens it; your place stays until you click.",
+                        o.label
+                    ))
+                    .h(px(26.0))
+                    .max_w(px(if width >= 760.0 { 220.0 } else { 150.0 }))
+                    .px(px(8.0))
+                    .rounded(px(6.0))
+                    .bg(p.accent_soft)
+                    .flex()
+                    .items_center()
+                    .whitespace_nowrap()
+                    .overflow_x_hidden()
+                    .text_ellipsis()
+                    .text_size(px(12.5))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(p.accent)
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(hover))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        if let Some(t) = this.tab_mut() {
+                            t.view();
+                        }
+                        cx.notify();
+                    }))
+                    .child(word),
+            )
+            .child(kit::icon_button(
+                "view-dismiss",
+                icon::X,
+                "Dismiss the suggestion",
+                true,
+                p,
+                cx.listener(|this, _, _, cx| {
+                    if let Some(t) = this.tab_mut() {
+                        t.offer = None;
+                    }
+                    cx.notify();
+                }),
+            ))
+    });
     let search = div()
         .id("search")
         .debug_selector(|| "search".to_string())
@@ -1392,6 +1451,7 @@ pub fn topbar(app: &WbApp, p: &Palette, width: f32, cx: &mut Context<WbApp>) -> 
                     .child(t),
             )
         })
+        .children(offer)
         .children(app.assistant_chip(p, width, cx))
         .child(search)
         .child(kit::icon_button(

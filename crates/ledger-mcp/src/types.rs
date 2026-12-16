@@ -2104,6 +2104,12 @@ pub struct SearchEntriesParams {
     pub limit: Option<u64>,
     /// Rows to skip. Default 0.
     pub offset: Option<u64>,
+    /// When true, return only posted member-paid expenses without an explicit
+    /// `entry.settles` link (matching the grouped `member_paid` Needs
+    /// attention item). Honors `account_id`, date, and text filters before
+    /// applying `limit` and `offset`.
+    #[serde(default)]
+    pub unlinked_member_expenses: Option<bool>,
 }
 
 /// One entry in search results.

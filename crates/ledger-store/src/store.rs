@@ -6342,6 +6342,20 @@ impl Store {
         limit: u64,
         offset: u64,
     ) -> Result<Vec<EntryRow>, StoreError> {
+        self.search_entries_in(account, (date_from, date_to), text, None, limit, offset)
+    }
+
+    /// Restrict the same search to an optional set of entry IDs before
+    /// sorting and paging. An empty selection matches nothing.
+    pub fn search_entries_in(
+        &self,
+        account: Option<AccountId>,
+        (date_from, date_to): (Option<&str>, Option<&str>),
+        text: Option<&str>,
+        ids: Option<&[EntryId]>,
+        limit: u64,
+        offset: u64,
+    ) -> Result<Vec<EntryRow>, StoreError> {
         let mut sql = String::from(
             "SELECT DISTINCT e.id, e.date, e.description, e.reversal_of FROM entries e",
         );
@@ -6365,6 +6379,11 @@ impl Store {
         if let Some(t) = text {
             conds.push("e.description LIKE ?".to_string());
             args.push(Box::new(format!("%{t}%")));
+        }
+        if let Some(ids) = ids {
+            // One bound array avoids SQLite's parameter limit on large groups.
+            conds.push("e.id IN (SELECT value FROM json_each(?))".to_string());
+            args.push(Box::new(serde_json::to_string(ids)?));
         }
         if !conds.is_empty() {
             sql.push_str(" WHERE ");

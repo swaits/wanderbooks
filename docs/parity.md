@@ -329,3 +329,18 @@ liability accounts by whether a statement is on file (`tracked` /
 `reconciliation_tracked` vs `never_reconciled`), keeping `behind` for
 tracked accounts that are due and leaving `unreconciled_accounts` and
 Needs attention unchanged (`ledger-cli` `tests/agent_surface.rs`).
+
+## Needs attention: grouped unlinked member-paid expenses (2026-12-15)
+
+No semantic feature changed, so no status moved and the floor stands. Unlinked
+member-paid expenses (`entry.settles` missing, IZ-18) group into one
+`member_paid` Needs attention item per owner liability account
+(`Target::Account`, shared via `ledger_package::unlinked_member_entries`),
+showing the count of expenses without a settlement link alongside the separate
+exact current ledger balance and suppressing any duplicate `due_to_owners`
+balance reminder while unlinked expenses exist (preserving `due_to_owners` when
+no unlinked expenses remain). `books.search_entries` adds
+`unlinked_member_expenses: true` as the read-only drilldown returning the exact
+matching entry IDs with `limit`/`offset` applied after filtering
+(`docs/mcp-interface.md`, `docs/spec/claims/ledger.md`, `ledger-package`
+`tests/member_attention.rs`, `ledger-cli` `tests/member_attention.rs`).

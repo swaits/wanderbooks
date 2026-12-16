@@ -987,10 +987,15 @@ written"; every read works as ever. No tool can give the go-ahead.
   arithmetic can't sum; a draft line on an account the chart doesn't have
   (older books hold such drafts) shows an empty code and "(no account N)".
 - `books.search_entries { account_id?, date_from?, date_to?, text?, limit?,
-  offset? }` → `{ entries: [{ entry_id, date, description, total,
-  reversal_of, receipt_count }] }`, posted entries, newest first (no
-  lines: `books.get_entry` has them). `limit` defaults to 50 and caps at
-  500.
+  offset?, unlinked_member_expenses? }` → `{ entries: [{ entry_id, date,
+  description, total, reversal_of, receipt_count }] }`, posted entries,
+  newest first (no lines: `books.get_entry` has them). `limit` defaults to
+  50 and caps at 500. When `unlinked_member_expenses` is `true`, returns
+  only posted member-paid expenses with no explicit `entry.settles` link
+  (via `ledger_package::unlinked_member_entries`), combined with
+  `account_id`, `date_from`, `date_to`, and `text` before applying `limit`
+  and `offset` (read-only, same `books:read` scope; omitted or `false`
+  leaves default search unchanged).
 - **Omitted dates (BS-period-3).** One rule everywhere
   (`ledger_core::calendar::PeriodDefaults`), stated in every report
   tool's description and date parameters in the same words: a period
@@ -2185,7 +2190,12 @@ checks the text blob's presence and hash.
   them. An empty list clears it. Every named entry must exist,
   none may be the paying entry itself or be named twice. It changes no
   amount. "The member was paid back" is read from this record only, never
-  guessed (IZ-18); Needs attention asks until it is recorded.
+  guessed (IZ-18); Needs attention groups unlinked member-paid expenses into
+  one `member_paid` item per owner liability account (showing the unlinked
+  count and separate exact current ledger balance, with read-only drilldown
+  via `books.search_entries { account_id, unlinked_member_expenses: true }`,
+  and suppressing any duplicate `due_to_owners` balance item while unlinked
+  expenses remain).
 - `books.consolidate_duplicates { confirmed?, preview? }` → `{ status: "preview" |
   "consolidated", groups: [{ sha256, keep, withdraw, links }], withdrawn
   }`. For every set of attachments holding the same bytes it keeps the

@@ -38,8 +38,8 @@ pub mod verified;
 
 pub use aging::{AGING_CSV_HEADER, aging_csv, aging_statement};
 pub use attention::{
-    Attention, Integrity, Report, Severity, Target, files_1099, find, find_with, reconcile_prompt,
-    w9_missing, w9_prompt,
+    Attention, Integrity, Report, Severity, Target, files_1099, find, find_with, find_with_entries,
+    reconcile_prompt, unlinked_member_entries, w9_missing, w9_prompt,
 };
 pub use books::PackageBooks;
 pub use iif::export_iif;

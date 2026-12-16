@@ -794,14 +794,18 @@ fn attention_asks_for_a_w9_until_its_facts_are_recorded() {
     assert!(item("Sam Okafor").is_some(), "Sam is paid, no W-9");
     assert!(item("Old Co").is_none(), "archived");
     assert!(item("Gumroad").is_none(), "no 1099 role");
-    // The existing items are still found.
-    assert!(
-        items
-            .iter()
-            .any(|a| a.title == "$300.00 owed on Due to Shareholders"),
-        "{:#?}",
-        items.iter().map(|a| &a.title).collect::<Vec<_>>()
+    // The one personal expense has one reminder, including the account balance.
+    let due: Vec<_> = items
+        .iter()
+        .filter(|a| a.title.contains("Due to Shareholders"))
+        .collect();
+    assert_eq!(due.len(), 1);
+    assert_eq!(
+        due[0].title,
+        "Due to Shareholders · $300.00 balance · 1 member-paid expense to match"
     );
+    let account = f.oracle.chart().find_by_code("2100").unwrap().id;
+    assert_eq!(due[0].target, Some(Route::Account(account)));
 
     // Recording the facts clears it.
     let mut s = Store::open(&f.dir.0.join("books-data")).unwrap();

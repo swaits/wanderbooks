@@ -47,7 +47,8 @@
 //!      invoice whose write-off is dated this calendar year and stands
 //!      (Todo, one per invoice, "Write-off awaiting the CPA's note",
 //!      its prompt naming books.document); money owed to
-//!      owners (Info, per account with a balance); the database differing
+//!      owners (Info, per account with a positive balance and no unlinked
+//!      member-paid expenses); the database differing
 //!      from the journal or unreadable, and damaged or missing stored
 //!      files (Problem); depreciation due through the last finished month
 //!      and not posted (amount > 0: Todo, one item); the asset register
@@ -75,10 +76,13 @@
 //!      an IOU, Todo; bought on an operating payable, Info; one per
 //!      entry, its detail the warning's fix); a filed PDF whose text
 //!      extraction failed (Todo, one per file: a human must read its
-//!      pages); a posted entry a member paid personally (a credit on a
-//!      "due to"/"owed to" liability) that no entry records settling
-//!      (Todo, one per entry; `entry.settles` only, no FIFO guess,
-//!      IZ-18); for books that declared `audits` (plan P8): a closed
+//!      pages); posted entries a member paid personally (a credit on a
+//!      "due to"/"owed to" liability with a non-cash debit) that no entry
+//!      records settling (Todo, one grouped item per liability account with
+//!      `Target::Account`, count of unlinked expenses, exact current ledger
+//!      balance, and read-only `books.search_entries` drilldown;
+//!      `entry.settles` only, no FIFO guess, IZ-18); for books that
+//!      declared `audits` (plan P8): a closed
 //!      period no `period.attested` names (Todo, one per period, "Month-end
 //!      attestation due"), the last fiscal year that ended with entries,
 //!      closed, and no audit run of scope cpa_handoff or full through its
@@ -97,7 +101,7 @@
 //!      statements and reconciliations).
 //! ```
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use chrono::{Datelike, NaiveDate};
 use ledger_core::kernel::Amount;
@@ -253,6 +257,17 @@ pub fn find_with(
     settings: &Settings,
     integrity: &Integrity,
 ) -> Vec<Attention> {
+    find_with_entries(books, today, settings, integrity).0
+}
+
+/// Like [`find_with`], retaining the entries behind grouped reminders so a
+/// viewer can expand them without repeating the scan.
+pub fn find_with_entries(
+    books: &impl PackageBooks,
+    today: NaiveDate,
+    settings: &Settings,
+    integrity: &Integrity,
+) -> (Vec<Attention>, BTreeMap<AccountId, Vec<EntryId>>) {
     let ledger = books.ledger();
     let policy = ledger_config::codec::receipt_policy(ledger.settings());
     let threshold = policy.threshold();
@@ -265,23 +280,7 @@ pub fn find_with(
         .iter()
         .filter_map(|c| ledger.chart().find_by_code(c).map(|a| a.id))
         .collect();
-    let money_cash: Vec<AccountId> = {
-        let configured: Vec<AccountId> = settings
-            .cash_accounts
-            .iter()
-            .filter_map(|c| ledger.chart().find_by_code(c).map(|a| a.id))
-            .collect();
-        if configured.is_empty() {
-            let mut all: Vec<AccountId> = ledger_core::parties::money_accounts(ledger, &[], &[])
-                .cash
-                .into_iter()
-                .collect();
-            all.sort_unstable();
-            all
-        } else {
-            configured
-        }
-    };
+    let money_cash = money_cash_accounts(ledger, settings.cash_accounts);
     let money = ledger_core::parties::money_accounts(ledger, &money_cash, &financing);
     let members = settings.company.party_members(ledger);
     let entries = entries(books, &journal);
@@ -905,76 +904,44 @@ pub fn find_with(
             )),
         });
     }
-    // A member (or lender) paid for the company and nothing records what
-    // paid them back: `entry.settles` only, never a FIFO guess (IZ-18).
-    let owed: Vec<AccountId> = ledger
-        .chart()
-        .all()
-        .filter(|a| {
-            a.account_type == AccountType::Liability && {
-                let n = a.name.to_lowercase();
-                n.contains("due to") || n.contains("owed to")
-            }
-        })
-        .map(|a| a.id)
-        .collect();
-    for e in ledger.posted_entries() {
-        if ledger.settles_entry(e.id()) {
-            continue;
-        }
-        let Some(line) = e
-            .lines()
-            .iter()
-            .find(|l| l.side == ledger_core::Side::Credit && owed.contains(&l.account))
-        else {
-            continue;
-        };
-        // A member paying money INTO the company (a loan or a contribution:
-        // every debit is a cash account) is not an expense to be paid back.
-        if !e
-            .lines()
-            .iter()
-            .any(|l| l.side == ledger_core::Side::Debit && !money_cash.contains(&l.account))
-        {
-            continue;
-        }
-        let account = account_label(ledger, line.account);
+    // Member-paid expenses with no explicit `entry.settles` link, grouped
+    // per owner liability account (never a FIFO guess, IZ-18).
+    let unlinked = unlinked_for_cash(ledger, &money_cash);
+    for (&account_id, ids) in &unlinked {
+        let name = account_name(ledger, account_id);
+        let bal = dollars(balance_on(ledger, account_id, today));
+        let expenses = count(ids.len(), "member-paid expense", "member-paid expenses");
+        let suffix = format!(" · {bal} balance · {expenses} to match");
         out.push(Attention {
             severity: Severity::Todo,
             kind: "member_paid",
-            title: format!("No settlement recorded: {}", e.description()),
-            detail: format!(
-                "#{} · {} · {} paid through {}. No payment records settling it, so the books can't say whether the member was paid back.",
-                e.id(),
-                date(e.date()),
-                dollars(line.amount.amount),
-                account
-            ),
-            target: Target::Entry(e.id()),
+            title: bounded_title(&name, &suffix),
+            detail: "Check for existing reimbursements, distributions or contributions. Some expenses may already be settled.".into(),
+            target: Target::Account(account_id),
             prompt: format!(
-                "In wanderbooks, entry {} (\"{}\", {}) was paid by a member. Ask me which payment settled it (a reimbursement, a distribution, or a contribution of the expense) and record it with books.set_entry_settles on that payment, naming {} as settled.",
-                e.id(),
-                e.description(),
-                date(e.date()),
-                e.id()
+                "In wanderbooks, review {expenses} on account {account_id} (balance {bal}). Use books.search_entries with account_id {account_id} and unlinked_member_expenses true. Check all pages and compare with payments on the account. A missing link does not mean money is owed. Ask me about uncertain matches. For confirmed matches, read the payment with books.get_entry and keep its existing links when using books.set_entry_settles. Do not create a payment."
             ),
-            tool: Some(("books.set_entry_settles".into(), Value::Null)),
+            tool: Some((
+                "books.search_entries".into(),
+                serde_json::json!({
+                    "account_id": account_id,
+                    "unlinked_member_expenses": true,
+                }),
+            )),
         });
     }
 
-    for a in ledger.chart().all().filter(|a| {
-        a.account_type == AccountType::Liability && {
-            let n = a.name.to_lowercase();
-            n.contains("due to") || n.contains("owed to")
+    for a in ledger.chart().all().filter(|a| is_owner_liability(a)) {
+        if unlinked.contains_key(&a.id) {
+            continue;
         }
-    }) {
         let bal = balance_on(ledger, a.id, today);
         if bal > Decimal::ZERO {
             out.push(Attention {
                 severity: Severity::Info,
                 kind: "due_to_owners",
                 title: format!("{} owed on {}", dollars(bal), a.name),
-                detail: "Expenses someone paid personally, not yet reimbursed.".into(),
+                detail: "Review the account for loans, expenses and repayments that make up this balance.".into(),
                 target: Target::Account(a.id),
                 prompt: format!(
                     "In wanderbooks, list what makes up the {} balance on {} {} and who is owed what.",
@@ -1386,7 +1353,7 @@ pub fn find_with(
     }
     out.extend(audit_items(books, &journal, today, settings));
     out.sort_by_key(|a| a.severity);
-    out
+    (out, unlinked)
 }
 
 /// The audit items (plan P8, R-F), for books that declared `audits` (the
@@ -1934,6 +1901,97 @@ fn dollars_or(d: Option<Decimal>) -> String {
 
 fn date(d: NaiveDate) -> String {
     d.format("%b %-d, %Y").to_string()
+}
+
+/// Posted member-paid expenses that have no explicit `entry.settles` link,
+/// grouped by owner liability account (`"due to"` / `"owed to"`). IDs are
+/// deduplicated per account in stable ascending order; cash-only debits
+/// (member loans or contributions) are excluded using configured cash codes
+/// or `money_accounts` cash semantics.
+pub fn unlinked_member_entries(
+    ledger: &Ledger,
+    cash_codes: &[String],
+) -> BTreeMap<AccountId, Vec<EntryId>> {
+    unlinked_for_cash(ledger, &money_cash_accounts(ledger, cash_codes))
+}
+
+fn unlinked_for_cash(
+    ledger: &Ledger,
+    money_cash: &[AccountId],
+) -> BTreeMap<AccountId, Vec<EntryId>> {
+    let owed: HashSet<AccountId> = ledger
+        .chart()
+        .all()
+        .filter(|a| is_owner_liability(a))
+        .map(|a| a.id)
+        .collect();
+    if owed.is_empty() {
+        return BTreeMap::new();
+    }
+    let mut grouped: BTreeMap<AccountId, BTreeSet<EntryId>> = BTreeMap::new();
+    for e in ledger.posted_entries() {
+        if !e
+            .lines()
+            .iter()
+            .any(|l| l.side == ledger_core::Side::Debit && !money_cash.contains(&l.account))
+        {
+            continue;
+        }
+        for l in e
+            .lines()
+            .iter()
+            .filter(|l| l.side == ledger_core::Side::Credit && owed.contains(&l.account))
+        {
+            if !ledger.settles_entry(e.id()) {
+                grouped.entry(l.account).or_default().insert(e.id());
+            }
+        }
+    }
+    grouped
+        .into_iter()
+        .map(|(acct, ids)| (acct, ids.into_iter().collect()))
+        .collect()
+}
+
+fn is_owner_liability(a: &ledger_core::Account) -> bool {
+    a.account_type == AccountType::Liability && {
+        let n = a.name.to_lowercase();
+        n.contains("due to") || n.contains("owed to")
+    }
+}
+
+fn money_cash_accounts(ledger: &Ledger, cash_codes: &[String]) -> Vec<AccountId> {
+    let configured: Vec<AccountId> = cash_codes
+        .iter()
+        .filter_map(|c| ledger.chart().find_by_code(c).map(|a| a.id))
+        .collect();
+    if configured.is_empty() {
+        let mut all: Vec<AccountId> = ledger_core::parties::money_accounts(ledger, &[], &[])
+            .cash
+            .into_iter()
+            .collect();
+        all.sort_unstable();
+        all
+    } else {
+        configured
+    }
+}
+
+fn bounded_title(name: &str, suffix: &str) -> String {
+    const MAX: usize = 160;
+    if name.len() + suffix.len() <= MAX {
+        return format!("{name}{suffix}");
+    }
+    let ellipsis = '…';
+    let mut cap = MAX.saturating_sub(suffix.len() + ellipsis.len_utf8());
+    while cap > 0 && !name.is_char_boundary(cap) {
+        cap -= 1;
+    }
+    if cap == 0 {
+        suffix.trim_start_matches(['·', ' ']).to_string()
+    } else {
+        format!("{}{ellipsis}{suffix}", &name[..cap])
+    }
 }
 
 fn count(n: usize, one: &str, many: &str) -> String {

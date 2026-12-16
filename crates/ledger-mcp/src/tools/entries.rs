@@ -665,7 +665,7 @@ impl BooksServer {
     #[tool(
         name = "books.search_entries",
         title = "Search entries",
-        description = "Search posted entries by account, date range, and description text. Newest first.",
+        description = "Search posted entries by account, date range, and description text, or pass unlinked_member_expenses=true for posted member-paid expenses without an explicit entry.settles link. Newest first.",
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn search_entries(
@@ -674,12 +674,22 @@ impl BooksServer {
     ) -> Result<Json<SearchEntriesOut>, String> {
         let p = params.0;
         let store = self.lock()?;
+        let unlinked = p.unlinked_member_expenses.unwrap_or(false).then(|| {
+            let mut groups = ledger_package::unlinked_member_entries(
+                store.ledger(),
+                &self.settings().roles.cash,
+            );
+            match p.account_id {
+                Some(account) => groups.remove(&account).unwrap_or_default(),
+                None => groups.into_values().flatten().collect(),
+            }
+        });
         let rows = store
-            .search_entries(
+            .search_entries_in(
                 p.account_id,
-                p.date_from.as_deref(),
-                p.date_to.as_deref(),
+                (p.date_from.as_deref(), p.date_to.as_deref()),
                 p.text.as_deref(),
+                unlinked.as_deref(),
                 p.limit.unwrap_or(50).min(500),
                 p.offset.unwrap_or(0),
             )

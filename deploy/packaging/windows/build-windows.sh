@@ -52,7 +52,8 @@ native() { if command -v cygpath >/dev/null 2>&1; then cygpath -w "$1"; else pri
 
 rm -rf "${out:?}"
 mkdir -p "$out"
-"$makensis" -V2 \
+# Keep relative inputs and output rooted here, not beside the .nsi file.
+"$makensis" -V2 -NOCD \
   "-DVERSION=$version" \
   "-DPROGRAM=$(native "$program")" \
   "-DICON=$(native deploy/packaging/icons/wanderbooks.ico)" \

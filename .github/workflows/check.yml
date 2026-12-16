@@ -53,7 +53,7 @@ jobs:
                       /opt/hostedtoolcache/CodeQL /usr/local/.ghcup
           df -h / | tail -1
       - uses: jdx/mise-action@v2
-      - name: GPUI build dependencies
+      - name: GPUI build dependencies and NSIS for the CLI packaging test
         if: matrix.shard != 'rest'
         run: >-
           sudo apt-get update && sudo apt-get install -y
@@ -61,6 +61,7 @@ jobs:
           libfreetype-dev libssl-dev libvulkan1 libwayland-dev
           libx11-xcb-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev
           libzstd-dev mesa-vulkan-drivers
+          ${{ matrix.shard == 'cli' && 'nsis' || '' }}
       # docs/parity.md's floor never decreases (AGENTS.md, "Parity
       # tracking"); a test checks it inside `just check`, this checks the
       # commit's floor against its base.

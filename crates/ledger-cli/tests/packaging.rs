@@ -227,8 +227,8 @@ fn the_uninstaller_never_removes_the_books() {
     assert!(keys[1].contains(r"Software\Wanderbooks"));
 }
 
-/// If NSIS is installed here, the script compiles with stand-in files
-/// (the release workflow compiles it for real on Windows).
+/// Exercise the actual wrapper with its relative paths. Invoking makensis
+/// directly with absolute paths hides changes of working directory.
 #[test]
 fn the_installer_script_compiles_when_nsis_is_here() {
     let Some(makensis) = std::env::var_os("PATH").and_then(|p| {
@@ -241,33 +241,46 @@ fn the_installer_script_compiles_when_nsis_is_here() {
         );
         return;
     };
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempfile::Builder::new()
+        .prefix("NSIS test ")
+        .tempdir()
+        .unwrap();
     let p = dir.path();
-    std::fs::write(p.join("wanderbooks.exe"), b"MZ").unwrap();
+    let script = "deploy/packaging/windows/build-windows.sh";
+    for file in [
+        script,
+        "deploy/packaging/windows/wanderbooks.nsi",
+        "deploy/packaging/icons/wanderbooks.ico",
+        "deploy/packaging/version.sh",
+        "crates/ledger-cli/Cargo.toml",
+    ] {
+        let dest = p.join(file);
+        std::fs::create_dir_all(dest.parent().unwrap()).unwrap();
+        std::fs::copy(root().join(file), dest).unwrap();
+    }
+    std::fs::create_dir_all(p.join("target/release")).unwrap();
+    std::fs::write(p.join("target/release/wanderbooks.exe"), b"MZ").unwrap();
     for f in LICENCE_FILES {
         std::fs::write(p.join(f), b"x").unwrap();
     }
-    std::fs::copy(
-        root().join("deploy/packaging/icons/wanderbooks.ico"),
-        p.join("wanderbooks.ico"),
-    )
-    .unwrap();
-    let out = Command::new(makensis)
-        .arg("-V2")
-        .arg(format!("-DVERSION={}", env!("CARGO_PKG_VERSION")))
-        .arg(format!("-DPROGRAM={}", p.join("wanderbooks.exe").display()))
-        .arg(format!("-DICON={}", p.join("wanderbooks.ico").display()))
-        .arg(format!("-DLICENSES={}", p.display()))
-        .arg(format!("-DOUTFILE={}", p.join("setup.exe").display()))
-        .arg(root().join("deploy/packaging/windows/wanderbooks.nsi"))
+    let out = Command::new("bash")
+        .current_dir(p)
+        .arg(script)
+        .env("WB_MAKENSIS", makensis.canonicalize().unwrap())
+        .env_remove("WB_PROGRAM")
         .output()
         .unwrap();
     assert!(
         out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stdout)
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
     );
-    assert!(p.join("setup.exe").metadata().unwrap().len() > 0);
+    let v = env!("CARGO_PKG_VERSION");
+    let installer = p.join(format!(
+        "target/packages/{v}/Wanderbooks-{v}-windows-x64-setup.exe"
+    ));
+    assert!(installer.metadata().unwrap().len() > 0);
 }
 
 /// WB-pkg-2: on Windows the one executable is built for the GUI subsystem
@@ -378,7 +391,8 @@ fn the_macos_bundle_has_one_program_and_a_plist_that_agrees_with_the_scripts() {
     assert_eq!(get("CFBundleShortVersionString"), version);
     assert_eq!(get("CFBundleVersion"), version);
     assert_eq!(get("CFBundlePackageType"), "APPL");
-    assert_eq!(get("LSMinimumSystemVersion"), "11.0");
+    // gpui_platform_apple 0.3 compiles the bundled Metal shaders for macOS 12.
+    assert_eq!(get("LSMinimumSystemVersion"), "12.0");
     assert_eq!(get("LSMultipleInstancesProhibited"), "<true/>");
     assert!(get("NSDocumentsFolderUsageDescription").contains("Documents"));
     drop(cleanup);
@@ -618,6 +632,16 @@ fn the_release_workflow_makes_a_draft_of_all_three_packages_and_publishes_nothin
         3,
         "each system runs the workspace's tests"
     );
+    // cargo-about reads the locked sources offline, even on an empty runner.
+    let notices = lines
+        .iter()
+        .position(|l| l.contains("scripts/notices.sh --check"))
+        .unwrap();
+    assert!(
+        lines[..notices]
+            .iter()
+            .any(|l| l.contains("cargo fetch --locked"))
+    );
     // The three packages, the sums, the licences and the update note.
     for needle in [
         "just package-linux",
@@ -629,7 +653,6 @@ fn the_release_workflow_makes_a_draft_of_all_three_packages_and_publishes_nothin
         "LICENSE-MIT",
         "LICENSE-APACHE",
         "latest.json",
-        "scripts/notices.sh --check",
     ] {
         assert!(has(needle), "{needle} is not in the release workflow");
     }

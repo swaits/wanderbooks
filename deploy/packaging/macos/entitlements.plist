@@ -2,8 +2,8 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <!-- The hardened-runtime entitlements of Wanderbooks.app (plan P15 unit C1).
 
-     The app is signed with the hardened runtime (codesign --options
-     runtime), which Apple's notarization requires. It is NOT sandboxed
+     The app uses the hardened runtime required for Apple notarization.
+     It is NOT sandboxed
      (the App Sandbox would forbid what the product is: it starts a copy of
      itself as the books server, and
      reads and writes the person's data folder and the folders they pick

@@ -22,7 +22,7 @@
 #                      for `xcrun notarytool` (an app-specific password)
 # Without WB_SIGN_IDENTITY the app is signed ad hoc ("-"): Apple silicon
 # will not start an unsigned program at all, so it runs, but Gatekeeper
-# still refuses a download of it (right-click > Open once, docs/install.md).
+# can block the first launch of a download (see docs/install.md).
 # Without the notarization variables the .dmg is signed but not notarized.
 #
 # WB_NO_ICNS=1 skips the icon (no `iconutil` off a Mac): the structure

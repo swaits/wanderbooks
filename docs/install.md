@@ -1,8 +1,8 @@
 # Installing Wanderbooks
 
-For a person who wants to use it. Three short sections, one per system, then
-what to do after. The release page has the files:
-https://github.com/swaits/wanderbooks/releases/latest
+Choose your system's download on the [releases page](https://github.com/swaits/wanderbooks/releases).
+For a desktop preview, follow the release notes to explore the sample company
+without entering real financial data or connecting an assistant.
 
 Wanderbooks keeps your books on your own computer. An assistant (Claude,
 ChatGPT, Codex and others) can reach them **only while Wanderbooks is open**,
@@ -11,11 +11,12 @@ close the window: that quits Wanderbooks fully and closes your books.
 
 ## Windows
 
-1. Download `Wanderbooks-…-windows-x64-setup.exe` and double-click it. It asks
-   for no administrator password: it installs for you alone.
-2. Until the installer is signed, Windows shows "Windows protected your PC".
-   Choose **More info**, then **Run anyway**. (Unsigned software always does
-   this the first time.)
+1. Download `Wanderbooks-…-windows-x64-setup.exe` and double-click it.
+   The installer runs under your own account without administrator access.
+2. [Microsoft SmartScreen](https://learn.microsoft.com/en-us/windows/apps/package-and-deploy/smartscreen-reputation)
+   may warn about an unrecognized app. Only if you trust the download and
+   have checked its SHA-256 against the release, choose **More info** and
+   **Run anyway** if available. Stop if Windows reports malware or blocks it.
 3. Open **Wanderbooks** from the Start Menu. The first time, it makes your
    books' folder and helps you connect your assistant.
 4. To update, run the newer installer over the old one. To remove it, use
@@ -28,12 +29,14 @@ Backups need nothing installed: choose a backup folder in Wanderbooks
 
 ## macOS
 
-1. Download `Wanderbooks-…-macos-universal.dmg` (one file for Apple silicon and
-   Intel), open it, and drag **Wanderbooks** onto **Applications**.
-2. Open it from Applications, not from the disk image or your Downloads folder
-   (an assistant needs the program to stay in one place). Until the app is
-   notarized by Apple, the first time: right-click it, choose **Open**, then
-   **Open** again.
+1. On macOS 12 or newer, download `Wanderbooks-…-macos-universal.dmg`
+   (Apple silicon and Intel). Open it, drag **Wanderbooks** onto
+   **Applications** and eject the disk image.
+2. Open **Wanderbooks** from **Applications**. If macOS cannot verify the
+   developer, first check the download's SHA-256 against the release. Only
+   if you trust the download, follow [Apple's instructions](https://support.apple.com/en-us/102445)
+   under **System Settings → Privacy & Security → Open Anyway**.
+   Stop if macOS reports damage or malware.
 3. To update, quit Wanderbooks and drag the newer app over the old one. To
    remove it, drag it to the Trash. Neither touches your books.
 

@@ -50,17 +50,25 @@ jobs:
       - uses: actions/checkout@v4
       - name: Read the version from crates/ledger-cli/Cargo.toml and check the tag against it
         id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           own=$(sh deploy/packaging/version.sh)
           if [ "${GITHUB_REF_TYPE}" = tag ] && [ "${GITHUB_REF_NAME#v}" != "$own" ]; then
             echo "the tag $GITHUB_REF_NAME is not the program's version $own (crates/ledger-cli/Cargo.toml)" >&2
             exit 1
           fi
+          # Publishing a draft can create the tag. Its packages are already public.
+          if [ "$GITHUB_EVENT_NAME" = push ] && [ "$(gh release view "v$own" --json isDraft --jq .isDraft 2>/dev/null)" = false ]; then
+            echo "v$own is already published. Skipping the duplicate build."
+            exit 0
+          fi
           echo "version=$own" >> "$GITHUB_OUTPUT"
 
   linux:
     name: Linux (AppImage, .deb, .rpm, pacman)
     needs: version
+    if: needs.version.outputs.version != ''
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -82,7 +90,9 @@ jobs:
           libx11-xcb-dev libxcb1-dev libxkbcommon-x11-dev
           libzstd-dev mesa-vulkan-drivers
       - name: THIRD-PARTY-NOTICES.txt is up to date with what the program links
-        run: scripts/notices.sh --check
+        run: |
+          cargo fetch --locked
+          scripts/notices.sh --check
       - name: Tests (the workspace's whole suite on Linux)
         if: ${{ github.event_name != 'workflow_dispatch' || inputs.run_tests }}
         run: cargo test --workspace --no-fail-fast
@@ -134,6 +144,7 @@ jobs:
   windows:
     name: Windows (per-user installer)
     needs: version
+    if: needs.version.outputs.version != ''
     runs-on: windows-latest
     defaults:
       run:
@@ -201,6 +212,8 @@ jobs:
           $shell = New-Object -ComObject WScript.Shell
           $target = $shell.CreateShortcut($lnk).TargetPath
           if ($target -ne (Join-Path $dir "wanderbooks.exe")) { throw "the Start Menu entry points at $target" }
+          $help = (& $target gui --help 2>&1 | Out-String)
+          if ($LASTEXITCODE -ne 0 -or $help -notmatch "--demo") { throw "Installed viewer has no demo option" }
           $key = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Wanderbooks"
           $entry = Get-ItemProperty $key
           if ($entry.DisplayName -ne "Wanderbooks" -or $entry.DisplayVersion -ne $v) { throw "the Settings > Apps entry is wrong: $($entry | Out-String)" }
@@ -226,6 +239,7 @@ jobs:
   macos:
     name: macOS (universal .app in a .dmg)
     needs: version
+    if: needs.version.outputs.version != ''
     runs-on: macos-latest
     env:
       # A Unix socket path holds 104 bytes on macOS, and the runner's default
@@ -271,7 +285,7 @@ jobs:
           WB_NOTARY_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
           WB_NOTARY_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
         run: deploy/packaging/macos/build-macos.sh ${{ needs.version.outputs.version }}
-      - name: Check the .dmg holds a universal, hardened, well-formed app (opened, not run)
+      - name: Check the universal app and run its viewer help from the mounted .dmg
         run: |
           v=${{ needs.version.outputs.version }}
           dmg=$(ls target/packages/$v/Wanderbooks-$v-macos-universal.dmg)
@@ -291,6 +305,7 @@ jobs:
           for f in LICENSE-MIT LICENSE-APACHE THIRD-PARTY-NOTICES.txt; do test -f "$app/Contents/Resources/$f"; done
           codesign --verify --deep --strict --verbose=2 "$app"
           codesign -dv --verbose=4 "$app" 2>&1 | grep -E "flags=|Authority|Signature|TeamIdentifier" || true
+          "$app/Contents/MacOS/wanderbooks" gui --help | grep -F -- '--demo'
       - name: Keep the .dmg with the run
         uses: actions/upload-artifact@v4
         with:

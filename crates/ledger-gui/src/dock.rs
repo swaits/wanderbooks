@@ -34,7 +34,9 @@
 //!      the agent restarted) is shut down, its child hung up on (SIGHUP)
 //!      and reaped, its terminal closed; one that has not gone
 //!      [`AGENT_GRACE`] later is killed (SIGKILL, that pid alone, which
-//!      this dock started) and reaped. On Windows the agent ends when its
+//!      this dock started) and reaped. Keep draining output until then.
+//!      A final write can block on a full terminal, and macOS may also
+//!      wait for output to drain on exit. On Windows the agent ends when its
 //!      pty is dropped; no kill after a grace (its pty type has no child
 //!      handle). The reaping is a thread of the tab's, so the tab can say
 //!      when nothing of its agent is left.
@@ -51,8 +53,11 @@ use alacritty_terminal::term::{Config, Term, TermMode, point_to_viewport, viewpo
 use alacritty_terminal::tty;
 use alacritty_terminal::vte::ansi::{Color as TermColor, NamedColor, Rgb};
 use std::borrow::Cow;
+use std::io::Read;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::RecvTimeoutError;
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 thread_local! {
     /// Set by a test, for its own thread only (each test runs on one).
@@ -164,6 +169,8 @@ pub struct Session {
     title: Arc<Mutex<String>>,
     /// The child's pid, where it is known (Unix); Windows has none.
     pid: Option<u32>,
+    /// A nonblocking handle for draining output during shutdown (Unix).
+    output: Option<std::fs::File>,
     /// Waits for the event loop's thread to end and drops what it returns,
     /// the PTY with it (which hangs up on the child and reaps it).
     end: Option<PtyThread>,
@@ -176,10 +183,22 @@ pub struct Session {
 pub const AGENT_GRACE: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// End a dropped session's child: wait for its hang-up to be answered,
-/// kill it if it is not within [`AGENT_GRACE`], and reap it (INVARIANT 8).
-fn reap(end: PtyThread, pid: Option<u32>, ticket: Option<crate::jobs::Ticket>) {
+/// kill it if it is not within [`AGENT_GRACE`], and reap it, reading what
+/// it writes meanwhile (INVARIANT 8).
+fn reap(
+    end: PtyThread,
+    pid: Option<u32>,
+    output: Option<std::fs::File>,
+    ticket: Option<crate::jobs::Ticket>,
+) {
     let work = move || {
+        // Dropped last, after the terminal's last handle.
         let _ticket = ticket;
+        let Some(mut output) = output else {
+            // ConPTY has no separate child handle or output to drain.
+            drop(end.join());
+            return;
+        };
         let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
         // The hang-up and the wait for the child are the PTY's drop: it
         // blocks for as long as the child does not end.
@@ -192,10 +211,22 @@ fn reap(end: PtyThread, pid: Option<u32>, ticket: Option<crate::jobs::Ticket>) {
         let Ok(dropper) = dropper else {
             return;
         };
-        if done_rx.recv_timeout(AGENT_GRACE).is_err()
-            && let Some(pid) = pid
-        {
-            kill(pid);
+        let grace_ends = Instant::now() + AGENT_GRACE;
+        let mut to_kill = pid;
+        let mut pause = Duration::ZERO;
+        let mut buf = [0; 16 * 1024];
+        while done_rx.recv_timeout(pause) == Err(RecvTimeoutError::Timeout) {
+            if Instant::now() >= grace_ends
+                && let Some(pid) = to_kill.take()
+            {
+                kill(pid);
+            }
+            // One read a turn, so endless output does not put off the kill.
+            pause = if matches!(output.read(&mut buf), Ok(n) if n > 0) {
+                Duration::ZERO
+            } else {
+                Duration::from_millis(10)
+            };
         }
         let _ = dropper.join();
     };
@@ -261,6 +292,10 @@ impl Session {
         let pid = Some(pty.child().id());
         #[cfg(not(unix))]
         let pid = None;
+        #[cfg(unix)]
+        let output = Some(pty.file().try_clone().map_err(|e| e.to_string())?);
+        #[cfg(not(unix))]
+        let output = None;
         let exited = Arc::new(AtomicBool::new(false));
         let to_pty = Arc::new(Mutex::new(None));
         let size = Arc::new(Mutex::new(window));
@@ -292,6 +327,7 @@ impl Session {
             exited,
             title,
             pid,
+            output,
             end: Some(handle),
             ticket: Some(ticket),
         })
@@ -557,7 +593,7 @@ impl Drop for Session {
     fn drop(&mut self) {
         let _ = self.to_pty.send(Msg::Shutdown);
         if let Some(end) = self.end.take() {
-            reap(end, self.pid, self.ticket.take());
+            reap(end, self.pid, self.output.take(), self.ticket.take());
         }
     }
 }

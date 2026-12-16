@@ -1275,16 +1275,92 @@ done
 
         // Closing the tab: the session is reaped, nothing of it left.
         let watch = jobs.watch();
+        let view = dock.downgrade();
         drop(dock);
         drop(host);
         cx.update(|window, _| window.remove_window());
         cx.run_until_parked();
+        assert!(
+            view.upgrade().is_none(),
+            "the closed window let its dock go"
+        );
         drop(jobs);
         assert!(
             watch.wait_ended(Duration::from_secs(10)),
             "the agent's threads ended: {:?}",
             watch.running()
         );
+    }
+
+    /// Run `script` as an agent in `home` until it says ready, drop its
+    /// session, and wait for its tab's threads: how long that took. The
+    /// script leaves its pid in `pid`; nothing of it may be left.
+    fn dropped(script: &str, home: &Path) -> Duration {
+        let jobs = Jobs::new();
+        let session = crate::dock::Session::spawn(
+            Path::new("/bin/bash"),
+            &["-c".into(), format!("echo $$ > pid\n{script}")],
+            home,
+            &[],
+            Cells { cols: 80, rows: 24 },
+            Arc::new(|| {}),
+            &jobs.spawner(),
+        )
+        .unwrap();
+        let end = Instant::now() + Duration::from_secs(20);
+        while !session.text().contains("ready") {
+            assert!(Instant::now() < end, "never ready: {}", session.text());
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let watch = jobs.watch();
+        let start = Instant::now();
+        drop(session);
+        assert!(
+            watch.wait_ended(Duration::from_secs(10)),
+            "still running: {:?}",
+            watch.running()
+        );
+        let took = start.elapsed();
+        let pid = std::fs::read_to_string(home.join("pid")).unwrap();
+        // SAFETY: signal 0 only asks whether the pid exists.
+        let gone = unsafe { libc::kill(pid.trim().parse().unwrap(), 0) } == -1;
+        assert!(gone, "the child was reaped");
+        took
+    }
+
+    /// What an agent writes as it is hung up on is read: unread, it blocks
+    /// the write (anywhere), or the exit itself (macOS drains a session
+    /// leader's terminal as it exits, where a SIGKILL comes too late).
+    #[test]
+    fn a_dropped_agents_last_output_never_blocks_its_end() {
+        for bytes in [1, 300_000] {
+            let home = tempfile::tempdir().unwrap();
+            dropped(
+                &format!(
+                    "trap 'printf %{bytes}s x; echo bye > bye; exit' HUP\n\
+                     echo ready; while :; do sleep 0.05; done"
+                ),
+                home.path(),
+            );
+            assert!(
+                home.path().join("bye").exists(),
+                "{bytes} bytes: it ended by itself, not killed"
+            );
+        }
+    }
+
+    /// One that ignores the hang-up and never stops writing is still killed
+    /// after the grace, and not before: reading it must not put that off.
+    #[test]
+    fn a_dropped_agent_that_ignores_the_hang_up_is_killed() {
+        for last in ["echo noise", "sleep 0.05"] {
+            let home = tempfile::tempdir().unwrap();
+            let took = dropped(
+                &format!("trap '' HUP\necho ready\nwhile :; do echo ready; {last}; done"),
+                home.path(),
+            );
+            assert!(took >= crate::dock::AGENT_GRACE, "killed early: {took:?}");
+        }
     }
 
     #[test]

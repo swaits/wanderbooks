@@ -4,8 +4,8 @@
 //! `ops/` folder: the server writes; the viewer, which never writes, reads.
 //!
 //! ```text
-//! GOAL: the agent can move a viewer that has the books open, and know
-//!       whether one has, without the viewer writing anything.
+//! GOAL: the agent can suggest a view and tell whether a viewer has
+//!       the books open, without the viewer writing anything.
 //! SOURCE: plan 3.6 ("the server appends {seq, ts, target} to
 //!         ops/show.jsonl (bounded, rotated, not journaled)"; "the GUI holds
 //!         a shared flock on ops/viewer.lock, opened read-only. The server
@@ -16,8 +16,8 @@
 //!      and is replaced whole (written aside, renamed), so a reader sees
 //!      the old file or the new one, each line whole.
 //!   2. `ops/` (0700) and `ops/viewer.lock` (0600) are made by the server
-//!      (`prepare`), never by the viewer; a request only navigates, so a
-//!      stray writer can do no more than move the view.
+//!      (`prepare`), never by the viewer. A request only offers a target.
+//!      The viewer waits for the person to choose View before navigating.
 //!   3. A viewer is open while some process holds a shared lock on
 //!      `ops/viewer.lock`; the viewer takes it through a read-only
 //!      descriptor, and `viewer_open` probes it without taking it.
@@ -193,7 +193,7 @@ pub fn read(data_dir: &Path) -> Option<ViewerCommand> {
     requests(data_dir).pop()
 }
 
-/// Ask the viewer of the books in `data_dir` to show `target`
+/// Ask the viewer of the books in `data_dir` to offer `target`
 /// (INVARIANT 1).
 pub fn request(data_dir: &Path, target: ViewerTarget) -> std::io::Result<ViewerCommand> {
     prepare(data_dir)?;

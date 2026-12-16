@@ -62,12 +62,14 @@ again. A server that does not answer is not a reason to hold a close.
 window only reads the books; to change anything a person asks an assistant.
 On each page where a person might look for a button that edits (transactions,
 invoices and bills, parties, accounts, fixed assets, projects, documents, the
-company's settings) there is "Ask your assistant", which copies one ready
-sentence naming the company and what the page is for ("In my Wanderbooks books
-for Acme, please create a new invoice.") and says it did. With no assistant
-connected it says so and links to the Connect page. It writes nothing, and it
-is not offered in a window that runs no books server. A banner saying
-"read-only" is not the design.
+company's settings) "Ask your assistant" prepares a sentence naming the
+company and the task. This action is available when the window runs the
+books server. Needs attention, reconciliation and W-9 requests also prepare
+prompts. When the current company’s in-app assistant is ready, the window
+opens its panel, inserts the prompt and focuses the input. The person can
+review or edit the text and chooses when to send it. Otherwise the action
+copies the prompt and says it did. With no assistant connected, "Ask your
+assistant" also offers a link to the Connect page.
 *Enforced:* `WbApp::ask_header`,
 `WbApp::ask`, `asked_popover`, `sentence`.
 *Checked:* `ledger-gui` `tests/assistants.rs`

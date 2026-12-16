@@ -137,7 +137,11 @@ and the integrity checks. It folds to a rail of icons below `COMPACT_BELOW`
 summary, tighter rows, then scrolling links with chevrons). The status's
 hover reads the company, the books' event number, the date and the checks.
 The top bar has Back, Forward, breadcrumbs, search (Ctrl+K), today's date and
-reload. The window's smallest size is 360 by 400. Each company's name is
+reload. The books refresh live as journal lines arrive. An explicit
+`books.show` leaves the viewer in place and offers a per-company View button,
+and only clicking View navigates that company's tab. Posting an entry does not
+move the viewer or open a view automatically. The window's smallest size is
+360 by 400. Each company's name is
 remembered when its books load (`company.<root>.<id>.name` in the viewer's
 preferences, `<root>` being a hash of the data root's canonical path), for a
 tab's title before the books load.

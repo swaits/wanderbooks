@@ -1,6 +1,5 @@
-//! Where `books.show` (the agent's "look here") takes the viewer: one
-//! resolver, for the egui viewer (company.rs) and the GPUI viewer
-//! (ui/app.rs), so both honour and refuse the same targets.
+//! Resolve the destination offered by `books.show` without navigating.
+//! The person chooses View to open it in the requesting company's tab.
 
 use crate::books::Books;
 use crate::nav::Route;
@@ -20,10 +19,10 @@ pub struct Shown {
     pub search: Option<String>,
 }
 
-/// Go where the agent asked (`books.show`).
+/// Resolve an assistant's suggestion against the current books.
 ///
 /// ```text
-/// GOAL: the viewer shows what the agent was told it shows.
+/// GOAL: View opens the destination the assistant offered.
 /// SOURCE: BS-period-3 (one default period; a start after the end is
 ///         refused, never swapped); plan/served.md P3 defect 15.
 /// INVARIANTS:

@@ -190,7 +190,7 @@ fn write_exiting_agent(dir: &Path, name: &str) -> PathBuf {
 
 fn shell_quote(p: &Path) -> String {
     let s = p.to_string_lossy();
-    format!("'{}'", s.replace('\'', "'\\''"))
+    format!("'{}'", s.replace("'", "'\\''"))
 }
 
 fn create_book(book_dir: &Path, company_name: &str) {
@@ -438,10 +438,8 @@ fn expect_bracketed(prompt: &str) -> Vec<u8> {
     format!("\x1b[200~{prompt}\x1b[201~").into_bytes()
 }
 
-/// Core + Reach: Every prompt path (Overview, Accounts reconcile, Party W-9,
-/// shared header incl. Company) × BOTH supported CLIs (Claude Code & Codex) ×
-/// open AND collapsed dock + responsive 360x400..1440x920 + exact input once,
-/// no submission, focus + edit, no clipboard write, non-prompt value copy preserved.
+/// Both supported agents receive exactly one editable prompt from every
+/// action, even with the dock collapsed. Ordinary copies still work.
 #[test]
 fn running_in_app_agents_route_all_four_prompt_paths_for_both_clis() {
     let mut app = TestAppContext::single();

@@ -230,6 +230,13 @@ mod gpui_tests {
         gpui_support::click(cx, "view-dismiss");
         assert_eq!(top(cx), scrolled, "dismiss reset the scroll");
         assert!(!view.read_with(cx, |v, _| v.tabs()[0].nav.can_back()));
+        gpui_support::go(&view, cx, Route::Transactions);
+        gpui_support::mouse_back(cx, "page-scroll");
+        assert_eq!(top(cx), scrolled, "Back lost the review position");
+        gpui_support::mouse_forward(cx, "page-scroll");
+        assert_eq!(gpui_support::route(&view, cx), Route::Transactions);
+        gpui_support::click(cx, "nav-back");
+        assert_eq!(top(cx), scrolled, "Back button lost the review position");
         assert!(gpui_support::bounds(cx, "view-offer").is_none());
         let before = view.read_with(cx, |app, _| app.tabs()[0].updates);
         view.update(cx, |app, cx| app.reload(cx));

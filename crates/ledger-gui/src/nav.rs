@@ -215,11 +215,13 @@ impl Section {
 ///   2. back() then forward() returns to the same route (and vice versa);
 ///      either does nothing when its list is empty.
 ///   3. can_back/can_forward say whether back/forward would move.
+///   4. Each history entry remembers the vertical position at departure.
+///      Two visits to the same page can have different positions.
 /// ```
 /// Back/forward history.
 pub struct Nav {
-    back: Vec<Route>,
-    forward: Vec<Route>,
+    back: Vec<(Route, f32)>,
+    forward: Vec<(Route, f32)>,
     pub current: Route,
 }
 
@@ -233,8 +235,13 @@ impl Nav {
     }
 
     pub fn go(&mut self, to: Route) {
+        self.go_from(to, 0.);
+    }
+
+    pub(crate) fn go_from(&mut self, to: Route, y: f32) {
         if to != self.current {
-            self.back.push(std::mem::replace(&mut self.current, to));
+            self.back
+                .push((std::mem::replace(&mut self.current, to), y));
             self.forward.clear();
         }
     }
@@ -248,14 +255,27 @@ impl Nav {
     }
 
     pub fn back(&mut self) {
-        if let Some(r) = self.back.pop() {
-            self.forward.push(std::mem::replace(&mut self.current, r));
-        }
+        self.back_from(0.);
+    }
+
+    pub(crate) fn back_from(&mut self, y: f32) -> f32 {
+        let Some((r, at)) = self.back.pop() else {
+            return y;
+        };
+        self.forward
+            .push((std::mem::replace(&mut self.current, r), y));
+        at
     }
 
     pub fn forward(&mut self) {
-        if let Some(r) = self.forward.pop() {
-            self.back.push(std::mem::replace(&mut self.current, r));
-        }
+        self.forward_from(0.);
+    }
+
+    pub(crate) fn forward_from(&mut self, y: f32) -> f32 {
+        let Some((r, at)) = self.forward.pop() else {
+            return y;
+        };
+        self.back.push((std::mem::replace(&mut self.current, r), y));
+        at
     }
 }

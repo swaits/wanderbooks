@@ -180,6 +180,7 @@ impl Tab {
                     if self.company.loaded(&b, &mut self.nav, &mut self.pages) {
                         self.suggestion = None;
                         self.last_show = None;
+                        self.scroll.set_offset(gpui::point(px(0.), px(0.)));
                     }
                     self.books = Some(b);
                     self.error = None;
@@ -241,7 +242,11 @@ impl Tab {
                 ..Default::default()
             };
         }
-        self.nav.go(s.route);
+        self.go(s.route);
+    }
+
+    fn go(&mut self, route: Route) {
+        self.nav.go_from(route, self.scroll.offset().y.into());
         self.scroll.set_offset(gpui::point(px(0.), px(0.)));
     }
 
@@ -1108,8 +1113,7 @@ impl WbApp {
     /// Go to `r` in the front tab (pages call this from their links).
     pub fn go(&mut self, r: Route, cx: &mut Context<Self>) {
         if let Some(t) = self.tab_mut() {
-            t.nav.go(r);
-            t.scroll.set_offset(gpui::point(px(0.0), px(0.0)));
+            t.go(r);
             cx.notify();
         }
     }
@@ -1178,8 +1182,8 @@ impl WbApp {
         if let Some(t) = self.tab_mut()
             && t.nav.can_back()
         {
-            t.nav.back();
-            t.scroll.set_offset(gpui::point(px(0.), px(0.)));
+            let y = t.nav.back_from(t.scroll.offset().y.into());
+            t.scroll.set_offset(gpui::point(px(0.), px(y)));
             cx.notify();
         }
     }
@@ -1191,8 +1195,8 @@ impl WbApp {
         if let Some(t) = self.tab_mut()
             && t.nav.can_forward()
         {
-            t.nav.forward();
-            t.scroll.set_offset(gpui::point(px(0.), px(0.)));
+            let y = t.nav.forward_from(t.scroll.offset().y.into());
+            t.scroll.set_offset(gpui::point(px(0.), px(y)));
             cx.notify();
         }
     }

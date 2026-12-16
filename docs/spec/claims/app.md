@@ -254,7 +254,8 @@ server.
 refresh the figures in place. An assistant's `books.show` offers a View button
 in the requested company's tab. It leaves the active tab, page, filters, scroll
 position and history alone. The latest valid suggestion replaces the previous
-one. View opens it through normal navigation so Back works. Dismissal or a
+one. View uses normal navigation. Back and Forward restore each visit’s
+scroll position within the company tab. Dismissal or a
 change of company clears it. Reloading keeps a dismissed or opened suggestion closed.
 *Enforced:* `ledger_gui::data::Loader`, `ledger_gui::ui::app::Tab` (`pump`,
 `offer`, `show`) and `ledger_gui::show::resolve`.

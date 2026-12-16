@@ -350,5 +350,6 @@ matching entry IDs with `limit`/`offset` applied after filtering
 No status moved and the floor stands. A grouped member-paid item on the
 Overview has a "Review N entries" expander listing each entry still unlinked
 from `ledger_package::find_with_entries`. Open an entry to see its receipt.
-Back keeps the list expanded. The account link and Ask assistant are unchanged
+Back keeps the list expanded and restores the page’s scroll position.
+The account link and Ask assistant are unchanged
 (`ledger-gui` `ui::tests::a_grouped_attention_item_opens_each_entry`).

@@ -685,7 +685,6 @@ fn the_state_is_the_servers_until_known_and_the_chip_opens_connect_which_revokes
     let s = view.read_with(cx, |v, _| v.status_of(0));
     assert_eq!(s.link, Link::Connected);
     assert_eq!(s.word(), "Claude Code connected");
-    assert_eq!(s.detail(), "Posted an entry, 10 seconds ago");
     assert!(drawn(cx, "assistant-chip"));
     // A pending answer is never a guess: no web card, nothing asked.
     assert!(!drawn(cx, "web-prompt"));

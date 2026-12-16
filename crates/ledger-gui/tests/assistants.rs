@@ -471,7 +471,6 @@ fn each_state_is_read_from_the_servers_answer_and_is_the_companys_own(
     assert_eq!(links(&view, cx), [Link::None, Link::None]);
     let a = view.read_with(cx, |app, _| app.status_of(0));
     assert_eq!(a.word(), "No assistant connected");
-    assert_eq!(a.detail(), "Connect an assistant");
     assert!(gpui_support::a11y_tree(cx).has_label("No assistant connected"));
 
     // One connected to alpha, idle: its name, and the last thing done.
@@ -494,7 +493,6 @@ fn each_state_is_read_from_the_servers_answer_and_is_the_companys_own(
     let a = view.read_with(cx, |app, _| app.status_of(0));
     assert_eq!(a.word(), "Claude Code connected");
     assert!(gpui_support::bounds(cx, "working-arc").is_none());
-    assert_eq!(a.detail(), "Posted an entry, 10 seconds ago");
     assert!(gpui_support::a11y_tree(cx).has_label("Claude Code connected"));
 
     // A call running: working.
@@ -513,7 +511,6 @@ fn each_state_is_read_from_the_servers_answer_and_is_the_companys_own(
     let a = view.read_with(cx, |app, _| app.status_of(0));
     assert_eq!(a.word(), "Claude Code is working");
     gpui_support::require_bounds(cx, "working-arc");
-    assert_eq!(a.detail(), "Last: posted an entry, 10 seconds ago");
 
     // Two programs on one company.
     owner.answer(roster(
@@ -527,6 +524,138 @@ fn each_state_is_read_from_the_servers_answer_and_is_the_companys_own(
     assert_eq!(
         view.read_with(cx, |app, _| app.status_of(0).word()),
         "Claude Code and Codex connected"
+    );
+}
+
+/// WB-assist-1: the top bar's assistant control is one 32x32 icon, in one
+/// place, whatever the state, the assistant's name, its last action or the
+/// width; only the working state moves, and nothing moves at idle.
+#[cfg(feature = "gpui-tests")]
+#[gpui::test]
+fn the_assistant_button_is_one_icon_that_stays_put_in_every_state_name_and_width(
+    cx: &mut gpui::TestAppContext,
+) {
+    use gpui::{Bounds, Pixels, px};
+
+    let w = World::new(&[("alpha", "Wanderland Labs")]);
+    let owner = Fake::new();
+    let (view, cx) = start(cx, &w, &["alpha"], &owner);
+    gpui_owner::pump_until(&view, cx, "server up", |app| app.serving().is_up());
+    let long = "an-extremely-long-assistant-program-name-that-goes-on-and-on-forever";
+    let one = |name: &str, running, last| {
+        roster(
+            vec![session("alpha", "agent", name, running, last)],
+            vec![token("alpha", "agent")],
+        )
+    };
+    // (answer, words, mark that must be drawn, working arc drawn)
+    let known = [
+        (roster(vec![], vec![]), "No assistant connected", None, false),
+        (
+            one("claude-code", 0, Some("books.post_entry")),
+            "Claude Code connected",
+            None,
+            false,
+        ),
+        (
+            one("claude-code", 1, Some("books.backup")),
+            "Claude Code is working",
+            None,
+            true,
+        ),
+        (one(long, 0, None), &format!("{long} connected"), None, false),
+        (one(long, 1, Some("books.backup")), &format!("{long} is working"), None, true),
+        (
+            Err("the books server didn't answer".into()),
+            "Checking for assistants",
+            Some("assistant-checking"),
+            false,
+        ),
+    ];
+    let mut cases = 0;
+    let mut frames = Vec::new();
+    for (width, height) in [(360.0, 400.0), (820.0, 640.0), (1280.0, 800.0)] {
+        gpui_support::resize_scaled(cx, width, height, 1.0);
+        let mut first: Option<[Bounds<Pixels>; 3]> = None;
+        let mut tab: Option<Bounds<Pixels>> = None;
+        for (answer, words, mark, arc) in &known {
+            owner.answer(answer.clone());
+            refresh(&view, cx);
+            let still = [
+                gpui_support::require_bounds(cx, "assistant-chip"),
+                gpui_support::require_bounds(cx, "search"),
+                gpui_support::require_bounds(cx, "reload"),
+            ];
+            let chip = still[0];
+            assert_eq!(chip.size, gpui::size(px(32.0), px(32.0)), "{width} {words}");
+            let bar = gpui_support::require_bounds(cx, "top-bar");
+            assert_eq!(bar.size.height, px(52.0));
+            assert!(chip.top() >= bar.top() && chip.bottom() <= bar.bottom());
+            assert_eq!(chip.top() - bar.top(), px(9.0), "{width} {words}");
+            assert!(chip.right() <= px(width), "{width} {words}");
+            assert_eq!(*first.get_or_insert(still), still, "{width}: {words} moved");
+            if let Some(m) = gpui_support::bounds(cx, "tab-mark-0") {
+                assert_eq!(*tab.get_or_insert(m), m, "{width}: tab mark moved");
+            }
+            assert_eq!(
+                gpui_support::bounds(cx, "working-arc").is_some(),
+                *arc,
+                "{width} {words}: only work moves"
+            );
+            assert_eq!(
+                gpui_support::bounds(cx, "assistant-checking").is_some(),
+                *mark == Some("assistant-checking"),
+                "{width} {words}"
+            );
+            let tree = gpui_support::a11y_tree(cx);
+            let node = tree.by_element_id("assistant-chip").expect("chip in tree");
+            assert_eq!(node.label.as_deref(), Some(*words));
+            let said = node.description.clone().unwrap_or_default();
+            assert!(said.starts_with(*words), "{said}");
+            assert!(said.contains("Click to open Assistants"), "{said}");
+            for stale in ["ago", "Last", "Posted", "backup"] {
+                assert!(!said.contains(stale), "{width}: {said}");
+            }
+            cases += 1;
+        }
+        frames.push(first.unwrap());
+    }
+
+    // The server is gone: a mark of its own, in the same place.
+    *owner.exited.lock().unwrap() = Some("The books server stopped".into());
+    gpui_owner::pump_until(&view, cx, "exited noticed", |app| app.status_of(0).down);
+    for (i, (width, height)) in [(360.0, 400.0), (820.0, 640.0), (1280.0, 800.0)]
+        .into_iter()
+        .enumerate()
+    {
+        gpui_support::resize_scaled(cx, width, height, 1.0);
+        let chip = gpui_support::require_bounds(cx, "assistant-chip");
+        // The notice that says why sits above the bar and moves it down as a
+        // whole; the button does not move within the bar.
+        let bar = gpui_support::require_bounds(cx, "top-bar");
+        let was = frames[i][0];
+        assert_eq!(chip.size, was.size);
+        assert_eq!(chip.left(), was.left(), "{width}: down moved the chip");
+        assert_eq!(bar.size.height, px(52.0));
+        assert_eq!(chip.top() - bar.top(), px(9.0), "{width}: down moved the chip");
+        gpui_support::require_bounds(cx, "assistant-down");
+        assert!(gpui_support::bounds(cx, "assistant-checking").is_none());
+        assert!(gpui_support::bounds(cx, "working-arc").is_none());
+        let tree = gpui_support::a11y_tree(cx);
+        let said = tree
+            .by_element_id("assistant-chip")
+            .and_then(|n| n.description.clone())
+            .unwrap_or_default();
+        assert!(said.contains("Assistants can't connect now"), "{said}");
+        assert!(said.contains("Click to open Assistants"), "{said}");
+        cases += 1;
+    }
+    assert_eq!(cases, 3 * known.len() + 3);
+
+    gpui_support::click(cx, "assistant-chip");
+    assert_eq!(
+        gpui_support::route(&view, cx),
+        ledger_gui::nav::Route::Connect
     );
 }
 

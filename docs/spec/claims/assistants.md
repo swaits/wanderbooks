@@ -19,9 +19,13 @@ books server has not answered lately (starting, gone, slow, or none). The
 state comes from the server's sessions request, never from anything the
 window did. A tab carries the shape (plugs apart, plugs together, a turning
 arc: three silhouettes, so it reads without colour) with the words in its
-hover; the front company's state is said in words once, at the right of the
-top bar, with the last thing done in words ("Posted an entry, 10 seconds
-ago"). The sidebar's links are not given up for it: they all fit at 1479x519
+hover; the front company's state is one icon at the right of the top bar: a
+32x32 button, with no text, in the same place at every width, state, program
+name and last action, so nothing beside it moves. It is still while idle,
+disconnected, checking (an hourglass) or down (a warning mark); only the
+working arc turns. Its tooltip and accessible description name the program,
+say the state and say how to open Assistants, without the last thing done or
+how long ago (that stays on the Assistants page and the tab's hover). The sidebar's links are not given up for it: they all fit at 1479x519
 (`tests/sidenav.rs`). Asking is off the UI thread, one request at a time, at
 most every 2 seconds; an answer older than 15 seconds is not believed; a
 server that is slow or gone is "not known" and no frame waits for it. What an

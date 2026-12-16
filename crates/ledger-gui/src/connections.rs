@@ -140,33 +140,6 @@ impl Status {
         self.assistants.iter().filter(|a| a.running > 0).count()
     }
 
-    /// The last thing any connected assistant did, in words, and when:
-    /// "posted an entry, 10 seconds ago". None when none has done anything.
-    pub fn last_thing(&self) -> Option<String> {
-        self.assistants
-            .iter()
-            .filter_map(|a| a.last.as_ref())
-            .max_by_key(|l| parse_time(&l.at))
-            .map(|l| did(l, self.now))
-    }
-
-    /// The second line under the state: the last thing done and when, else
-    /// what to do about there being no assistant.
-    pub fn detail(&self) -> String {
-        match self.link {
-            Link::Unknown => String::new(),
-            Link::None => "Connect an assistant".to_string(),
-            Link::Connected => self
-                .last_thing()
-                .map(|l| capitalize(&l))
-                .unwrap_or_else(|| "Nothing done yet".to_string()),
-            Link::Working => self
-                .last_thing()
-                .map(|l| format!("Last: {l}"))
-                .unwrap_or_else(|| "On its first call".to_string()),
-        }
-    }
-
     /// The whole of it as one hover text, for the tab and the slot: the
     /// state, then what each connected assistant is.
     pub fn hover(&self) -> String {
@@ -382,14 +355,6 @@ pub fn ago(then: Option<DateTime<Utc>>, now: DateTime<Utc>) -> String {
         60..=3599 => unit(s / 60, "minute"),
         3600..=86399 => unit(s / 3600, "hour"),
         _ => unit(s / 86400, "day"),
-    }
-}
-
-fn capitalize(s: &str) -> String {
-    let mut c = s.chars();
-    match c.next() {
-        Some(f) => f.to_uppercase().collect::<String>() + c.as_str(),
-        None => String::new(),
     }
 }
 

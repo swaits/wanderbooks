@@ -544,89 +544,51 @@ impl WbApp {
         cx.notify();
     }
 
-    /// The front company's state in the top bar: its shape and words; a
+    /// The front company's state in the top bar: one icon in a button of
+    /// one size, whatever the state, the name or the width (WB-assist-1); a
     /// click opens the Connect page. Nothing in a window with no server.
-    pub(super) fn assistant_chip(
-        &self,
-        p: &Palette,
-        width: f32,
-        cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
-        let wide = width >= 760.;
+    pub(super) fn assistant_chip(&self, p: &Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
         let s = self.status_of(self.active);
         if !s.serves {
             return None;
         }
-        let known = s.link != Link::Unknown;
         let hover = p.hover;
-        let tip = if known {
-            format!("{}\nClick to connect or manage", s.hover())
-        } else if s.down {
-            "Assistants can't connect now: see the notice at the top of the window".into()
-        } else {
-            "Asking the books server who is connected".to_string()
+        let tip = format!(
+            "{}{}\nClick to open Assistants",
+            s.word(),
+            if s.link == Link::Unknown && s.down {
+                ". See the notice at the top of the window."
+            } else {
+                ""
+            }
+        );
+        let icon = match (s.link, s.down) {
+            (Link::Unknown, true) => kit::icon(icon::WARNING, 18.0, p.warning)
+                .debug_selector(|| "assistant-down".to_string())
+                .into_any_element(),
+            (Link::Unknown, false) => kit::icon(icon::HOURGLASS, 18.0, p.faint)
+                .debug_selector(|| "assistant-checking".to_string())
+                .into_any_element(),
+            (link, _) => mark(link, 18.0, p),
         };
-        let detail = s.detail();
-        let word_color = if !known && s.down { p.warning } else { p.text };
         Some(
             div()
                 .id("assistant-chip")
                 .debug_selector(|| "assistant-chip".to_string())
                 .role(Role::Button)
                 .aria_label(SharedString::from(s.word()))
-                .aria_description(SharedString::from(tip))
+                .aria_description(SharedString::from(tip.clone()))
+                .tooltip(super::navigation::text_tooltip(tip, *p))
                 .flex_shrink_0()
-                .max_w(px(if wide { 272.0 } else { 196.0 }))
-                .h(px(32.0))
-                .px(px(6.0))
-                .rounded(px(8.0))
+                .size(px(32.0))
+                .rounded(px(6.0))
                 .flex()
-                .flex_row()
                 .items_center()
-                .gap(px(8.0))
+                .justify_center()
                 .cursor_pointer()
                 .hover(move |st| st.bg(hover))
                 .on_click(cx.listener(|this, _, _, cx| this.go(crate::nav::Route::Connect, cx)))
-                .child(mark(s.link, 18.0, p))
-                .when(width >= 560., |el| {
-                    el.child(
-                        div()
-                            .min_w(px(0.0))
-                            .flex()
-                            .flex_col()
-                            .child(
-                                div()
-                                    .whitespace_nowrap()
-                                    .overflow_x_hidden()
-                                    .text_size(px(if known { 13.0 } else { 12.5 }))
-                                    .font_weight(if known {
-                                        FontWeight::SEMIBOLD
-                                    } else {
-                                        FontWeight::NORMAL
-                                    })
-                                    .text_color(word_color)
-                                    .child(if known {
-                                        s.word()
-                                    } else {
-                                        format!("{}…", s.word())
-                                    }),
-                            )
-                            .when(wide && known && !detail.is_empty(), |d| {
-                                d.child(
-                                    div()
-                                        .whitespace_nowrap()
-                                        .overflow_x_hidden()
-                                        .text_size(px(11.5))
-                                        .text_color(if s.link == Link::None {
-                                            p.accent
-                                        } else {
-                                            p.muted
-                                        })
-                                        .child(detail),
-                                )
-                            }),
-                    )
-                })
+                .child(icon)
                 .into_any_element(),
         )
     }
@@ -641,6 +603,11 @@ impl WbApp {
                 .role(Role::Image)
                 .aria_label(SharedString::from(s.hover()))
                 .tooltip(super::navigation::text_tooltip(s.hover(), *p))
+                .size(px(14.0))
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .justify_center()
                 .child(mark(s.link, 14.0, p))
                 .into_any_element()
         })

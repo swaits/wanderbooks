@@ -156,8 +156,13 @@ settings-and-conventions section says how to use them.
   about itself: self-reported, never checked, written to the call's access
   record (`books.access_log` shows it as `agent`) and used for nothing
   else. `drafts` lists the first ten drafts waiting on their evidence;
-  `reconciliation` the accounts reconciled to statements and which are
-  behind or never reconciled; `needs_attention` the twelve most urgent
+  `reconciliation` splits the reconcilable accounts (cash, cards, and
+  statement-bearing liabilities per `ledger_store::reconcilable`) by
+  statement status: `tracked` means a statement has been recorded (not
+  necessarily reconciled), `never_reconciled` means no statement is on
+  file, and `behind` lists `tracked` accounts currently due for
+  reconciliation through last month's end (use `books.reconciliations`
+  for actual completion); `needs_attention` the twelve most urgent
   items (problems first) with every item counted by kind: the same list
   the viewer draws, from one function (`ledger_package::attention`).
   When more follow, `needs_attention.next_offset` says where, counted from
@@ -1076,8 +1081,12 @@ written"; every read works as ever. No tool can give the go-ahead.
   movement. An account the entries touched whose net movement is zero is
   listed under `zero_net_accounts` rather than dropped silently.
   `drafts_by_state` counts the open drafts; `reconciliation_tracked` and
-  `never_reconciled` split the cash and card accounts (`books.cash_accounts`)
-  by whether a statement was ever recorded for them. Each entry's
+  `never_reconciled` split the reconcilable accounts (cash, cards, and
+  statement-bearing liabilities per `ledger_store::reconcilable`) by
+  whether a statement was ever recorded (`reconciliation_tracked` means
+  statement recorded, not necessarily reconciled; `never_reconciled`
+  means no statement on file; use `books.reconciliations` for actual
+  completion). Each entry's
   `receipt_required` is the engine's one decision
   (`ledger_core::evidence::requirement`): a document's entry, a close, a
   depreciation run and a reversal need none of their own.

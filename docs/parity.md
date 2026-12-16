@@ -318,3 +318,13 @@ The count includes damage to files and the database. Passing
 (`docs/mcp-interface.md`, "The Needs attention nudge"; `ledger-cli`
 `tests/agent_surface.rs`). `books.show` offers a View button and only when
 the human asks; no step or text sends an agent to it after a post.
+
+## MCP: Consistent reconciliation tracking across start and digest (2026-12-15)
+
+No semantic feature changed, so no status moved and the floor stands.
+`books.start` and `books.digest` share one helper over
+`ledger_store::reconcilable` to split cash, card, and statement-bearing
+liability accounts by whether a statement is on file (`tracked` /
+`reconciliation_tracked` vs `never_reconciled`), keeping `behind` for
+tracked accounts that are due and leaving `unreconciled_accounts` and
+Needs attention unchanged (`ledger-cli` `tests/agent_surface.rs`).

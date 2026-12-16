@@ -2197,11 +2197,12 @@ pub struct DigestOut {
     /// How many drafts are open, by state (`building`,
     /// `awaiting_evidence`).
     pub drafts_by_state: std::collections::BTreeMap<String, u64>,
-    /// Cash and card accounts (books.cash_accounts) that have a statement
-    /// recorded, by code.
+    /// Reconcilable accounts (cash, cards, and statement-bearing
+    /// liabilities) with a statement recorded, by code (not necessarily
+    /// reconciled; use `books.reconciliations` for actual completion).
     pub reconciliation_tracked: Vec<String>,
-    /// Cash and card accounts with no statement ever recorded, by code:
-    /// reconciliation has not started for them.
+    /// Cash and card accounts with no statement on file, by code (use
+    /// `books.reconciliations` for actual completion).
     pub never_reconciled: Vec<String>,
     /// Entries posted in the period, newest first.
     pub entries: Vec<DigestEntry>,

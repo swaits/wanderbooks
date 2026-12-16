@@ -899,6 +899,36 @@ impl BooksServer {
         Ok(out)
     }
 
+    /// Split reconcilable accounts (`ledger_store::reconcilable`: cash,
+    /// cards, and statement-bearing liabilities) into
+    /// `(tracked, never_reconciled)` codes, sorted: `tracked` has at
+    /// least one statement recorded (not necessarily reconciled),
+    /// `never_reconciled` has none. Use `books.reconciliations` for
+    /// actual completion.
+    pub(super) fn reconciliation_tracking(
+        &self,
+        store: &Store,
+    ) -> Result<(Vec<String>, Vec<String>), String> {
+        use ledger_store::reconcilable;
+        let ledger = store.ledger();
+        let cash = reconcilable::cash_accounts(ledger, &self.settings().roles.cash);
+        let statements = store.statements(None).map_err(|e| e.to_string())?;
+        let with_statement: std::collections::BTreeSet<AccountId> =
+            statements.iter().map(|s| s.account_id).collect();
+        let (mut tracked, mut never) = (Vec::new(), Vec::new());
+        for id in reconcilable::reconcilable_accounts(ledger, &cash, &statements) {
+            let code = code_name(store, id).0;
+            if with_statement.contains(&id) {
+                tracked.push(code);
+            } else {
+                never.push(code);
+            }
+        }
+        tracked.sort();
+        never.sort();
+        Ok((tracked, never))
+    }
+
     /// The TIN vault's directory: `vault/` in the book's own folder in
     /// the data root.
     fn vault_dir(&self, store: &Store) -> std::path::PathBuf {

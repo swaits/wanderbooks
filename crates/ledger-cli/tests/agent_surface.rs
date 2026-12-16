@@ -864,3 +864,321 @@ fn walk_25(name: &str, long: &str) {
     assert_eq!(past["needs_attention"]["items"], json!([]));
     assert!(past["needs_attention"].get("next_offset").is_none());
 }
+
+fn post_lines(w: &mut common::Wire, date: &str, what: &str, lines: &[(&str, &str, &str)]) -> u64 {
+    let id = answer_of(&w.call(
+        "books.draft_entry",
+        json!({"date": date, "description": what, "no_party_reason": "test"}),
+    ))
+    .unwrap()["entry_id"]
+        .as_u64()
+        .unwrap();
+    for (account, side, amount) in lines {
+        answer_of(&w.call(
+            "books.add_line",
+            json!({"entry_id": id, "account": account, "side": side, "amount": amount}),
+        ))
+        .unwrap();
+    }
+    answer_of(&w.call(
+        "books.post_entry",
+        json!({"entry_id": id, "confirmed": true}),
+    ))
+    .unwrap();
+    id
+}
+
+fn file_statement(w: &mut common::Wire, account: &str, start: &str, end: &str, close: &str) -> u64 {
+    let upload = w.upload(
+        format!("{account} {end}").as_bytes(),
+        "statement.pdf",
+        "application/pdf",
+        "document",
+    );
+    let att = answer_of(&w.call(
+        "books.file_document",
+        json!({"category": "statement", "upload_id": upload, "link_to": []}),
+    ))
+    .unwrap()["attachment_id"]
+        .as_u64()
+        .unwrap();
+    answer_of(&w.call(
+        "books.record_statement",
+        json!({
+            "attachment_id": att,
+            "account": account,
+            "period_start": start,
+            "period_end": end,
+            "opening_balance": "0.00",
+            "closing_balance": close,
+        }),
+    ))
+    .unwrap();
+    att
+}
+
+fn assert_reconciliation_sync(
+    w: &mut common::Wire,
+    since: &str,
+    expected_tracked: &[&str],
+    expected_never: &[&str],
+    expected_behind: &[&str],
+    expected_due: &[&str],
+) {
+    let start = answer_of(&w.call("books.start", json!({}))).unwrap();
+    let digest = answer_of(&w.call("books.digest", json!({"since": since}))).unwrap();
+    assert_eq!(
+        start["reconciliation"]["tracked"],
+        json!(expected_tracked),
+        "start tracked: {start}"
+    );
+    assert_eq!(
+        digest["reconciliation_tracked"],
+        json!(expected_tracked),
+        "digest reconciliation_tracked: {digest}"
+    );
+    assert_eq!(
+        start["reconciliation"]["never_reconciled"],
+        json!(expected_never),
+        "start never_reconciled: {start}"
+    );
+    assert_eq!(
+        digest["never_reconciled"],
+        json!(expected_never),
+        "digest never_reconciled: {digest}"
+    );
+    assert_eq!(
+        start["reconciliation"]["behind"],
+        json!(expected_behind),
+        "start behind: {start}"
+    );
+    let due: Vec<&str> = digest["unreconciled_accounts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|a| a["code"].as_str().unwrap())
+        .collect();
+    assert_eq!(due, expected_due, "digest unreconciled_accounts: {digest}");
+    let reconcile_attention = start["needs_attention"]["counts"]
+        .get("reconcile")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    assert_eq!(
+        reconcile_attention as usize,
+        expected_due.len(),
+        "needs_attention reconcile count: {start}"
+    );
+}
+
+#[test]
+fn start_and_digest_agree_on_reconciliation_tracking() {
+    use chrono::Datelike as _;
+
+    let today = ledger_core::settings::today_in(None);
+    let curr_start = today.with_day(1).unwrap().to_string();
+    let curr_day = today.to_string();
+    let prev_end = today.with_day(1).unwrap().pred_opt().unwrap();
+    let prev_start = prev_end.with_day(1).unwrap().to_string();
+    let prev_end_s = prev_end.to_string();
+
+    let high_threshold = "[company]\nname = \"Surface Co\"\nfiscal_year_start = \"01-01\"\n\
+        [books]\nreceipt_threshold = \"1000000.00\"\n";
+
+    // 0 reconcilable accounts: no cash, no card, no stated liability.
+    let zero_books = Books::with("rec-zero", "USD", Some(high_threshold));
+    let mut wz = zero_books.session("rec-zero");
+    for (code, name, ty) in [
+        ("1500", "Equipment", "asset"),
+        ("3000", "Capital", "equity"),
+        ("6000", "Rent", "expense"),
+    ] {
+        answer_of(&wz.call(
+            "books.add_account",
+            json!({"code": code, "name": name, "account_type": ty}),
+        ))
+        .unwrap();
+    }
+    assert_reconciliation_sync(&mut wz, &prev_start, &[], &[], &[], &[]);
+
+    // 1 cash account with only current-month activity, no statement/reconciliation:
+    // never_reconciled in both, NOT tracked, NOT behind, NOT due, NO Needs attention.
+    let one_books = Books::with("rec-one", "USD", Some(high_threshold));
+    let mut w1 = one_books.session("rec-one");
+    chart(&mut w1);
+    post_lines(
+        &mut w1,
+        &curr_day,
+        "Current month deposit",
+        &[("1000", "debit", "100.00"), ("3000", "credit", "100.00")],
+    );
+    assert_reconciliation_sync(&mut w1, &prev_start, &[], &["1000"], &[], &[]);
+
+    // Many accounts: 2 cash (1000 current-only, 1010 prior-month due),
+    // 1 card (2050 prior-month due), 1 stated-to-be liability (2100 prior-month),
+    // 1 unstaged non-card liability (2200 prior-month).
+    let many_books = Books::with("rec-many", "USD", Some(high_threshold));
+    let mut wm = many_books.session("rec-many");
+    for (code, name, ty) in [
+        ("1000", "Main Checking", "asset"),
+        ("1010", "Reserve Savings", "asset"),
+        ("2050", "Company Card", "liability"),
+        ("2100", "Amex Platinum", "liability"),
+        ("2200", "Accounts Accrued", "liability"),
+        ("3000", "Capital", "equity"),
+        ("6000", "Rent", "expense"),
+    ] {
+        answer_of(&wm.call(
+            "books.add_account",
+            json!({"code": code, "name": name, "account_type": ty}),
+        ))
+        .unwrap();
+    }
+    let _e_1000 = post_lines(
+        &mut wm,
+        &curr_day,
+        "Current month cash",
+        &[("1000", "debit", "100.00"), ("3000", "credit", "100.00")],
+    );
+    let e_1010 = post_lines(
+        &mut wm,
+        &prev_end_s,
+        "Last month savings",
+        &[("1010", "debit", "200.00"), ("3000", "credit", "200.00")],
+    );
+    let e_2050 = post_lines(
+        &mut wm,
+        &prev_end_s,
+        "Last month card charge",
+        &[("6000", "debit", "40.00"), ("2050", "credit", "40.00")],
+    );
+    let e_2100 = post_lines(
+        &mut wm,
+        &prev_end_s,
+        "Last month Amex charge",
+        &[("6000", "debit", "25.00"), ("2100", "credit", "25.00")],
+    );
+    let _e_2200 = post_lines(
+        &mut wm,
+        &prev_end_s,
+        "Last month accrual",
+        &[("6000", "debit", "10.00"), ("2200", "credit", "10.00")],
+    );
+
+    // Before any statement: 1000, 1010, 2050 in never_reconciled; 1010 and 2050 due.
+    assert_reconciliation_sync(
+        &mut wm,
+        &prev_start,
+        &[],
+        &["1000", "1010", "2050"],
+        &[],
+        &["1010", "2050"],
+    );
+
+    // Record statements WITHOUT reconciliation for 1000 (current month, not due),
+    // 1010 (prior month, due), and 2100 (liability joins as tracked & due).
+    let _st_1000 = file_statement(&mut wm, "1000", &curr_start, &curr_day, "100.00");
+    let st_1010 = file_statement(&mut wm, "1010", &prev_start, &prev_end_s, "200.00");
+    let st_2100 = file_statement(&mut wm, "2100", &prev_start, &prev_end_s, "25.00");
+    assert_reconciliation_sync(
+        &mut wm,
+        &prev_start,
+        &["1000", "1010", "2100"],
+        &["2050"],
+        &["1010", "2100"],
+        &["1010", "2050", "2100"],
+    );
+
+    // Reconcile 1010 through last month; record 2050 statement without reconciliation.
+    answer_of(&wm.call(
+        "books.mark_cleared",
+        json!({"entry_id": e_1010, "line_index": 0, "cleared": true}),
+    ))
+    .unwrap();
+    answer_of(&wm.call(
+        "books.reconcile",
+        json!({"statement_attachment": st_1010, "confirmed": true}),
+    ))
+    .unwrap();
+    let st_2050 = file_statement(&mut wm, "2050", &prev_start, &prev_end_s, "40.00");
+    assert_reconciliation_sync(
+        &mut wm,
+        &prev_start,
+        &["1000", "1010", "2050", "2100"],
+        &[],
+        &["2050", "2100"],
+        &["2050", "2100"],
+    );
+
+    // Reconcile 2050 and 2100: nothing behind, nothing due, all 4 stay tracked.
+    for (entry, line, st) in [(e_2050, 1, st_2050), (e_2100, 1, st_2100)] {
+        answer_of(&wm.call(
+            "books.mark_cleared",
+            json!({"entry_id": entry, "line_index": line, "cleared": true}),
+        ))
+        .unwrap();
+        answer_of(&wm.call(
+            "books.reconcile",
+            json!({"statement_attachment": st, "confirmed": true}),
+        ))
+        .unwrap();
+    }
+    assert_reconciliation_sync(
+        &mut wm,
+        &prev_start,
+        &["1000", "1010", "2050", "2100"],
+        &[],
+        &[],
+        &[],
+    );
+
+    // Schema descriptions explain statement-recorded tracking vs books.reconciliations.
+    let tools = wm.rpc("tools/list", json!({}))["result"]["tools"].clone();
+    let find_tool = |name: &str| {
+        tools
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["name"] == name)
+            .unwrap()
+            .clone()
+    };
+    let start_schema = find_tool("books.start")["outputSchema"].to_string();
+    assert!(
+        start_schema.contains("books.reconciliations") && start_schema.contains("statement"),
+        "books.start schema should clarify statement tracking and books.reconciliations: {start_schema}"
+    );
+    let digest_schema = find_tool("books.digest")["outputSchema"].to_string();
+    assert!(
+        digest_schema.contains("books.reconciliations") && digest_schema.contains("statement"),
+        "books.digest schema should clarify statement tracking and books.reconciliations: {digest_schema}"
+    );
+}
+
+#[test]
+fn start_fits_8_kib_when_all_accounts_are_never_reconciled() {
+    let codes: Vec<_> = (0..180)
+        .map(|i| format!("bank-{i:03}-{}", "x".repeat(40)))
+        .collect();
+    let settings = SETTINGS.replace("[\"1000\"]", &json!(codes).to_string());
+    let books = Books::with("all-never-rec", "USD", Some(&settings));
+    let mut w = books.session("all-never-rec");
+    for code in &codes {
+        answer_of(&w.call(
+            "books.add_account",
+            json!({"code": code, "name": code, "account_type": "asset"}),
+        ))
+        .unwrap();
+    }
+    let raw = w.call("books.start", json!({}));
+    let bytes = raw["result"]["content"][0]["text"].as_str().unwrap().len();
+    assert!(bytes <= 8 * 1024, "books.start is {bytes} bytes");
+    let body = answer_of(&raw).unwrap();
+    assert_eq!(body["reconciliation"]["tracked"], json!([]));
+    assert_eq!(body["reconciliation"]["never_reconciled"], json!([]));
+    assert_eq!(body["reconciliation"]["behind"], json!([]));
+    let truncated = body["truncated"].to_string();
+    assert!(
+        truncated.contains("reconciliation: 180 accounts (books.chart, books.reconciliations)"),
+        "expected reconciliation truncation notice: {truncated}"
+    );
+}

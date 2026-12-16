@@ -313,14 +313,18 @@ pub struct StartDraftsOut {
     pub awaiting_evidence: Vec<StartDraftOut>,
 }
 
-/// Where reconciliation stands.
+/// Where reconciliation stands (by statement status; use
+/// `books.reconciliations` for actual completion).
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct StartReconciliationOut {
-    /// The accounts reconciled to statements (codes).
+    /// Reconcilable accounts (cash, cards, and statement-bearing
+    /// liabilities) with a statement recorded, by code (not necessarily
+    /// reconciled; use `books.reconciliations` for actual completion).
     pub tracked: Vec<String>,
-    /// Of those, never reconciled.
+    /// Cash and card accounts with no statement on file, by code.
     pub never_reconciled: Vec<String>,
-    /// Of those, reconciled but behind.
+    /// Tracked accounts (statement recorded) currently due for
+    /// reconciliation through last month's end, by code.
     pub behind: Vec<String>,
 }
 
@@ -1148,27 +1152,22 @@ impl BooksServer {
                 awaiting_evidence: awaiting,
             }
         };
-        // Reconciliation: the accounts reconciled to statements, and which
-        // are behind or never reconciled (the attention list's own rule).
+        // Reconciliation: split reconcilable accounts by whether a statement
+        // is on file, and list tracked accounts that are due.
         let reconciliation = {
-            use ledger_store::reconcilable;
-            let cash = reconcilable::cash_accounts(ledger, &cfg.roles.cash);
-            let statements = store.statements(None).unwrap_or_default();
-            let tracked = reconcilable::reconcilable_accounts(ledger, &cash, &statements)
+            let (tracked, never_reconciled) =
+                self.reconciliation_tracking(store).unwrap_or_default();
+            let mut behind: Vec<String> = self
+                .unreconciled_accounts(store, today)
+                .unwrap_or_default()
                 .into_iter()
-                .map(|id| code_name(store, id).0)
+                .filter(|u| tracked.binary_search(&u.code).is_ok())
+                .map(|u| u.code)
                 .collect();
-            let (mut never, mut behind) = (Vec::new(), Vec::new());
-            for u in self.unreconciled_accounts(store, today).unwrap_or_default() {
-                if u.reconciled_through.is_some() {
-                    behind.push(u.code);
-                } else {
-                    never.push(u.code);
-                }
-            }
+            behind.sort();
             StartReconciliationOut {
                 tracked,
-                never_reconciled: never,
+                never_reconciled,
                 behind,
             }
         };
@@ -1384,10 +1383,11 @@ impl BooksServer {
         }
         // A large chart can fill the answer by itself. Preserve a way to
         // discover the omitted accounts and keep at least one queue item.
-        if size(&out) > START_MAX && !out.reconciliation.tracked.is_empty() {
+        let rec_count =
+            out.reconciliation.tracked.len() + out.reconciliation.never_reconciled.len();
+        if size(&out) > START_MAX && rec_count > 0 {
             out.truncated.push(format!(
-                "reconciliation: {} accounts (books.chart, books.reconciliations)",
-                out.reconciliation.tracked.len()
+                "reconciliation: {rec_count} accounts (books.chart, books.reconciliations)"
             ));
             out.reconciliation.tracked.clear();
             out.reconciliation.never_reconciled.clear();

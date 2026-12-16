@@ -910,23 +910,7 @@ impl BooksServer {
                 .entry(e.draft_state().key().to_string())
                 .or_insert(0u64) += 1;
         }
-        let with_statement: std::collections::BTreeSet<AccountId> = store
-            .statements(None)
-            .map_err(|e| e.to_string())?
-            .iter()
-            .map(|s| s.account_id)
-            .collect();
-        let (mut reconciliation_tracked, mut never_reconciled) = (Vec::new(), Vec::new());
-        for id in ledger_store::reconcilable::cash_accounts(ledger, &self.settings().roles.cash) {
-            let code = code_name(&store, id).0;
-            if with_statement.contains(&id) {
-                reconciliation_tracked.push(code);
-            } else {
-                never_reconciled.push(code);
-            }
-        }
-        reconciliation_tracked.sort();
-        never_reconciled.sort();
+        let (reconciliation_tracked, never_reconciled) = self.reconciliation_tracking(&store)?;
         Ok(Json(DigestOut {
             since_seq: p.since_seq,
             head_seq: store.head().0,

@@ -298,10 +298,15 @@ passphrase set-up has run on Windows or macOS, and the window part has no golden
 | The backups can be protected with a passphrase, off by default, and a backup can be saved as one file | GnuCash and QBO export files are not sealed; a sealed archive with a passphrase is the usual cross-check | partial | WB-backup-7, WB-backup-8; `ledger-store` `tests/backup.rs` (`a_wrong_passphrase_never_yields_books_and_is_told_from_damage`, `a_single_file_holds_the_same_backup_plain_or_sealed`), `tests/backup_props.rs` (`a_wrong_passphrase_never_yields_books`) |
 
 Backup verification still replays the journal and builds the full database.
-The database now commits its schema and missing rows together, including
-on the last backup at close. A failed replay leaves the previous rows and
-journal position together (`ledger-store` `tests/spec_store.rs`,
-`failed_catch_up_rolls_back_the_whole_suffix`). The floor is unchanged.
+The last backup at close creates an empty database for verification,
+then commits the replayed rows together. A failed replay preserves the
+previous rows and journal position, including during call recovery.
+A rebuild is refused while a write is pending. Each
+damaged database is kept separately (`ledger-store` `tests/spec_store.rs`,
+`failed_catch_up_rolls_back_the_whole_suffix`,
+`successive_repairs_preserve_each_damaged_database` and `tests/calls.rs`,
+`a_cancelled_rebuild_preserves_the_live_database_and_open_call`). The floor
+is unchanged.
 
 ## MCP: Needs attention is worked, the viewer stays put (2026-12-15)
 

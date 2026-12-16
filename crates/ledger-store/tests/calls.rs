@@ -582,6 +582,44 @@ fn a_call_cannot_begin_inside_another_or_after_a_failed_close() {
 }
 
 #[test]
+fn a_cancelled_rebuild_preserves_the_live_database_and_open_call() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut s = books(tmp.path());
+    let before = s.head();
+    s.begin_call(id("key-cancel-rebuild")).unwrap();
+    {
+        let _stop = ledger_store::cancel::scope(std::sync::Arc::new(
+            std::sync::atomic::AtomicBool::new(true),
+        ));
+        assert!(matches!(s.rebuild(), Err(StoreError::Cancelled)));
+    }
+    s.close_call(CallEnd::Failed("cancelled")).unwrap();
+    s.verify().unwrap();
+    assert_eq!(s.head(), before);
+    drop(s);
+    Store::open(tmp.path()).unwrap().verify().unwrap();
+    assert!(!std::fs::read_dir(tmp.path()).unwrap().any(|entry| {
+        entry
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .contains(".corrupt.")
+    }));
+}
+
+#[test]
+fn a_rebuild_cannot_replace_a_calls_uncommitted_rows() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut s = books(tmp.path());
+    s.begin_call(id("key-rebuild-open")).unwrap();
+    draft(&mut s, "Pending");
+    let refused = s.rebuild();
+    s.close_call(CallEnd::Done("{}")).unwrap();
+    s.verify().unwrap();
+    assert!(matches!(refused, Err(StoreError::CallRefused(_))));
+}
+
+#[test]
 fn a_call_that_rebuilds_the_projection_still_commits() {
     // books.verify heals a drifted projection by rebuilding it, and is a
     // call like any other: its transaction moves to the new database.
@@ -610,6 +648,15 @@ fn a_closing_line_on_disk_but_sqlite_failing_is_a_call_that_counts() {
     let closing_seq = lines_of(tmp.path()).last().unwrap().seq + 5;
     let db_file = tmp.path().join(s.database_file());
     let db = rusqlite::Connection::open(&db_file).unwrap();
+    let applied = |db: &rusqlite::Connection| -> String {
+        db.query_row(
+            "SELECT value FROM meta WHERE key='last_applied_seq'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap()
+    };
+    let before = applied(&db);
     db.execute_batch(&format!(
         "CREATE TRIGGER wb_test_refuses BEFORE UPDATE ON meta \
          WHEN NEW.key = 'last_applied_seq' AND CAST(NEW.value AS INTEGER) >= {closing_seq} \
@@ -641,10 +688,12 @@ fn a_closing_line_on_disk_but_sqlite_failing_is_a_call_that_counts() {
         Err(StoreError::CallRefused(_))
     ));
     drop(s);
-    rusqlite::Connection::open(&db_file)
-        .unwrap()
-        .execute_batch("DROP TRIGGER wb_test_refuses")
-        .unwrap();
+    // Both the original call and the failed recovery must roll back their
+    // projection, even though the closing line is safely in the journal.
+    let db = rusqlite::Connection::open(&db_file).unwrap();
+    assert_eq!(applied(&db), before);
+    db.execute_batch("DROP TRIGGER wb_test_refuses").unwrap();
+    drop(db);
     let s = Store::open(tmp.path()).unwrap();
     assert_eq!(
         s.ledger().get_entry(1).map(|e| e.description()),

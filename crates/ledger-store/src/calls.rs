@@ -813,6 +813,15 @@ impl Store {
         self.call.as_ref().is_some_and(|c| c.begun.is_some())
     }
 
+    fn ensure_writable(&self) -> Result<(), StoreError> {
+        if self.dangling {
+            return Err(StoreError::CallRefused(
+                "the last operation could not finish safely. Reopen the books before making more changes".into(),
+            ));
+        }
+        Ok(())
+    }
+
     /// Open a call: from here every line this store journals belongs to
     /// it, until [`Self::close_call`]. Journals nothing yet (the begin
     /// line comes with the first line); the projection's changes are held
@@ -822,16 +831,12 @@ impl Store {
     /// SCENARIOS:
     ///   1. IF the books haven't declared call_transactions: SHOULD
     ///      refuse (FormatUpgradePending), journaling nothing.
-    ///   2. IF a call is already open, or an earlier call's closing line
-    ///      couldn't be written: SHOULD refuse (CallRefused).
+    ///   2. IF a call is already open, or an earlier call or database
+    ///      rebuild could not finish safely: SHOULD refuse (CallRefused).
     /// ```
     pub fn begin_call(&mut self, id: CallId) -> Result<(), StoreError> {
         self.ensure_takes_calls()?;
-        if self.dangling {
-            return Err(StoreError::CallRefused(
-                "an earlier call's closing line couldn't be written: the books must be opened again before they take another".into(),
-            ));
-        }
+        self.ensure_writable()?;
         if self.call.is_some() {
             return Err(StoreError::CallRefused(
                 "a call is already open in these books".into(),
@@ -845,11 +850,7 @@ impl Store {
     /// Write the begin line of the open call, if it has none yet. Every
     /// append comes through here (`append_journal`).
     pub(super) fn begin_frame(&mut self) -> Result<(), StoreError> {
-        if self.dangling {
-            return Err(StoreError::CallRefused(
-                "an earlier call's closing line couldn't be written: the books must be opened again before they take another".into(),
-            ));
-        }
+        self.ensure_writable()?;
         let Some(call) = &self.call else {
             return Ok(());
         };
@@ -979,7 +980,7 @@ impl Store {
             super::replay_line_into_ledger(&mut ledger, &lines[i], self.base_currency)?;
         }
         self.ledger = ledger;
-        Self::catch_up(&self.conn, &lines, &released)
+        self.catch_up(&lines, &released)
     }
 
     /// At open: the journal's last call never closed. Journal an

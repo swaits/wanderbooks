@@ -503,8 +503,8 @@ pub struct Store {
     keys: calls::Keys,
     /// The books' id (calls::books_id_of), if they have one.
     books_id: Option<String>,
-    /// A call could not be finished: no write is taken until the books
-    /// are opened again (calls.rs, close_call).
+    /// A call or projection rebuild could not be finished. No write is
+    /// taken until the books are opened again.
     dangling: bool,
 }
 
@@ -590,8 +590,7 @@ impl Store {
         let lock = lock_books(data_dir)?;
         // New books: this version's own schema's file (db_file_for).
         let db_path = data_dir.join(db_file());
-        let mut conn = Self::open_conn(&db_path)?;
-        Self::prepare_projection(&mut conn, Some(base_currency), &[], &[])?;
+        let conn = Self::open_conn(&db_path, Some(base_currency))?;
         let mut store = Self {
             _lock: crate::lock::WriterLock::new(lock, data_dir.join(LOCK_FILE)),
             data_dir: data_dir.to_path_buf(),
@@ -731,8 +730,7 @@ impl Store {
         if let Some(why) = damage {
             // The projection is wrong. The journal is the source of truth,
             // so quarantine the database (for forensics) and rebuild.
-            let stamp = chrono::Utc::now().format("%Y%m%dT%H%M%SZ").to_string();
-            let quarantine = db_path.with_extension(format!("corrupt.{stamp}"));
+            let quarantine = Self::aside_path(&db_path, "corrupt")?;
             std::fs::rename(&db_path, &quarantine).map_err(StoreError::Io)?;
             // WAL/SHM are derived state; drop them so they can't contaminate
             // the rebuild.
@@ -744,13 +742,7 @@ impl Store {
             );
             fresh_db = true;
         }
-        let mut conn = Self::open_conn(&db_path)?;
-        Self::prepare_projection(
-            &mut conn,
-            fresh_db.then_some(base_currency),
-            &lines,
-            &released,
-        )?;
+        let conn = Self::open_conn(&db_path, fresh_db.then_some(base_currency))?;
         let mut store = Self {
             _lock: crate::lock::WriterLock::new(lock, data_dir.join(LOCK_FILE)),
             data_dir: data_dir.to_path_buf(),
@@ -766,6 +758,7 @@ impl Store {
             books_id,
             dangling: false,
         };
+        store.catch_up(&lines, &released)?;
         // A call that never closed (calls.rs, SCENARIO 1): on the record
         // before anything else is written, so the next call's lines are
         // never inside its frame.
@@ -825,11 +818,33 @@ impl Store {
         Currency::new(&code).ok()
     }
 
-    fn open_conn(db_path: &Path) -> Result<Connection, StoreError> {
-        let conn = Connection::open(db_path)?;
+    /// Under the books' writer lock, keep each damaged copy even if two
+    /// repairs have the same timestamp or the clock moves backwards.
+    fn aside_path(db: &Path, kind: &str) -> std::io::Result<PathBuf> {
+        let suffix = format!("{kind}.{}", chrono::Utc::now().format("%Y%m%dT%H%M%SZ"));
+        let mut path = db.with_extension(&suffix);
+        let mut n = 0;
+        while path.try_exists()? {
+            n += 1;
+            path = db.with_extension(format!("{suffix}.{n}"));
+        }
+        Ok(path)
+    }
+
+    fn open_conn(db_path: &Path, fresh: Option<Currency>) -> Result<Connection, StoreError> {
+        let mut conn = Connection::open(db_path)?;
         conn.execute_batch(
             "PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON;",
         )?;
+        // A fresh database needs a valid starting point even if catch-up
+        // stops halfway. On the next open it resumes at zero.
+        let tx = conn.transaction()?;
+        Self::migrate(&tx)?;
+        if let Some(currency) = fresh {
+            Self::write_meta(&tx, "base_currency", currency.code())?;
+            Self::write_meta(&tx, "last_applied_seq", "0")?;
+        }
+        tx.commit()?;
         Ok(conn)
     }
 
@@ -885,36 +900,12 @@ impl Store {
         Ok(())
     }
 
-    /// The journal is already durable. Commit the derived schema and its
-    /// missing rows together, including when proving a backup in a fresh
-    /// database. Per-line savepoints nest here instead of forcing a disk
-    /// sync for every line. An error or cancellation rolls back the batch.
-    fn prepare_projection(
-        conn: &mut Connection,
-        fresh: Option<Currency>,
-        lines: &[JournalLine],
-        released: &[usize],
-    ) -> Result<(), StoreError> {
-        let tx = conn.transaction()?;
-        Self::migrate(&tx)?;
-        if let Some(currency) = fresh {
-            Self::write_meta(&tx, "base_currency", currency.code())?;
-            Self::write_meta(&tx, "last_applied_seq", "0")?;
-        }
-        Self::catch_up(&tx, lines, released)?;
-        tx.commit()?;
-        Ok(())
-    }
-
-    /// Catch the projection up: apply to SQLite every line past
-    /// `last_applied_seq` (the ledger is already the replay of every line,
-    /// done in memory by [`Store::open`] before anything changed).
-    fn catch_up(
-        conn: &Connection,
-        lines: &[JournalLine],
-        released: &[usize],
-    ) -> Result<(), StoreError> {
-        let last_applied: u64 = conn
+    /// The journal is already durable. Commit all missing rows together,
+    /// including in a backup proof or recovery of a committed call. Each
+    /// line's savepoint nests here so the batch needs only one commit.
+    fn catch_up(&mut self, lines: &[JournalLine], released: &[usize]) -> Result<(), StoreError> {
+        let tx = self.conn.transaction()?;
+        let last_applied: u64 = tx
             .query_row(
                 "SELECT value FROM meta WHERE key='last_applied_seq'",
                 [],
@@ -923,8 +914,6 @@ impl Store {
             .optional()?
             .and_then(|s| s.parse().ok())
             .unwrap_or(0);
-        // The ledger is already their replay (Store::open): only the
-        // projection is caught up here.
         // Only the lines that count (calls.rs): a call that didn't commit
         // never reaches the projection.
         for line in released
@@ -933,8 +922,9 @@ impl Store {
             .filter(|l| l.seq > last_applied)
         {
             crate::cancel::check()?;
-            apply_line_to_sqlite(conn, line)?;
+            apply_line_to_sqlite(&tx, line)?;
         }
+        tx.commit()?;
         Ok(())
     }
 
@@ -6586,8 +6576,7 @@ impl Store {
     #[doc(hidden)]
     pub fn heal_drift(&mut self, why: String) -> Result<String, StoreError> {
         crate::cancel::check()?;
-        let stamp = chrono::Utc::now().format("%Y%m%dT%H%M%SZ").to_string();
-        let keep = self.db_path.with_extension(format!("mismatch.{stamp}"));
+        let keep = Self::aside_path(&self.db_path, "mismatch")?;
         std::fs::copy(&self.db_path, &keep)?;
         eprintln!(
             "wanderbooks: {why}; kept the old database as {} beside it and rebuilt from the journal",
@@ -6632,29 +6621,51 @@ impl Store {
     /// re-hydrate the live ledger. The answer to "what if SQLite corrupts":
     /// don't investigate — rebuild.
     pub fn rebuild(&mut self) -> Result<(), StoreError> {
+        // Replay excludes unfinished calls. Replacing their rows would
+        // lose the pending changes if the call then commits.
+        if self.call_has_lines() {
+            return Err(StoreError::CallRefused(
+                "finish the current write before rebuilding the database".into(),
+            ));
+        }
+        // Do the fallible, cancellable replay before disturbing the live
+        // database or an open call's savepoint.
+        let lines = read_and_verify_journal(self.journal.path())?;
+        let (released, _) = calls::gate_all(&lines)?;
+        let mut ledger = Ledger::new(self.base_currency);
+        for &i in &released {
+            crate::cancel::check()?;
+            replay_line_into_ledger(&mut ledger, &lines[i], self.base_currency)?;
+        }
+        crate::cancel::check()?;
+        crate::cancel::shielded(|| self.replace_projection(&lines, &released))?;
+        self.ledger = ledger;
+        Ok(())
+    }
+
+    fn replace_projection(
+        &mut self,
+        lines: &[JournalLine],
+        released: &[usize],
+    ) -> Result<(), StoreError> {
         let old = std::mem::replace(&mut self.conn, Connection::open_in_memory()?);
+        // A disk error during replacement requires a new open before a
+        // write can safely be accepted.
+        let was_dangling = std::mem::replace(&mut self.dangling, true);
         old.close().map_err(|(_, e)| StoreError::Rusqlite(e))?;
         std::fs::remove_file(&self.db_path)?;
         // WAL and SHM are derived state too; a stale WAL must not leak into
         // the rebuilt database.
         let _ = std::fs::remove_file(self.db_path.with_extension("db-wal"));
         let _ = std::fs::remove_file(self.db_path.with_extension("db-shm"));
-        self.conn = Self::open_conn(&self.db_path)?;
-        let lines = read_and_verify_journal(self.journal.path())?;
-        let (released, _) = calls::gate_all(&lines)?;
-        Self::prepare_projection(&mut self.conn, Some(self.base_currency), &lines, &released)?;
-        self.ledger = Ledger::new(self.base_currency);
-        for &i in &released {
-            crate::cancel::check()?;
-            replay_line_into_ledger(&mut self.ledger, &lines[i], self.base_currency)?;
-        }
-        // A call open now (the verification that heals is itself a call)
-        // keeps its projection transaction, on the new connection
-        // (calls.rs). It has written no line a rebuild would lose: it
-        // reads and rebuilds, nothing more.
+        self.conn = Self::open_conn(&self.db_path, Some(self.base_currency))?;
+        self.catch_up(lines, released)?;
+        // The verification that heals is itself a call. Restore its
+        // savepoint on the new connection.
         if self.call.is_some() {
             self.conn.execute_batch("SAVEPOINT call_tx")?;
         }
+        self.dangling = was_dangling;
         Ok(())
     }
 

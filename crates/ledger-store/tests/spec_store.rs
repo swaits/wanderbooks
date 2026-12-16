@@ -832,6 +832,25 @@ fn open_keeps_a_corrupt_database_aside_and_rebuilds() {
     );
 }
 
+/// Two successive repairs can have the same time stamp. Both original
+/// files must survive, even on systems where rename replaces its target.
+#[test]
+fn successive_repairs_preserve_each_damaged_database() {
+    let dir = test_dir("quarantine-again");
+    drop(books(&dir));
+    let journal = jbytes(&dir);
+    let originals = [b"damaged one", b"damaged two"];
+    for original in originals {
+        std::fs::write(dir.join(db_file()), original).unwrap();
+        Store::open(&dir).unwrap().verify().unwrap();
+    }
+    let files = tree(&dir);
+    for original in originals {
+        assert!(files.values().any(|bytes| bytes == original));
+    }
+    assert_eq!(jbytes(&dir), journal);
+}
+
 /// Oracle: Store::open SCENARIO 7 — a database behind the journal gets the
 /// rest applied.
 #[test]

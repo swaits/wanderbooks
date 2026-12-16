@@ -868,6 +868,52 @@ fn open_catches_up_a_database_behind_the_journal() {
     s.verify().unwrap();
 }
 
+/// A failure partway through catch-up must leave the old projection intact.
+/// The same journal must then suffice to recover the entire missing suffix.
+#[test]
+fn failed_catch_up_rolls_back_the_whole_suffix() {
+    let dir = test_dir("catch-up-rollback");
+    let db = dir.join(db_file());
+    let before = Store::create(&dir, Currency::USD).unwrap().head().0;
+    let old = std::fs::read(&db).unwrap();
+    let mut store = Store::open(&dir).unwrap();
+    store
+        .add_account("1000", "Cash", AccountType::Asset, None, false)
+        .unwrap();
+    store
+        .add_account("3000", "Capital", AccountType::Equity, None, false)
+        .unwrap();
+    let head = store.head();
+    drop(store);
+    let journal = jbytes(&dir);
+    remove_db(&dir);
+    std::fs::write(&db, old).unwrap();
+    let connect = || rusqlite::Connection::open(&db).unwrap();
+    connect()
+        .execute_batch(
+            "CREATE TRIGGER fail_replay BEFORE INSERT ON accounts WHEN NEW.code='3000'
+             BEGIN SELECT RAISE(ABORT,'injected replay failure'); END;",
+        )
+        .unwrap();
+    let err = Store::open(&dir).err().unwrap();
+    assert!(err.to_string().contains("injected replay failure"), "{err}");
+    let conn = connect();
+    let state: (u64, String) = conn
+        .query_row(
+            "SELECT (SELECT COUNT(*) FROM accounts), value FROM meta WHERE key='last_applied_seq'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(state, (0, before.to_string()));
+    conn.execute_batch("DROP TRIGGER fail_replay").unwrap();
+    drop(conn);
+    let store = Store::open(&dir).unwrap();
+    assert_eq!(store.head(), head);
+    store.verify().unwrap();
+    assert_eq!(jbytes(&dir), journal);
+}
+
 // ------------------------------------------------- journal::repair_torn_tail
 
 /// Oracle: repair_torn_tail SCENARIO 1 — a journal ending in a newline is

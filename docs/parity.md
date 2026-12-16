@@ -297,6 +297,12 @@ passphrase set-up has run on Windows or macOS, and the window part has no golden
 | A backup is a folder the person picks, made of files written once, complete when its manifest is in place; a restore previews first and restores only the head it previewed; a restore of any whole manifest is a prefix of the books; a destination only grows | QBO's "back up company" is one file on the vendor's servers; Xero's export is a copy; GnuCash keeps one file and a dated backup beside it | partial | WB-backup-1 to WB-backup-6, WB-backup-9, WB-backup-10; `ledger-store` `tests/backup.rs` (`a_backup_is_the_book_and_proves_whole`, `a_program_that_dies_at_any_write_leaves_what_proved_whole_before`, `two_programs_writing_one_destination_do_not_corrupt_it`), `tests/backup_props.rs` (`any_whole_manifest_restores_a_prefix_of_the_books`, `a_destination_only_grows`); `ledger-cli` `tests/backups.rs` |
 | The backups can be protected with a passphrase, off by default, and a backup can be saved as one file | GnuCash and QBO export files are not sealed; a sealed archive with a passphrase is the usual cross-check | partial | WB-backup-7, WB-backup-8; `ledger-store` `tests/backup.rs` (`a_wrong_passphrase_never_yields_books_and_is_told_from_damage`, `a_single_file_holds_the_same_backup_plain_or_sealed`), `tests/backup_props.rs` (`a_wrong_passphrase_never_yields_books`) |
 
+Backup verification still replays the journal and builds the full database.
+The database now commits its schema and missing rows together, including
+on the last backup at close. A failed replay leaves the previous rows and
+journal position together (`ledger-store` `tests/spec_store.rs`,
+`failed_catch_up_rolls_back_the_whole_suffix`). The floor is unchanged.
+
 ## MCP: Needs attention is worked, the viewer stays put (2026-12-15)
 
 No semantic feature changed, so no status moved and the floor stands. The

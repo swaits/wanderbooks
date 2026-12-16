@@ -590,10 +590,8 @@ impl Store {
         let lock = lock_books(data_dir)?;
         // New books: this version's own schema's file (db_file_for).
         let db_path = data_dir.join(db_file());
-        let conn = Self::open_conn(&db_path)?;
-        Self::migrate(&conn)?;
-        Self::write_meta(&conn, "base_currency", base_currency.code())?;
-        Self::write_meta(&conn, "last_applied_seq", "0")?;
+        let mut conn = Self::open_conn(&db_path)?;
+        Self::prepare_projection(&mut conn, Some(base_currency), &[], &[])?;
         let mut store = Self {
             _lock: crate::lock::WriterLock::new(lock, data_dir.join(LOCK_FILE)),
             data_dir: data_dir.to_path_buf(),
@@ -746,12 +744,13 @@ impl Store {
             );
             fresh_db = true;
         }
-        let conn = Self::open_conn(&db_path)?;
-        Self::migrate(&conn)?;
-        if fresh_db {
-            Self::write_meta(&conn, "base_currency", base_currency.code())?;
-            Self::write_meta(&conn, "last_applied_seq", "0")?;
-        }
+        let mut conn = Self::open_conn(&db_path)?;
+        Self::prepare_projection(
+            &mut conn,
+            fresh_db.then_some(base_currency),
+            &lines,
+            &released,
+        )?;
         let mut store = Self {
             _lock: crate::lock::WriterLock::new(lock, data_dir.join(LOCK_FILE)),
             data_dir: data_dir.to_path_buf(),
@@ -767,7 +766,6 @@ impl Store {
             books_id,
             dangling: false,
         };
-        store.catch_up(&lines, &released)?;
         // A call that never closed (calls.rs, SCENARIO 1): on the record
         // before anything else is written, so the next call's lines are
         // never inside its frame.
@@ -887,12 +885,36 @@ impl Store {
         Ok(())
     }
 
+    /// The journal is already durable. Commit the derived schema and its
+    /// missing rows together, including when proving a backup in a fresh
+    /// database. Per-line savepoints nest here instead of forcing a disk
+    /// sync for every line. An error or cancellation rolls back the batch.
+    fn prepare_projection(
+        conn: &mut Connection,
+        fresh: Option<Currency>,
+        lines: &[JournalLine],
+        released: &[usize],
+    ) -> Result<(), StoreError> {
+        let tx = conn.transaction()?;
+        Self::migrate(&tx)?;
+        if let Some(currency) = fresh {
+            Self::write_meta(&tx, "base_currency", currency.code())?;
+            Self::write_meta(&tx, "last_applied_seq", "0")?;
+        }
+        Self::catch_up(&tx, lines, released)?;
+        tx.commit()?;
+        Ok(())
+    }
+
     /// Catch the projection up: apply to SQLite every line past
     /// `last_applied_seq` (the ledger is already the replay of every line,
     /// done in memory by [`Store::open`] before anything changed).
-    fn catch_up(&mut self, lines: &[JournalLine], released: &[usize]) -> Result<(), StoreError> {
-        let last_applied: u64 = self
-            .conn
+    fn catch_up(
+        conn: &Connection,
+        lines: &[JournalLine],
+        released: &[usize],
+    ) -> Result<(), StoreError> {
+        let last_applied: u64 = conn
             .query_row(
                 "SELECT value FROM meta WHERE key='last_applied_seq'",
                 [],
@@ -911,7 +933,7 @@ impl Store {
             .filter(|l| l.seq > last_applied)
         {
             crate::cancel::check()?;
-            apply_line_to_sqlite(&self.conn, line)?;
+            apply_line_to_sqlite(conn, line)?;
         }
         Ok(())
     }
@@ -6618,15 +6640,9 @@ impl Store {
         let _ = std::fs::remove_file(self.db_path.with_extension("db-wal"));
         let _ = std::fs::remove_file(self.db_path.with_extension("db-shm"));
         self.conn = Self::open_conn(&self.db_path)?;
-        Self::migrate(&self.conn)?;
-        Self::write_meta(&self.conn, "base_currency", self.base_currency.code())?;
-        Self::write_meta(&self.conn, "last_applied_seq", "0")?;
         let lines = read_and_verify_journal(self.journal.path())?;
         let (released, _) = calls::gate_all(&lines)?;
-        for &i in &released {
-            crate::cancel::check()?;
-            apply_line_to_sqlite(&self.conn, &lines[i])?;
-        }
+        Self::prepare_projection(&mut self.conn, Some(self.base_currency), &lines, &released)?;
         self.ledger = Ledger::new(self.base_currency);
         for &i in &released {
             crate::cancel::check()?;

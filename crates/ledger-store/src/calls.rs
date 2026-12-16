@@ -979,7 +979,7 @@ impl Store {
             super::replay_line_into_ledger(&mut ledger, &lines[i], self.base_currency)?;
         }
         self.ledger = ledger;
-        self.catch_up(&lines, &released)
+        Self::catch_up(&self.conn, &lines, &released)
     }
 
     /// At open: the journal's last call never closed. Journal an

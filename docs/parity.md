@@ -344,3 +344,11 @@ no unlinked expenses remain). `books.search_entries` adds
 matching entry IDs with `limit`/`offset` applied after filtering
 (`docs/mcp-interface.md`, `docs/spec/claims/ledger.md`, `ledger-package`
 `tests/member_attention.rs`, `ledger-cli` `tests/member_attention.rs`).
+
+## Viewer: a grouped Needs attention item lists its entries (2026-12-15)
+
+No status moved and the floor stands. A grouped member-paid item on the
+Overview has a "Review N entries" expander listing each entry still unlinked
+from `ledger_package::find_with_entries`. Open an entry to see its receipt.
+Back keeps the list expanded. The account link and Ask assistant are unchanged
+(`ledger-gui` `ui::tests::a_grouped_attention_item_opens_each_entry`).

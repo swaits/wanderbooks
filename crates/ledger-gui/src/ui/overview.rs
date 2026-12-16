@@ -39,6 +39,9 @@ pub struct State {
     /// The prompt last copied (index into `Books::attention`), which says
     /// "Copied".
     pub copied: Option<usize>,
+    /// The grouped member-paid item whose entries are listed, by its
+    /// account (stable while the list changes under it).
+    pub reviewing: Option<ledger_core::AccountId>,
 }
 
 /// The Overview page.
@@ -398,6 +401,7 @@ fn attention(pc: &PageCx<'_>, state: &State, cx: &mut Context<WbApp>) -> impl In
                 },
                 cx,
             ));
+            let review = review_entries(pc, i, a, cx);
             let text = div()
                 .flex_1()
                 .min_w(px(0.0))
@@ -417,7 +421,8 @@ fn attention(pc: &PageCx<'_>, state: &State, cx: &mut Context<WbApp>) -> impl In
                 )
                 .when(!wide, |d| {
                     d.child(div().pt(px(4.0)).flex().children(action.take()))
-                });
+                })
+                .children(review);
             div()
                 .w_full()
                 .py(px(8.0))
@@ -459,6 +464,98 @@ fn attention(pc: &PageCx<'_>, state: &State, cx: &mut Context<WbApp>) -> impl In
         "Needs attention",
         Some(right.into_any_element()),
         body.children(toggle),
+    )
+}
+
+/// A grouped item's "Review N entries": a quiet expander, then one row per
+/// still-unlinked entry (date, description, amount) opening that entry.
+fn review_entries(
+    pc: &PageCx<'_>,
+    i: usize,
+    a: &crate::books::Attention,
+    cx: &mut Context<WbApp>,
+) -> Option<AnyElement> {
+    let (b, p) = (pc.books, pc.p);
+    let Some(Route::Account(account)) = a.target else {
+        return None;
+    };
+    if a.entries.is_empty() {
+        return None;
+    }
+    let open = pc.state.overview.reviewing == Some(account);
+    let n = a.entries.len();
+    let label = if open {
+        format!("Hide {}", fmt::count(n, "entry", "entries"))
+    } else {
+        format!("Review {}", fmt::count(n, "entry", "entries"))
+    };
+    let toggle = kit::button(
+        format!("review-toggle-{i}"),
+        label,
+        Tone::Bare,
+        &p,
+        cx.listener(move |this, _, _, cx| {
+            if let Some(t) = this.tab_mut() {
+                let r = &mut t.pages.overview.reviewing;
+                *r = if *r == Some(account) {
+                    None
+                } else {
+                    Some(account)
+                };
+            }
+            cx.notify();
+        }),
+    )
+    .aria_expanded(open)
+    .mt(px(4.0));
+    let rows = open.then(|| {
+        div().w_full().flex().flex_col().children(
+            a.entries
+                .iter()
+                .enumerate()
+                .filter_map(|(j, id)| b.entry(*id).map(|e| (j, e)))
+                .map(|(j, e)| {
+                    let (id, hover) = (e.id, p.hover);
+                    // An entry can be split between members. This figure
+                    // is for the entire entry, never an amount to pay.
+                    let meta = format!(
+                        "{} · {} entry total",
+                        fmt::date_short(e.date),
+                        fmt::dollars_or(e.amount)
+                    );
+                    div()
+                        .id(gpui::SharedString::from(format!("review-entry-{i}-{j}")))
+                        .debug_selector(move || format!("review-entry-{i}-{j}"))
+                        .role(Role::Link)
+                        .aria_label(format!("{}, {meta}", e.description))
+                        .w_full()
+                        .px(px(8.0))
+                        .py(px(5.0))
+                        .rounded(px(6.0))
+                        .cursor_pointer()
+                        .hover(move |s| s.bg(hover))
+                        .on_click(cx.listener(move |this, _, _, cx| this.go(Route::Entry(id), cx)))
+                        .flex()
+                        .flex_col()
+                        .child(
+                            div()
+                                .text_size(px(13.0))
+                                .text_color(p.text)
+                                .child(e.description.clone()),
+                        )
+                        .child(div().text_size(px(12.0)).text_color(p.muted).child(meta))
+                }),
+        )
+    });
+    Some(
+        div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .items_start()
+            .child(toggle)
+            .children(rows)
+            .into_any_element(),
     )
 }
 

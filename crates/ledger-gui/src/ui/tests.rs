@@ -333,3 +333,95 @@ fn page_scroll_belongs_to_the_company(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert_eq!(top(cx), scrolled);
 }
+
+/// A grouped member-paid item lists every unlinked entry to review: one row
+/// each with its own date and description, opening that entry, Back
+/// returning, the item's own account link and prompt untouched, unrelated
+/// items drawn as before, at phone and desktop width.
+#[gpui::test]
+fn a_grouped_attention_item_opens_each_entry(cx: &mut TestAppContext) {
+    use ledger_core::{AccountType, Currency, Money, Side};
+    use rust_decimal::Decimal;
+
+    let dir = tempfile::tempdir().unwrap();
+    let data_dir = dir.path().join("books-data");
+    let mut store = ledger_store::Store::create(&data_dir, Currency::USD).unwrap();
+    let account = store
+        .add_account(
+            "2100",
+            "Due to members",
+            AccountType::Liability,
+            None,
+            false,
+        )
+        .unwrap();
+    let expense = store
+        .add_account("6100", "Supplies", AccountType::Expense, None, false)
+        .unwrap();
+    let mut ids = Vec::new();
+    for i in 1..=26 {
+        let id = store.create_entry(today(), &format!("Paper {i}")).unwrap();
+        for (acct, side) in [(expense, Side::Debit), (account, Side::Credit)] {
+            store
+                .add_line(id, acct, side, Money::new(Decimal::ONE, Currency::USD))
+                .unwrap();
+        }
+        store.post_entry(id).unwrap();
+        ids.push(id);
+    }
+    drop(store);
+    let source = Source {
+        data_dir,
+        today: Some(today()),
+    };
+    let books = Arc::new(load_once(&source).unwrap());
+    assert_eq!(books.attention[0].entries, ids);
+    let initial = books.attention.len();
+    for width in [360.0, 1440.0] {
+        let b = books.clone();
+        let (view, cx) = cx.add_window_view(move |_, cx| WbApp::with_books(vec![b], cx));
+        cx.simulate_resize(size(px(width), px(3600.0)));
+        cx.run_until_parked();
+        assert!(
+            cx.debug_bounds("review-entry-0-0").is_none(),
+            "closed by default"
+        );
+        assert!(
+            cx.debug_bounds("review-toggle-1").is_none(),
+            "only the group has one"
+        );
+        let action = cx.debug_bounds("copy-prompt-0").unwrap();
+        click(cx, "review-toggle-0");
+        assert_eq!(cx.debug_bounds("copy-prompt-0").unwrap(), action);
+        for j in 0..26 {
+            let r = cx.debug_bounds(Box::leak(format!("review-entry-0-{j}").into_boxed_str()));
+            let r = r.unwrap_or_else(|| panic!("entry row {j} at {width}"));
+            assert!(r.right() <= px(width), "row {j} fits {width}");
+        }
+        assert!(
+            cx.debug_bounds("attention-item-1").is_some(),
+            "unrelated items stay"
+        );
+        assert!(
+            cx.debug_bounds("copy-prompt-0").is_some(),
+            "the prompt stays"
+        );
+        for (j, &id) in ids.iter().enumerate() {
+            click(cx, &format!("review-entry-0-{j}"));
+            assert_eq!(route(&view, cx), Route::Entry(id));
+            click(cx, "nav-back");
+            assert_eq!(route(&view, cx), Route::Overview);
+            assert!(cx.debug_bounds("review-entry-0-0").is_some(), "still open");
+        }
+        click(cx, "attention-item-0");
+        assert_eq!(route(&view, cx), Route::Account(account));
+        click(cx, "nav-back");
+        click(cx, "review-toggle-0");
+        assert!(cx.debug_bounds("review-entry-0-0").is_none(), "closes");
+        assert_eq!(
+            view.read_with(cx, |v, _| v.tab().unwrap().pages.overview.reviewing),
+            None
+        );
+        assert_eq!(books.attention.len(), initial);
+    }
+}

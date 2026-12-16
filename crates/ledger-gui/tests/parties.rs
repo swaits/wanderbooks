@@ -806,6 +806,10 @@ fn attention_asks_for_a_w9_until_its_facts_are_recorded() {
     );
     let account = f.oracle.chart().find_by_code("2100").unwrap().id;
     assert_eq!(due[0].target, Some(Route::Account(account)));
+    let [id] = due[0].entries[..] else {
+        panic!("expected exactly one entry for this reimbursement")
+    };
+    assert_eq!(f.books.entry(id).unwrap().description, "Sam, paid by Tobin");
 
     // Recording the facts clears it.
     let mut s = Store::open(&f.dir.0.join("books-data")).unwrap();

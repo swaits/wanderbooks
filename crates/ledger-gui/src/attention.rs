@@ -35,10 +35,18 @@ pub fn find(b: &Books) -> Vec<Attention> {
         disk: b.integrity.disk.clone(),
         file_failures: b.integrity.file_failures.clone(),
     };
-    ledger_package::find_with(&View(b), b.today, &settings, &integrity)
+    let (items, mut unlinked) =
+        ledger_package::find_with_entries(&View(b), b.today, &settings, &integrity);
+    items
         .into_iter()
         .map(|a| Attention {
             severity: severity(a.severity),
+            entries: match a.target {
+                ledger_package::Target::Account(id) if a.kind == "member_paid" => {
+                    unlinked.remove(&id).unwrap_or_default()
+                }
+                _ => Vec::new(),
+            },
             title: a.title,
             detail: a.detail,
             target: route(a.target),

@@ -259,6 +259,9 @@ pub struct Attention {
     pub target: Option<crate::nav::Route>,
     /// A prompt to paste into the agent session that fixes it.
     pub prompt: String,
+    /// The member-paid entries still unlinked under a grouped item, to
+    /// review one by one; empty for every other item.
+    pub entries: Vec<EntryId>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]

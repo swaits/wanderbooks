@@ -222,10 +222,12 @@ fn reap(
                 kill(pid);
             }
             // One read a turn, so endless output does not put off the kill.
-            pause = if matches!(output.read(&mut buf), Ok(n) if n > 0) {
-                Duration::ZERO
-            } else {
-                Duration::from_millis(10)
+            pause = match output.read(&mut buf) {
+                Ok(1..) => Duration::ZERO,
+                #[cfg(unix)]
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => wait_for_output(&output),
+                // EOF or a terminal error: just wait for the child.
+                _ => Duration::from_millis(10),
             };
         }
         let _ = dropper.join();
@@ -236,6 +238,27 @@ fn reap(
     let _ = std::thread::Builder::new()
         .name("dock-reaper".into())
         .spawn(work);
+}
+
+/// Sleeping between bursts can use up the grace just refilling a small
+/// macOS PTY buffer. Wake as soon as it refills, checking the deadline
+/// at least every 10 ms even when the child is silent.
+#[cfg(unix)]
+fn wait_for_output(output: &std::fs::File) -> Duration {
+    use std::os::fd::AsRawFd;
+    let mut fd = libc::pollfd {
+        fd: output.as_raw_fd(),
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    // SAFETY: one writable pollfd, borrowing a live descriptor for this call.
+    let ready = unsafe { libc::poll(&mut fd, 1, 10) };
+    if ready == 0 || fd.revents & libc::POLLIN != 0 {
+        Duration::ZERO
+    } else {
+        // Hang-up or a persistent poll error must not cause a busy loop.
+        Duration::from_millis(10)
+    }
 }
 
 /// SIGKILL the child this dock started and has hung up on.

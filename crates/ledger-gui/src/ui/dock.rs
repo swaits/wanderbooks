@@ -1335,7 +1335,7 @@ done
     fn a_dropped_agents_last_output_never_blocks_its_end() {
         for bytes in [1, 300_000] {
             let home = tempfile::tempdir().unwrap();
-            dropped(
+            let took = dropped(
                 &format!(
                     "trap 'printf %{bytes}s x; echo bye > bye; exit' HUP\n\
                      echo ready; while :; do sleep 0.05; done"
@@ -1344,7 +1344,7 @@ done
             );
             assert!(
                 home.path().join("bye").exists(),
-                "{bytes} bytes: it ended by itself, not killed"
+                "agent did not finish writing {bytes} bytes before exit after {took:?}"
             );
         }
     }

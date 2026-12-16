@@ -942,27 +942,94 @@ fn closing_a_tab_warns_by_the_servers_answer_and_not_after_a_revoke(app: &mut Te
 }
 
 #[gpui::test]
-fn books_show_goes_where_the_agent_asked_and_ignores_what_it_cannot_honour(
-    app: &mut TestAppContext,
-) {
+fn books_show_waits_for_a_click_and_ignores_invalid_requests(app: &mut TestAppContext) {
     use ledger_store::ops::ViewerTarget as T;
     let dir = tempfile::tempdir().unwrap();
-    let root = root_with(dir.path(), &["acme"]);
-    let launch = Launch::Start(crate::app::Start::Only(source(&root, "acme")));
-    let (view, cx) = window(app, launch, None, Kept::default());
-    until(cx, "the books load", |cx| {
-        view.update(cx, |v, cx| {
-            v.pump(cx);
-            v.tab().is_some_and(|t| t.books.is_some())
-        })
+    let owner = Fake::serving(roster_of(&["acme"]));
+    let (view, cx) = start(app, dir.path(), &["acme"], owner);
+    known(&view, cx);
+
+    // Exercise the same tab with repeated suggestions of every target kind.
+    view.update(cx, |v, cx| {
+        let t = v.tab_mut().unwrap();
+        let targets = [
+            T::Entry { entry_id: 1 },
+            T::Account {
+                code: "1000".into(),
+                start: None,
+                end: None,
+            },
+            T::Report {
+                report: "balance_sheet".into(),
+                start: None,
+                end: None,
+                columns: None,
+                compare: None,
+            },
+            T::Document { attachment_id: 1 },
+            T::Asset { asset_id: 1 },
+            T::Party { party_id: 1 },
+            T::Project { class_id: 1 },
+            T::Reconciliation { id: 1 },
+            T::Search {
+                query: "rent".into(),
+            },
+            T::Page {
+                page: "cash".into(),
+            },
+        ];
+        t.pages.transactions.filter = crate::pages::transactions::Filter::Drafts;
+        t.pages.report_range = crate::pages::reports::Range::LastMonth;
+        for target in targets.iter().cycle().take(1_000) {
+            t.offer(target.clone());
+            assert_eq!(t.suggestion.as_ref(), Some(target));
+            assert_eq!(t.nav.current, Route::Overview);
+            assert!(!t.nav.can_back() && !t.nav.can_forward());
+        }
+        assert_eq!(
+            t.pages.transactions.filter,
+            crate::pages::transactions::Filter::Drafts
+        );
+        assert_eq!(
+            t.pages.report_range,
+            crate::pages::reports::Range::LastMonth
+        );
+        t.offer(T::Party { party_id: 999_999 });
+        assert_eq!(t.offered_view().as_deref(), Some("Cash"));
+        cx.notify();
     });
+    for width in [360., 640., 700., 820., 920., 1024., 1440.] {
+        cx.simulate_resize(size(px(width), px(400.)));
+        assert!(drawn(cx, "view-offer"));
+        let bar = cx.debug_bounds("top-bar").unwrap();
+        assert_eq!(bar.size.height, px(52.));
+        for id in [
+            "view-offer",
+            "view-dismiss",
+            "assistant-chip",
+            "search",
+            "reload",
+        ] {
+            let button = cx.debug_bounds(id).unwrap();
+            assert!(
+                button.left() >= bar.left() && button.right() <= bar.right(),
+                "{width} {id}: {button:?}"
+            );
+        }
+    }
+    click(cx, "view-dismiss");
+    assert_eq!(route(&view, cx), Route::Overview);
     let show = |view: &Entity<WbApp>, cx: &mut VisualTestContext, t: T| {
+        let before = route(view, cx);
         view.update(cx, |v, cx| {
-            v.tab_mut().unwrap().show(t);
+            v.tab_mut().unwrap().offer(t);
             cx.notify();
         });
-        cx.run_until_parked();
-        view.read_with(cx, |v, _| v.route().cloned().unwrap())
+        assert_eq!(route(view, cx), before);
+        if drawn(cx, "view-offer") {
+            click(cx, "view-offer");
+        }
+        route(view, cx)
     };
     assert_eq!(
         show(

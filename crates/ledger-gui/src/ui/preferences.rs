@@ -148,10 +148,12 @@ impl Company {
         company
     }
 
-    /// The books loaded (INVARIANT 2).
-    pub fn loaded(&mut self, books: &Books, nav: &mut Nav, pages: &mut PageState) {
+    /// The books loaded (INVARIANT 2). Whether they are another company's.
+    pub fn loaded(&mut self, books: &Books, nav: &mut Nav, pages: &mut PageState) -> bool {
+        let mut changed = false;
         if let Some(now) = identity_of(books) {
             if self.identity.as_ref().is_some_and(|was| *was != now) {
+                changed = true;
                 *nav = Nav::new(Route::Overview);
                 pages.reports = Default::default();
                 pages.report_range = Default::default();
@@ -159,6 +161,7 @@ impl Company {
             self.identity = Some(now);
         }
         self.name = Some(books.company_name().to_string());
+        changed
     }
 
     /// The name last known.

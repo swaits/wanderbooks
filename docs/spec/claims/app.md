@@ -249,3 +249,14 @@ server.
 *Checked:* `ledger-gui` `tests/web_connect.rs`
 (`the_connect_page_opens_by_itself_once_for_a_first_run`,
 `the_connect_page_does_not_open_when_it_was_shown_or_an_assistant_exists`).
+
+**WB-app-7 The person chooses when to open a suggested view.** Live updates
+refresh the figures in place. An assistant's `books.show` offers a View button
+in the requested company's tab. It leaves the active tab, page, filters, scroll
+position and history alone. The latest valid suggestion replaces the previous
+one. View opens it through normal navigation so Back works. Dismissal or a
+change of company clears it.
+*Enforced:* `ledger_gui::ui::app::Tab` (`pump`, `offer`, `show`), `ledger_gui::show::resolve`.
+*Checked:* `ledger-gui` `tests/tabs.rs` (`books_show_waits_for_view_in_the_right_tab`,
+`a_scrolled_page_in_one_tab_is_not_scrolled_in_another`) and `ui::connect_tests`
+(`books_show_waits_for_a_click_and_ignores_invalid_requests`).

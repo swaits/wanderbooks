@@ -4416,9 +4416,12 @@ renderer, as the sidebar's do):
   entry posted to the company of the tab behind is read while another tab
   is in front (nothing is brought forward); when shown, its cash is the
   new one on the first frames, with no reload.
-- `books_show_moves_the_tab_it_is_aimed_at_and_only_that_one`: a show
-  request for the second company moves that tab to the journal; the tab in
-  front stays on its overview and in front.
+- `books_show_waits_for_view_in_the_right_tab` checks that a post updates the
+  second company's cash while both pages and the active tab stay put. Only
+  that company's View button opens its journal. Mouse Back returns to Overview.
+- `books_show_waits_for_a_click_and_ignores_invalid_requests` exercises all
+  ten kinds of suggestion, including replacement and dismissal. The top bar
+  stays the same height from phone to desktop widths.
 - `closing_a_tab_releases_its_lock_its_threads_and_its_agent` (Unix): the
   second tab's owner is its own (`set_owner` on the view; no process
   global), its dock runs a stand-in agent (`sh -c 'echo $$ > pid; exec

@@ -34,11 +34,11 @@
 //!      the same one in front; a start naming a company never writes that
 //!      list (crate::app INVARIANT 3). Every key the GPUI viewer does not
 //!      own is written back as read (lifecycle INVARIANT 1).
-//!   8. An agent's `books.show` moves its own tab, through the one
-//!      resolver (crate::show), with history; a target it can't honour
-//!      changes nothing. Who is connected, the Connect page and a web
-//!      assistant's request are ui/connect.rs's, read from the server's
-//!      answer only (the close warnings of 6 too).
+//!   8. `books.show` offers a destination in its own tab. Only the
+//!      person's View click navigates, using crate::show and recording
+//!      history. An invalid target changes nothing. Who is connected,
+//!      the Connect page and a web assistant's request come only from
+//!      the server's answer in ui/connect.rs (the close warnings of 6 too).
 //!   9. What is kept is the egui viewer's (ui/preferences.rs), written
 //!      every 30 seconds, when a tab or the window closes, and when the
 //!      program quits; after the window's tabs are gone, never again.
@@ -100,6 +100,8 @@ pub struct Tab {
     pub owner: super::owner_dialogs::OwnerUi,
     /// What is kept of its company (ui/preferences.rs).
     pub company: Company,
+    /// One suggestion per company. Never saved in preferences or history.
+    pub(super) suggestion: Option<ledger_store::ops::ViewerTarget>,
 }
 
 impl Tab {
@@ -131,6 +133,7 @@ impl Tab {
             _dock_events: None,
             owner: Default::default(),
             company: Company::default(),
+            suggestion: None,
         }
     }
 
@@ -157,27 +160,29 @@ impl Tab {
             dock: None,
             _dock_events: None,
             owner: Default::default(),
+            suggestion: None,
         }
     }
 
     /// Take what the loader has sent (INVARIANT 1). Whether anything came.
-    /// An agent's `books.show` goes where it asked, in this tab
-    /// (crate::show: the egui viewer's resolver; a target it can't honour
-    /// changes nothing).
+    /// An agent's `books.show` is offered, never done: books refresh in
+    /// place, and only View (crate::show's resolver) goes where it asked.
     pub fn pump(&mut self) -> bool {
         let updates = self.loader.as_ref().map(Loader::poll).unwrap_or_default();
         let any = !updates.is_empty();
         for u in updates {
             match u {
                 Update::Books(b) => {
-                    self.company.loaded(&b, &mut self.nav, &mut self.pages);
+                    if self.company.loaded(&b, &mut self.nav, &mut self.pages) {
+                        self.suggestion = None;
+                    }
                     self.books = Some(b);
                     self.error = None;
                     self.updates += 1;
                     self.pages.receipts.refresh();
                 }
                 Update::Error(e) => self.error = Some(e),
-                Update::Show(target) => self.show(target),
+                Update::Show(target) => self.offer(target),
             }
         }
         any | self.pages.receipts.pump() | self.owner.poll()
@@ -185,6 +190,22 @@ impl Tab {
 
     fn can_reload(&self) -> bool {
         self.loader.is_some() || self.error.is_some()
+    }
+
+    /// Ignore invalid requests without displacing a valid suggestion.
+    pub(super) fn offer(&mut self, target: ledger_store::ops::ViewerTarget) {
+        if let Some(b) = self.books.as_deref()
+            && crate::show::resolve(b, target.clone()).is_some()
+        {
+            self.suggestion = Some(target);
+        }
+    }
+
+    /// The View button's destination, with its current title after a refresh.
+    pub fn offered_view(&self) -> Option<String> {
+        let b = self.books.as_deref()?;
+        let shown = crate::show::resolve(b, self.suggestion.clone()?)?;
+        Some(page::title(&shown.route, Some(b)))
     }
 
     /// Apply the complete resolved target only after all its fields validate.

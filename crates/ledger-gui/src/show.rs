@@ -24,14 +24,14 @@ pub struct Shown {
 /// ```text
 /// GOAL: View opens the destination the assistant offered.
 /// SOURCE: BS-period-3 (one default period; a start after the end is
-///         refused, never swapped); plan/served.md P3 defect 15.
+///         refused, never swapped); WB-app-7 (opening a suggestion).
 /// INVARIANTS:
 ///   1. A target's dates are taken as the server resolved them, an
 ///      omitted one (an earlier writer's) by the same rule
 ///      (Books::periods), never swapped, clamped or guessed.
 ///   2. A target the viewer can't honour (an unknown page, report,
 ///      split or comparison; text that isn't a date; a start after
-///      the end; an account, asset or party not in the books) is
+///      the end; a record missing from the books) is
 ///      ignored whole: the page, range and split stay as they were.
 /// ```
 pub fn resolve(b: &Books, target: ledger_store::ops::ViewerTarget) -> Option<Shown> {
@@ -67,7 +67,10 @@ pub fn resolve(b: &Books, target: ledger_store::ops::ViewerTarget) -> Option<Sho
             "journal" => Route::Journal,
             _ => return None,
         },
-        T::Entry { entry_id } => Route::Entry(entry_id),
+        T::Entry { entry_id } => {
+            b.entry(entry_id)?;
+            Route::Entry(entry_id)
+        }
         T::Account { code, start, end } => {
             let a = b.ledger.chart().find_by_code(&code)?;
             let (s, e) = dates(&start, &end)?;
@@ -123,7 +126,10 @@ pub fn resolve(b: &Books, target: ledger_store::ops::ViewerTarget) -> Option<Sho
             out.report = Some((columns, compare, range));
             Route::Reports(kind)
         }
-        T::Document { attachment_id } => Route::Document(attachment_id),
+        T::Document { attachment_id } => {
+            b.attachment(attachment_id)?;
+            Route::Document(attachment_id)
+        }
         T::Asset { asset_id } => {
             b.ledger.get_asset(asset_id)?;
             Route::Asset(asset_id)

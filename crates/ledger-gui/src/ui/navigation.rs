@@ -1216,19 +1216,31 @@ pub fn topbar(app: &WbApp, p: &Palette, width: f32, cx: &mut Context<WbApp>) -> 
         }
         c
     });
+    // Reserve space for View and dismiss before choosing which other
+    // controls have room for text. The bar stays one row at every width.
+    let offer = tab.and_then(Tab::offered_view);
+    let compact = width < 560.0;
+    let room = width
+        - if offer.is_none() {
+            0.0
+        } else if compact {
+            90.0
+        } else {
+            212.0
+        };
     let today = tab
         .and_then(|t| t.books.as_ref())
-        .filter(|_| width >= 860.0)
+        .filter(|_| room >= 860.0)
         .map(|b| format!("Today {}", crate::fmt::date(b.today)));
-    let search_text = if width >= 640.0 {
+    let search_text = if room >= 640.0 {
         Some(("Search everything…", true))
-    } else if width >= 420.0 {
+    } else if room >= 420.0 {
         Some(("Search", false))
     } else {
         None
     };
     // Narrow, the last crumb alone says where you are.
-    let crumb_room = width - 28.0 * 3.0 - 32.0 - if width >= 640.0 { 260.0 } else { 90.0 };
+    let crumb_room = room - 28.0 * 3.0 - 32.0 - if room >= 640.0 { 260.0 } else { 90.0 };
     let skip = if crumb_room >= 260.0 {
         0
     } else {
@@ -1392,7 +1404,48 @@ pub fn topbar(app: &WbApp, p: &Palette, width: f32, cx: &mut Context<WbApp>) -> 
                     .child(t),
             )
         })
-        .children(app.assistant_chip(p, width, cx))
+        .when_some(offer, |bar, title| {
+            let label = format!("View {title}");
+            let word = if compact { "View" } else { &label };
+            let tip = format!("Your assistant suggested {title}");
+            bar.child(
+                kit::button(
+                    "view-offer",
+                    word.to_owned(),
+                    kit::Tone::Accent,
+                    p,
+                    cx.listener(|this, _, _, cx| {
+                        if let Some(t) = this.tab_mut()
+                            && let Some(target) = t.suggestion.take()
+                        {
+                            t.show(target);
+                            cx.notify();
+                        }
+                    }),
+                )
+                .aria_label(label)
+                .aria_description(tip.clone())
+                .tooltip(text_tooltip(tip, *p))
+                .max_w(px(172.0))
+                .whitespace_nowrap()
+                .overflow_x_hidden()
+                .text_ellipsis(),
+            )
+            .child(kit::icon_button(
+                "view-dismiss",
+                icon::X,
+                "Dismiss the suggestion",
+                true,
+                p,
+                cx.listener(|this, _, _, cx| {
+                    if let Some(t) = this.tab_mut() {
+                        t.suggestion = None;
+                        cx.notify();
+                    }
+                }),
+            ))
+        })
+        .children(app.assistant_chip(p, room, cx))
         .child(search)
         .child(kit::icon_button(
             "reload",

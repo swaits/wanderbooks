@@ -1,4 +1,4 @@
-//! `books.show` requests drive the viewer to the right place.
+//! View opens a valid `books.show` suggestion at the right place.
 //!
 //! Pure resolver checks (`show_resolve_...`) run by default; full GPUI viewer
 //! integration tests run under `gpui-tests` (`src/ui/connect_tests.rs` also
@@ -55,6 +55,15 @@ fn show_resolve_matches_valid_and_refuses_inverted_targets() {
     let today = day(2026, 10, 20);
     let (_dir, books) = demo_books_at(today);
 
+    for target in [
+        ViewerTarget::Entry { entry_id: u64::MAX },
+        ViewerTarget::Document {
+            attachment_id: u64::MAX,
+        },
+    ] {
+        assert_eq!(show::resolve(&books, target), None);
+    }
+
     let shown = show::resolve(
         &books,
         ViewerTarget::Report {
@@ -104,7 +113,7 @@ fn show_resolve_matches_valid_and_refuses_inverted_targets() {
 
 #[cfg(feature = "gpui-tests")]
 #[gpui::test]
-fn show_requests_navigate_the_viewer(cx: &mut gpui::TestAppContext) {
+fn accepted_suggestions_navigate_the_viewer(cx: &mut gpui::TestAppContext) {
     let today = day(2026, 10, 12);
     let (_dir, books) = demo_books_at(today);
     let rent = books.ledger.chart().find_by_code("6200").unwrap().id;

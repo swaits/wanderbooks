@@ -195,7 +195,7 @@ mod gpui_tests {
 
     #[gpui::test]
     fn a_scrolled_page_in_one_tab_is_not_scrolled_in_another(cx: &mut TestAppContext) {
-        let (w, _, _, _) = three();
+        let (w, a, _, _) = three();
         let (view, cx) = start(
             cx,
             &w,
@@ -215,6 +215,22 @@ mod gpui_tests {
         cx.run_until_parked();
         let scrolled = top(cx);
         assert!(scrolled < initial, "alpha's page did not scroll");
+
+        ledger_store::ops::request(
+            &a.data,
+            ledger_store::ops::ViewerTarget::Search {
+                query: "rent".into(),
+            },
+        )
+        .unwrap();
+        pump_until(&view, cx, "the search is offered", |app| {
+            app.tabs()[0].offered_view().is_some()
+        });
+        assert_eq!(top(cx), scrolled, "a suggestion reset the scroll");
+        gpui_support::click(cx, "view-dismiss");
+        assert_eq!(top(cx), scrolled, "dismiss reset the scroll");
+        assert!(!view.read_with(cx, |v, _| v.tabs()[0].nav.can_back()));
+        assert!(gpui_support::bounds(cx, "view-offer").is_none());
 
         show_tab(&view, cx, "Beta Co");
         assert_eq!(top(cx), initial, "beta inherited alpha's page scroll");
@@ -279,7 +295,7 @@ mod gpui_tests {
     }
 
     #[gpui::test]
-    fn books_show_moves_the_tab_it_is_aimed_at_and_only_that_one(cx: &mut TestAppContext) {
+    fn books_show_waits_for_view_in_the_right_tab(cx: &mut TestAppContext) {
         let (w, a, b, _) = three();
         ledger_store::ops::prepare(&a.data).unwrap();
         ledger_store::ops::prepare(&b.data).unwrap();
@@ -295,8 +311,21 @@ mod gpui_tests {
             },
         )
         .unwrap();
-        pump_until(&view, cx, "beta's tab moves", |app| {
-            app.tabs()[1].nav.current == Route::Journal
+        // A write in the same burst gives us a visible refresh to wait for.
+        let mut store = Store::open(&b.data).unwrap();
+        post(
+            &mut store,
+            "Owner contribution",
+            today(),
+            b.cash,
+            b.capital,
+            10_000,
+        );
+        drop(store);
+        pump_until(&view, cx, "beta's cash updates in place", |app| {
+            assert_eq!(app.tabs()[1].nav.current, Route::Overview);
+            app.tabs()[1].books.as_ref().unwrap().kpis.cash == Decimal::new(2_432_223, 2)
+                && app.tabs()[1].offered_view().as_deref() == Some("Journal")
         });
         assert_eq!(
             view.read_with(cx, |v, _| v.tabs()[0].nav.current.clone()),
@@ -308,6 +337,15 @@ mod gpui_tests {
             0,
             "no tab was brought forward"
         );
+        assert!(gpui_support::bounds(cx, "view-offer").is_none());
+        show_tab(&view, cx, "Beta Co");
+        assert!(shows(cx, "24,322.23"));
+        assert_eq!(gpui_support::route(&view, cx), Route::Overview);
+        gpui_support::click(cx, "view-offer");
+        assert_eq!(gpui_support::route(&view, cx), Route::Journal);
+        assert!(gpui_support::bounds(cx, "view-offer").is_none());
+        gpui_support::mouse_back(cx, "page-scroll");
+        assert_eq!(gpui_support::route(&view, cx), Route::Overview);
     }
 
     // ---- 4: closing a tab ends what it started ---------------------------------

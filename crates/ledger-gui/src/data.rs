@@ -304,9 +304,7 @@ fn run(
     }
     send(first);
 
-    // Requests to show something: apply new ones, and on start one made in
-    // the last two minutes (the agent said "open the viewer"); never an
-    // old one.
+    // Offer new suggestions and, on startup, one from the last two minutes.
     let started = chrono::Utc::now();
     let mut last_show = 0u64;
     let mut check_show = |send: &dyn Fn(Update)| {

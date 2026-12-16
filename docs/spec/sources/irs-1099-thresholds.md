@@ -1,5 +1,5 @@
 # Information returns: Forms 1099-NEC and 1099-MISC
-Governs `form1099::default_threshold` and `vendor_1099_report`. Payments made after Dec. 31, 2025: $2,000 (26 U.S.C. §6041(a) as amended by Pub. L. 119-21 §70433), inflation-indexed for calendar years after 2026 (§6041(h)), rounded to the nearest $100. Through 2025: $600. Attorneys' gross proceeds (1099-MISC box 10) stay at $600. Card payments go on Form 1099-K, not 1099-NEC/MISC.
+Governs `form1099::default_threshold` and `vendor_1099_report`. Payments made after Dec. 31, 2025: $2,000 (26 U.S.C. §6041(a) as amended by Pub. L. 119-21 §70433), inflation-indexed for calendar years after 2026 (§6041(h)), rounded to the nearest $100. Payments made in calendar year 2027: $2,100 (Rev. Proc. 2026-35 §3.52); no later year is known. Through 2025: $600. Attorneys' gross proceeds (1099-MISC box 10) stay at $600. Card payments go on Form 1099-K, not 1099-NEC/MISC.
 
 ## 26 U.S.C. §6041(a) and (h), as amended
 Source: <https://www.law.cornell.edu/uscode/text/26/6041>  
@@ -17,6 +17,17 @@ SHA-256 of the retrieved file (`usc6041.txt`): `416a56991ae517b5dbccd95400017c0e
 **Amendment note**
 
 > Pub. L. 119–21, § 70433(a), substituted “$2,000” for “$600”
+
+## Rev. Proc. 2026-35, §3.52 (calendar year 2027)
+Source: <https://www.irs.gov/pub/irs-drop/rp-26-35.pdf> (PDF p. 23)
+
+Retrieved: 2026-12-15
+
+SHA-256 of the retrieved file (`rp-26-35.pdf`): `87b383c6ce6e616fd006a61f5eed46fe67099b9c23fb1e1c42ff5359474513b8`
+
+**Section 3.52, Payment Reporting Threshold** (excerpt)
+
+> For payments made in calendar year 2027, the reporting threshold for payments described in § 6041(a) is $2,100.
 
 ## 26 U.S.C. §6041A(a)(2) (nonemployee compensation, as amended)
 Source: <https://www.law.cornell.edu/uscode/text/26/6041A>  

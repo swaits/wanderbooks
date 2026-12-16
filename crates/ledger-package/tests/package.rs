@@ -703,8 +703,16 @@ fn the_1099_worksheet_carries_tins_only_from_a_source() {
         vendor_1099_csv_name(2026, true),
         "1099-worksheet-2026-with-tins.csv"
     );
-    // A year whose threshold isn't known is refused, never guessed; given
-    // one, it is used.
+    // 2027's $2,100 is known; a year past it is refused, never guessed;
+    // given one, it is used.
+    let known = vendor_1099_worksheet(ledger, &s, 2027, None, None, None).unwrap();
+    assert_eq!(known.threshold, Decimal::from(2100));
+    assert!(
+        !known
+            .notes
+            .iter()
+            .any(|n| n.contains("indexed for inflation"))
+    );
     let far = vendor_1099_worksheet(ledger, &s, 2031, None, None, None);
     assert!(far.is_err(), "{far:?}");
     let given =

@@ -2215,9 +2215,9 @@ fn mcp_vendor_1099() {
     assert_eq!(r["vendors"][0]["paid"], "0.00");
     // A year whose threshold isn't known yet: refused, with what to do
     // (BS-1099-1). An explicit threshold works.
-    let why = mcp.call_err("books.vendor_1099", json!({"year": 2027}));
+    let why = mcp.call_err("books.vendor_1099", json!({"year": 2028}));
     for needle in [
-        "only through 2026",
+        "only through 2027",
         "official source",
         "irs.gov",
         "tell the human",
@@ -2226,8 +2226,11 @@ fn mcp_vendor_1099() {
     }
     let r = mcp.call(
         "books.vendor_1099",
-        json!({"year": 2027, "threshold": "2100"}),
+        json!({"year": 2028, "threshold": "2200"}),
     );
+    assert_eq!(r["threshold"], "2200.00");
+    // 2027 is known: $2,100 (Rev. Proc. 2026-35 §3.52), no argument needed.
+    let r = mcp.call("books.vendor_1099", json!({"year": 2027}));
     assert_eq!(r["threshold"], "2100.00");
     let vendors = mcp.call("books.list_vendors", json!({}));
     assert_eq!(vendors["vendors"][0]["tin_on_file"], true);

@@ -9,7 +9,7 @@ packagesDir = ".lake/packages"
 [[require]]
 name = "bookspec"
 git = "https://git.swaits.com/swaits/bookspec"
-rev = "5127b5b9b110a8d459a5f33a78e6986344df651e"
+rev = "ea8036a0b24353af62a19aa8d8377187e4ced5a1"
 subDir = "lean"
 
 [[lean_lib]]

@@ -1755,7 +1755,7 @@ fn pnl_by_class_excludes_closing_entries() {
 /// due for without a W-9; the untagged-entries note counts the year's
 /// untagged entries that paid money out for something (the report's
 /// untagged_payments, listed as untagged_entries); the indexing note
-/// appears only after 2026. Kills: vendor_1099's year/tag filter and both
+/// appears only after 2027, the last year known. Kills: vendor_1099's year/tag filter and both
 /// note guards.
 #[test]
 fn vendor_1099_equals_the_core_report_and_counts_untagged_entries() {
@@ -1781,7 +1781,12 @@ fn vendor_1099_equals_the_core_report_and_counts_untagged_entries() {
     assert!(untagged(2025) > 0 && untagged(2025) != untagged(2024));
     let mut m = Mcp::start(&dir, "1000000.00");
 
-    for (year, threshold) in [(2025, None), (2026, None), (2027, Some("2000.00"))] {
+    for (year, threshold) in [
+        (2025, None),
+        (2026, None),
+        (2027, None),
+        (2028, Some("2200.00")),
+    ] {
         let mut args = json!({"year": year});
         if let Some(t) = threshold {
             args["threshold"] = json!(t);
@@ -1839,7 +1844,7 @@ fn vendor_1099_equals_the_core_report_and_counts_untagged_entries() {
             }
         }
         let indexed = notes.iter().any(|n| n.contains("indexed for inflation"));
-        assert_eq!(indexed, year > 2026, "{year}: indexing note: {notes:?}");
+        assert_eq!(indexed, year > 2027, "{year}: indexing note: {notes:?}");
     }
     assert_eq!(untagged(2026), 0);
     assert_eq!(untagged(2027), 0);

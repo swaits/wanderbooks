@@ -431,14 +431,15 @@ pub fn check_new_decision(decisions: &[Dated1099], new: &Dated1099) -> Result<Ap
 /// GOAL: the dollar amount at which a vendor's payments become reportable.
 /// SOURCE: BS-1099-1 (26 U.S.C. §6041(a), (h), §6041A(a)(2),
 ///         Pub. L. 119-21 §70433(f): payments made after December 31,
-///         2025; docs/spec/sources/irs-1099-thresholds.md,
+///         2025; Rev. Proc. 2026-35 §3.52 for 2027; docs/spec/sources/irs-1099-thresholds.md,
 ///         docs/spec/sources/irs-1099-payment-method.md).
 /// SCENARIOS:
 ///   1. IF `year` <= 2025: SHOULD be $600.
 ///   2. IF `year` == 2026: SHOULD be $2,000.
-///   3. IF `year` > rules::THRESHOLD_1099.known_through:
+///   3. IF `year` == 2027: SHOULD be $2,100 (Rev. Proc. 2026-35 §3.52).
+///   4. IF `year` > rules::THRESHOLD_1099.known_through:
 ///      - SHOULD refuse with RuleNotKnown
-///      - NEVER guess $2,000
+///      - NEVER guess $2,100
 ///      BECAUSE the amount is indexed for inflation after 2026 and not
 ///      yet known (owner, 2026-10-13: never apply stale rules).
 /// ```
@@ -448,19 +449,17 @@ pub fn check_new_decision(decisions: &[Dated1099], new: &Dated1099) -> Result<Ap
 /// override.
 pub fn default_threshold(year: i32) -> Result<Decimal, LedgerError> {
     let rule = crate::rules::THRESHOLD_1099;
-    if year > rule.known_through {
-        return Err(LedgerError::RuleNotKnown {
+    match year {
+        ..=2025 => Ok(Decimal::new(600, 0)),
+        2026 => Ok(Decimal::new(2000, 0)),
+        2027 => Ok(Decimal::new(2100, 0)),
+        _ => Err(LedgerError::RuleNotKnown {
             rule: rule.name.to_string(),
             year,
             known_through: rule.known_through,
             authority: rule.authority.to_string(),
-        });
+        }),
     }
-    Ok(if year <= 2025 {
-        Decimal::new(600, 0)
-    } else {
-        Decimal::new(2000, 0)
-    })
 }
 
 /// Where a vendor stands for the year.

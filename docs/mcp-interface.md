@@ -1522,8 +1522,8 @@ reimbursed, a loan paid down) pays no one; money received from a vendor
 for anything but a refund of what was paid (a sale, its payment of an
 invoice, a disposal, a loan) isn't netted and is listed.
 Books with no cash accounts named are refused. Thresholds: $600 for
-payments through 2025, $2,000 from 2026 (Pub. L. 119-21 §70433; indexed
-for inflation after 2026); always overridable, always for the CPA to
+payments through 2025, $2,000 in 2026 (Pub. L. 119-21 §70433), $2,100
+in 2027 (Rev. Proc. 2026-35 §3.52; indexed for inflation after 2026); always overridable, always for the CPA to
 confirm. The books keep whether a W-9 is on file and the TIN's last four;
 full TINs live only in the TIN vault ("Tools — the TIN vault").
 
@@ -1625,7 +1625,7 @@ first entry's).
   ("(may be reportable)") due for without a W-9. The notes are quiet:
   untagged entries are one count (those that paid money out for
   something) with the tool to tag them. For a year whose threshold
-  wanderbooks doesn't know (after 2026 until the indexed amount is added)
+  wanderbooks doesn't know (after 2027 until the indexed amount is added)
   it refuses with what to do; pass `threshold` explicitly once the
   figure is confirmed. Payments are counted out of `cash_accounts` and
   `financing_accounts` (account codes; each defaults to the `[books]`

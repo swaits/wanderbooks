@@ -63,18 +63,19 @@ impl DatedRule {
 }
 
 /// The 1099-NEC / 1099-MISC reporting threshold (BS-1099-1): $600 for
-/// payments through 2025, $2,000 in 2026, then indexed for inflation.
+/// payments through 2025, $2,000 in 2026, $2,100 in 2027, then indexed
+/// for inflation (each year's figure is added when the IRS publishes it).
 pub const THRESHOLD_1099: DatedRule = DatedRule {
     name: "1099 reporting threshold",
     catalog: "BS-1099-1",
     source: "docs/spec/sources/irs-1099-thresholds.md",
-    authority: "26 U.S.C. §6041(a) and (h) and the IRS's yearly figure in the Instructions for Forms 1099-MISC and 1099-NEC (https://www.irs.gov/instructions/i1099mec)",
-    known_through: 2026,
-    review: (2026, 11, 1),
+    authority: "26 U.S.C. §6041(a) and (h), the IRS's yearly inflation-adjustment revenue procedure (2027: Rev. Proc. 2026-35 §3.52, https://www.irs.gov/pub/irs-drop/rp-26-35.pdf) and the Instructions for Forms 1099-MISC and 1099-NEC (https://www.irs.gov/instructions/i1099mec)",
+    known_through: 2027,
+    review: (2027, 11, 1),
     review_why: "26 U.S.C. §6041(h) indexes the threshold for calendar years after 2026, \
                  rounded to the nearest $100; the IRS publishes each year's inflation \
                  adjustments late in the year before (CONVENTION: the usual timing, not a \
-                 cited date), so look for the 2027 figure from November 2026.",
+                 cited date), so look for the 2028 figure from November 2027.",
 };
 
 /// Every dated rule the engine applies.

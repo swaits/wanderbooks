@@ -928,7 +928,7 @@ dependencies = [
 [[package]]
 name = "bookspec-checker"
 version = "0.1.0"
-source = "git+https://git.swaits.com/swaits/bookspec?rev=5127b5b9b110a8d459a5f33a78e6986344df651e#5127b5b9b110a8d459a5f33a78e6986344df651e"
+source = "git+https://git.swaits.com/swaits/bookspec?rev=ea8036a0b24353af62a19aa8d8377187e4ced5a1#ea8036a0b24353af62a19aa8d8377187e4ced5a1"
 dependencies = [
  "chrono",
  "include_dir",
@@ -941,7 +941,7 @@ dependencies = [
 [[package]]
 name = "bookspec-runner"
 version = "0.1.0"
-source = "git+https://git.swaits.com/swaits/bookspec?rev=5127b5b9b110a8d459a5f33a78e6986344df651e#5127b5b9b110a8d459a5f33a78e6986344df651e"
+source = "git+https://git.swaits.com/swaits/bookspec?rev=ea8036a0b24353af62a19aa8d8377187e4ced5a1#ea8036a0b24353af62a19aa8d8377187e4ced5a1"
 dependencies = [
  "bookspec-checker",
  "serde_json",

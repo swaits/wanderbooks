@@ -219,9 +219,9 @@ fn notes_for(ledger: &Ledger, r: &ledger_core::Vendor1099Report) -> Vec<String> 
             "Payments from {year}-01-01 through {t} only: later payments in {year} aren't counted."
         ));
     }
-    if year > 2026 {
+    if year > ledger_core::rules::THRESHOLD_1099.known_through {
         notes.push(format!(
-            "The $2,000 threshold is indexed for inflation after 2026; confirm the {year} amount and pass threshold to override."
+            "The threshold is indexed for inflation after 2026; confirm the {year} amount and pass threshold to override."
         ));
     }
     if !r.excluded_card_payments.is_empty() {

@@ -1693,7 +1693,7 @@ fn vendor_1099(b: &Books, year: i32) -> Body {
         Err(e) => return Body::Refused(e),
     };
     let lead = format!(
-        "Calendar {year}. Threshold {} ($600 through 2025; $2,000 from 2026, indexed after). Counts what each vendor was paid by check, ACH, transfer or cash on entries tagged with it, under the 1099 decision in force on each payment's date. Card and payment-network payments are reported by the processor on Form 1099-K and don't count; what a member paid with no payment method recorded is undetermined until it is.",
+        "Calendar {year}. Threshold {} ($600 through 2025; $2,000 in 2026; $2,100 in 2027; indexed after). Counts what each vendor was paid by check, ACH, transfer or cash on entries tagged with it, under the 1099 decision in force on each payment's date. Card and payment-network payments are reported by the processor on Form 1099-K and don't count; what a member paid with no payment method recorded is undetermined until it is.",
         fmt::dollars(w.threshold)
     );
     let mut t = Table::new(vec![

@@ -223,6 +223,8 @@ fn years_and_thresholds() {
     // 119-21 §70433(f): payments made after December 31, 2025).
     assert_eq!(default_threshold(2025), Ok(dec("600")));
     assert_eq!(default_threshold(2026), Ok(dec("2000")));
+    // Rev. Proc. 2026-35 §3.52: payments made in calendar year 2027.
+    assert_eq!(default_threshold(2027), Ok(dec("2100")));
     let y2025 = report_for(&l, 2025, None, &[]).unwrap();
     let dana = line(&y2025, "Dana");
     assert_eq!(dana.paid, dec("300"));
@@ -325,12 +327,13 @@ fn tags_need_real_entries_and_vendors() {
 }
 
 /// Spec (owner, 2026-10-13): a rule set by law that wanderbooks doesn't
-/// know for a year is never guessed. 26 U.S.C. §6041(h) indexes the $2,000
-/// threshold for calendar years after 2026; until the indexed amount is in
-/// the rule table, asking for it is an error that says what to do.
+/// know for a year is never guessed. 26 U.S.C. §6041(h) indexes the
+/// threshold for calendar years after 2026; the table holds 2027 (Rev.
+/// Proc. 2026-35 §3.52, $2,100) and nothing after it: asking for 2028 is
+/// an error that says what to do.
 #[test]
 fn an_unknown_year_threshold_is_never_guessed() {
-    let err = default_threshold(2027).unwrap_err();
+    let err = default_threshold(2028).unwrap_err();
     let LedgerError::RuleNotKnown {
         rule,
         year,
@@ -342,12 +345,12 @@ fn an_unknown_year_threshold_is_never_guessed() {
     };
     assert_eq!(
         (rule.as_str(), *year, *known_through),
-        ("1099 reporting threshold", 2027, 2026)
+        ("1099 reporting threshold", 2028, 2027)
     );
     assert!(authority.contains("https://www.irs.gov/"), "{authority}");
     let why = err.to_string();
     for needle in [
-        "2027",
+        "2028",
         "official source",
         "CPA",
         "irs.gov",
@@ -359,14 +362,76 @@ fn an_unknown_year_threshold_is_never_guessed() {
     for never in ["github", "pull request", "docs/", ".md"] {
         assert!(!why.to_lowercase().contains(never), "{never:?} in: {why}");
     }
+    // Every later year is refused too, never given 2027's amount.
+    for later in [2029, 2031] {
+        assert!(matches!(
+            default_threshold(later),
+            Err(LedgerError::RuleNotKnown { .. })
+        ));
+    }
     let l = books();
     assert!(matches!(
-        report_for(&l, 2027, None, &[]),
+        report_for(&l, 2028, None, &[]),
         Err(LedgerError::RuleNotKnown { .. })
     ));
     // An explicit threshold (from the IRS, or the owner or CPA) works.
-    let r = report_for(&l, 2027, Some(dec("2100")), &[]).unwrap();
-    assert_eq!(r.threshold, dec("2100"));
+    let r = report_for(&l, 2028, Some(dec("2200")), &[]).unwrap();
+    assert_eq!(r.threshold, dec("2200"));
+}
+
+/// The 2027 threshold is $2,100 (Rev. Proc. 2026-35 §3.52, payments made
+/// in calendar year 2027), met at exactly the amount (§6041(a): "or
+/// more"), and a payment's year is the year of its date, so the cutoff is
+/// midnight between 2026-12-31 and 2027-01-01. Hand check:
+/// - Vera: 2,099.99 on 2027-12-31 (last day): under 2,100.
+/// - Wes: 2,100.00 on 2027-01-01 (first day): reportable.
+/// - Xan: 2,000.00 on 2026-12-31 and 99.99 on 2027-01-01: 2026 reportable
+///   (2,000.00 = the 2026 threshold); 2027 under (99.99 < 2,100).
+/// - Yuri: 2,000.00 on 2027-01-01: under in 2027 (2,000 < 2,100), where
+///   2026's threshold would have made it reportable.
+#[test]
+fn the_2027_threshold_is_2100_at_exactly_the_amount() {
+    let mut m = members_books();
+    let mut vendor = |name: &str| {
+        let v = m.l.add_vendor(name).unwrap();
+        decide(&mut m.l, v, nec(), true);
+        v
+    };
+    let (vera, wes, xan, yuri) = (vendor("Vera"), vendor("Wes"), vendor("Xan"), vendor("Yuri"));
+    let (labor, bank) = (m.labor, m.bank);
+    for (date, v, amt) in [
+        (d(2027, 12, 31), vera, "2099.99"),
+        (d(2027, 1, 1), wes, "2100.00"),
+        (d(2026, 12, 31), xan, "2000.00"),
+        (d(2027, 1, 1), xan, "99.99"),
+        (d(2027, 1, 1), yuri, "2000.00"),
+    ] {
+        pay(&mut m.l, date, Some(v), labor, bank, amt);
+    }
+    let r27 = report_for(&m.l, 2027, None, &[]).unwrap();
+    assert_eq!(r27.threshold, dec("2100"));
+    let status = |r: &Vendor1099Report, n: &str| (line(r, n).paid, line(r, n).status);
+    assert_eq!(
+        status(&r27, "Vera"),
+        (dec("2099.99"), Status1099::UnderThreshold)
+    );
+    assert_eq!(status(&r27, "Wes"), (dec("2100"), Status1099::Reportable));
+    assert_eq!(
+        status(&r27, "Xan"),
+        (dec("99.99"), Status1099::UnderThreshold)
+    );
+    assert_eq!(
+        status(&r27, "Yuri"),
+        (dec("2000"), Status1099::UnderThreshold)
+    );
+    let r26 = report_for(&m.l, 2026, None, &[]).unwrap();
+    assert_eq!(r26.threshold, dec("2000"));
+    assert_eq!(status(&r26, "Xan"), (dec("2000"), Status1099::Reportable));
+    assert!(
+        r26.vendors
+            .iter()
+            .all(|v| v.name != "Wes" || v.paid == dec("0"))
+    );
 }
 
 /// P3 review R5 and R16: the worksheet never guesses where money is paid
@@ -423,12 +488,17 @@ fn a_report_through_a_day_stops_there() {
 #[test]
 fn dated_rules_go_stale_on_their_review_date() {
     use ledger_core::rules::{THRESHOLD_1099, stale_rules};
+    // The 2026 review is done: 2027 is known, so 2026-11-01 alerts nothing.
     assert!(stale_rules(d(2026, 10, 13)).is_empty());
+    assert!(stale_rules(d(2026, 11, 1)).is_empty());
+    assert!(stale_rules(d(2027, 10, 31)).is_empty());
+    assert_eq!(THRESHOLD_1099.known_through, 2027);
     let due = THRESHOLD_1099.review_after();
+    assert_eq!(due, d(2027, 11, 1));
     assert!(stale_rules(due.pred_opt().unwrap()).is_empty());
     assert_eq!(stale_rules(due).len(), 1);
     assert_eq!(
-        stale_rules(d(2027, 1, 1))[0].name,
+        stale_rules(d(2028, 1, 1))[0].name,
         "1099 reporting threshold"
     );
     assert_eq!(stale_rules(d(2030, 6, 1)).len(), 1);

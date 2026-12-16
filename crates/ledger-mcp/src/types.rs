@@ -533,7 +533,8 @@ pub struct Vendor1099Params {
     /// Calendar year of payment.
     pub year: i32,
     /// Override the reporting threshold, decimal string (default: $600
-    /// through 2025, $2,000 from 2026).
+    /// through 2025, $2,000 in 2026, $2,100 in 2027; a later year is refused
+    /// until a threshold is passed).
     pub threshold: Option<String>,
     /// True: each line carries its payee's full TIN, read from the TIN
     /// vault (or a note saying why not). Default false (last four digits

@@ -95,7 +95,7 @@ pub fn refresh_connections(
     cx: &mut VisualTestContext,
     now: Option<chrono::DateTime<chrono::Utc>>,
 ) {
-    // Finish any in-flight poll first so `forget` + `drive_connections(true)`
+    // Finish any in-flight poll first so `drive_connections(true)`
     // always starts a request against the caller's latest roster.
     pump_until(view, cx, "prior connections poll idle", |app| {
         !app.connections().is_asking()
@@ -104,12 +104,16 @@ pub fn refresh_connections(
         if let Some(t) = now {
             app.set_now(t);
         }
-        app.connections().forget();
         let _ = app.drive_connections(true, cx);
     });
-    pump_until(view, cx, "connections settled", |app| {
-        !app.connections().is_asking()
+    // The worker can finish between pump_until's draw and its idle check.
+    // Our test window has a no-op wake, so paint *after* seeing the answer.
+    wait_until("connections settled", || {
+        view.read_with(cx, |app, _| !app.connections().is_asking())
     });
+    view.update(cx, |app, cx| app.pump(cx));
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
 }
 
 /// Wait until every open tab has loaded its books.

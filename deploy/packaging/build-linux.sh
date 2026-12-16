@@ -40,9 +40,23 @@ sed "s/^version = \".*\"/version = \"$version\"/
      s#^\"LICENSE-APACHE\"#\"$PWD/LICENSE-APACHE\"#
      s#^\"THIRD-PARTY-NOTICES.txt\"#\"$PWD/THIRD-PARTY-NOTICES.txt\"#" \
     deploy/packaging/packager.toml >"$config"
-# The AppImage tools are themselves AppImages; run them without FUSE.
-export APPIMAGE_EXTRACT_AND_RUN=1
-cargo packager --config "$config" --formats "$formats" --release
+# cargo-packager 0.11.8 downloads AppRun with mode 0764, which leaves a
+# launcher only its owner can run (crabnebula-dev/cargo-packager#492).
+# Seed its cache with the same verified launcher for the x86_64 release.
+if [[ ,$formats, == *,appimage,* && $(uname -m) == x86_64 ]]; then
+    launcher="${XDG_CACHE_HOME:-$HOME/.cache}/.cargo-packager/AppImage/AppRun-x86_64"
+    if [[ -f "$launcher" ]]; then
+        cp "$launcher" "$stage/AppRun"
+    else
+        curl -fsSL --retry 3 -o "$stage/AppRun" \
+            https://github.com/tauri-apps/binary-releases/releases/download/apprun-old/AppRun-x86_64
+    fi
+    echo "f30140a43a0a59e46db21bdefdf749b9e9f2c6946e92afabbacf98b8ae73fb4f  $stage/AppRun" | sha256sum -c -
+    install -Dm755 "$stage/AppRun" "$launcher"
+fi
+# Run the tools without FUSE. Cargo already strips the release binary.
+# linuxdeploy's bundled strip cannot read newer .relr.dyn library sections.
+APPIMAGE_EXTRACT_AND_RUN=1 NO_STRIP=1 cargo packager --config "$config" --formats "$formats" --release
 assets='assets = [
   { source = "'$PWD/$stage'/wanderbooks", dest = "/usr/bin/wanderbooks", mode = "0755" },
   { source = "deploy/packaging/install-method-rpm", dest = "/usr/share/wanderbooks/install-method", mode = "0644" },

@@ -42,6 +42,8 @@ pub struct PageCx<'a> {
     pub owner: Option<&'a Arc<dyn crate::owner::Owner>>,
     /// The company's books id, when its folder is in a data root.
     pub book: Option<&'a str>,
+    /// Whether the front company's in-app assistant is running and ready for prompts.
+    pub dock_active: bool,
 }
 
 /// Every page's state, one per tab.

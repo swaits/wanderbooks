@@ -79,6 +79,7 @@ pub enum DockEvent {
     Opened(bool),
     AgentChosen(Agent),
     Resized(f32),
+    Active(bool),
 }
 
 /// What the dock is doing.
@@ -125,6 +126,7 @@ pub struct AgentDock {
     grid: Option<(Bounds<Pixels>, f32, f32)>,
     /// The cell a press began in, until a drag makes it a selection.
     anchor: Option<(usize, usize)>,
+    active: bool,
     _keys: Subscription,
     _wake: Task<()>,
 }
@@ -149,7 +151,13 @@ impl AgentDock {
         let (wake, woken) = async_channel::bounded::<()>(1);
         let task = cx.spawn(async move |this, cx| {
             while woken.recv().await.is_ok() {
-                if this.update(cx, |_, cx| cx.notify()).is_err() {
+                if this
+                    .update(cx, |d, cx| {
+                        d.sync_active(cx);
+                        cx.notify();
+                    })
+                    .is_err()
+                {
                     break;
                 }
             }
@@ -176,6 +184,7 @@ impl AgentDock {
             wake,
             grid: None,
             anchor: None,
+            active: false,
             _keys: keys,
             _wake: task,
         }
@@ -234,8 +243,47 @@ impl AgentDock {
         if self.book != book {
             self.state = State::Idle;
             self.book = book;
+            self.sync_active(cx);
             cx.notify();
         }
+    }
+
+    /// Whether this dock has a live, running in-app assistant for `book`.
+    pub fn is_running_for(&self, book: Option<&str>) -> bool {
+        crate::dock::offered()
+            && book.is_some()
+            && self.book.as_deref() == book
+            && matches!(&self.state, State::Running(s) if !s.exited())
+    }
+
+    fn sync_active(&mut self, cx: &mut Context<Self>) {
+        let now = self.is_running_for(self.book.as_deref());
+        if self.active != now {
+            self.active = now;
+            cx.emit(DockEvent::Active(now));
+        }
+    }
+
+    /// Open and focus this dock and paste `text` into its running assistant
+    /// for `book` without submitting. Returns `false` if none is running.
+    pub fn paste_prompt(
+        &mut self,
+        book: Option<&str>,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.is_running_for(book) {
+            self.sync_active(cx);
+            return false;
+        }
+        self.set_open(true, cx);
+        if let State::Running(s) = &self.state {
+            s.paste_prompt(text);
+        }
+        window.focus(&self.focus, cx);
+        cx.notify();
+        true
     }
 
     /// Whether the dock has the keyboard: the viewer's shortcuts wait.
@@ -273,6 +321,7 @@ impl AgentDock {
     /// Start the agent over (the Start and Restart buttons).
     pub fn restart(&mut self, cx: &mut Context<Self>) {
         self.state = State::Idle;
+        self.sync_active(cx);
         self.start(cx);
     }
 
@@ -862,9 +911,11 @@ fn paint_screen(
 impl Render for AgentDock {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if !crate::dock::offered() {
+            self.sync_active(cx);
             return div().id("agent-dock");
         }
         self.take_answer();
+        self.sync_active(cx);
         if self.open && matches!(self.state, State::Idle) {
             self.start(cx);
         }

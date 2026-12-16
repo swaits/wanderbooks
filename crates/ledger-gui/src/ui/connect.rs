@@ -88,6 +88,12 @@ pub struct Assist {
     pub(super) _poll: Option<gpui::Task<()>>,
 }
 
+impl Assist {
+    pub(super) fn clear_asked(&mut self) {
+        self.asked = None;
+    }
+}
+
 /// A tab's Connect page memory: the command line (found once), the job
 /// under way and its answer, a revoke asked once.
 #[derive(Default)]
@@ -430,26 +436,43 @@ impl WbApp {
         if !s.serves {
             return None;
         }
+        let active = self.dock_active(cx);
         let said = crate::connect::sentence(&s.company, what);
-        let popover = self
-            .assist
-            .asked
-            .as_ref()
-            .filter(|(r, copied, _)| r == route && *copied == said)
-            .map(|(_, copied, _)| asked_popover(copied, s.link, p, cx));
+        let popover = (!active)
+            .then(|| {
+                self.assist
+                    .asked
+                    .as_ref()
+                    .filter(|(r, copied, _)| r == route && *copied == said)
+                    .map(|(_, copied, _)| asked_popover(copied, s.link, p, cx))
+            })
+            .flatten();
         let copy = said.clone();
         let here = route.clone();
+        let (label, aria, desc) = if active {
+            (
+                format!("{}  Ask assistant", icon::CHAT_CENTERED_TEXT),
+                "Ask assistant",
+                "Puts a prompt into the assistant input for you to review or edit before sending",
+            )
+        } else {
+            (
+                format!("{}  Ask your assistant", icon::CHAT_CENTERED_TEXT),
+                "Ask your assistant",
+                "Copies a sentence to paste into your assistant: this window only reads the books",
+            )
+        };
         let button = kit::button(
             "ask-assistant",
-            format!("{}  Ask your assistant", icon::CHAT_CENTERED_TEXT),
+            label,
             Tone::Accent,
             p,
-            cx.listener(move |this, _, _, cx| this.ask(here.clone(), copy.clone(), cx)),
+            cx.listener(move |this, _, window, cx| {
+                this.ask(here.clone(), copy.clone(), window, cx)
+            }),
         )
-        .aria_label("Ask your assistant")
-        .aria_description(
-            "Copies a sentence to paste into your assistant: this window only reads the books",
-        );
+        .aria_label(aria)
+        .aria_description(desc);
         Some(
             div()
                 .w_full()
@@ -463,8 +486,16 @@ impl WbApp {
         )
     }
 
-    fn ask(&mut self, route: Route, sentence: String, cx: &mut Context<Self>) {
-        cx.write_to_clipboard(ClipboardItem::new_string(sentence.clone()));
+    fn ask(
+        &mut self,
+        route: Route,
+        sentence: String,
+        window: &mut gpui::Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.deliver_prompt(sentence.clone(), window, cx) {
+            return;
+        }
         self.assist.clicks += 1;
         let click = self.assist.clicks;
         self.assist.asked = Some((route, sentence, click));

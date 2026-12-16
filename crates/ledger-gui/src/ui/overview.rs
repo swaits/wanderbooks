@@ -87,7 +87,7 @@ pub fn render(pc: &PageCx<'_>, cx: &mut Context<WbApp>) -> AnyElement {
             &p,
         ))
         .child(kpis(b, p, pc.width, cx))
-        .child(attention(b, p, pc.width, state, cx))
+        .child(attention(b, p, pc.width, pc.dock_active, state, cx))
         .child(kit::titled_card(
             "cash-chart-card",
             &p,
@@ -309,6 +309,7 @@ fn attention(
     b: &Books,
     p: Palette,
     width: f32,
+    dock_active: bool,
     state: &State,
     cx: &mut Context<WbApp>,
 ) -> impl IntoElement {
@@ -389,27 +390,21 @@ fn attention(
                         }))
                 })
                 .child(a.title.clone());
-            let app = cx.entity().downgrade();
-            let (title_text, prompt, copied) =
-                (a.title.clone(), a.prompt.clone(), state.copied == Some(i));
-            let copy = move || {
-                let app = app.clone();
-                kit::copy_button(
-                    format!("copy-prompt-{i}"),
-                    &title_text,
-                    prompt.clone(),
-                    copied,
-                    &p,
-                    move |_, cx| {
-                        let _ = app.update(cx, |this, cx| {
-                            if let Some(t) = this.tab_mut() {
-                                t.pages.overview.copied = Some(i);
-                            }
-                            cx.notify();
-                        });
-                    },
-                )
-            };
+            let mut action = Some(kit::prompt_button(
+                format!("copy-prompt-{i}"),
+                "Ask assistant",
+                &a.title,
+                a.prompt.clone(),
+                dock_active,
+                state.copied == Some(i),
+                &p,
+                move |this| {
+                    if let Some(t) = this.tab_mut() {
+                        t.pages.overview.copied = Some(i);
+                    }
+                },
+                cx,
+            ));
             let text = div()
                 .flex_1()
                 .min_w(px(0.0))
@@ -427,7 +422,9 @@ fn attention(
                         .text_color(p.muted)
                         .child(a.detail.clone()),
                 )
-                .when(!wide, |d| d.child(div().pt(px(4.0)).flex().child(copy())));
+                .when(!wide, |d| {
+                    d.child(div().pt(px(4.0)).flex().children(action.take()))
+                });
             div()
                 .w_full()
                 .py(px(8.0))
@@ -438,7 +435,7 @@ fn attention(
                 .gap(px(10.0))
                 .child(kit::icon(glyph, 18.0, color))
                 .child(text)
-                .when(wide, |d| d.child(copy()))
+                .when(wide, |d| d.children(action))
         }))
     };
     let toggle = (hidden > 0 || state.attention_expanded && b.attention.len() > ATTENTION_FIRST)

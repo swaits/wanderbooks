@@ -368,6 +368,19 @@ impl Session {
         self.write(paste_bytes(text, bracketed));
     }
 
+    /// Insert `text` into the agent's input without submitting it (sanitized
+    /// against control characters and line breaks, scrolled to the bottom).
+    pub fn paste_prompt(&self, text: &str) {
+        let bytes = prompt_paste_bytes(text, self.modes().1);
+        if !bytes.is_empty() {
+            let mut term = self.term.lock();
+            term.scroll_display(Scroll::Bottom);
+            term.selection = None;
+            drop(term);
+            self.write(bytes);
+        }
+    }
+
     /// Start a selection at a cell of the screen (`line` from the top).
     pub fn select_from(&self, line: usize, col: usize) {
         let mut term = self.term.lock();
@@ -502,6 +515,29 @@ pub fn paste_bytes(text: &str, bracketed: bool) -> Vec<u8> {
         format!("\x1b[200~{t}\x1b[201~").into_bytes()
     } else {
         t.into_bytes()
+    }
+}
+
+/// Bytes for inserting a prompt into an assistant's input without submitting
+/// it: line breaks become spaces and control characters (including ESC and C1
+/// controls) are stripped so untrusted text can never inject keys or Enter.
+pub fn prompt_paste_bytes(text: &str, bracketed: bool) -> Vec<u8> {
+    let clean: String = text
+        .replace("\r\n", "\n")
+        .chars()
+        .filter_map(|c| match c {
+            '\r' | '\n' | '\t' | '\u{0085}' | '\u{2028}' | '\u{2029}' => Some(' '),
+            c if c.is_control() => None,
+            c => Some(c),
+        })
+        .collect();
+    if clean.is_empty() {
+        return Vec::new();
+    }
+    if bracketed {
+        format!("\x1b[200~{clean}\x1b[201~").into_bytes()
+    } else {
+        clean.into_bytes()
     }
 }
 
@@ -776,6 +812,31 @@ mod tests {
         // Plain letters are typed text, not keys.
         assert_eq!(term_key_bytes(TermKey::Char('a'), none, false), None);
         assert_eq!(term_key_bytes(TermKey::Space, none, false), None);
+    }
+
+    #[test]
+    fn prompt_paste_strips_controls_and_never_submits() {
+        let plain = "In my Wanderbooks books for Acme, please add an account.";
+        assert_eq!(
+            prompt_paste_bytes(plain, true),
+            format!("\x1b[200~{plain}\x1b[201~").into_bytes()
+        );
+        assert_eq!(prompt_paste_bytes(plain, false), plain.as_bytes());
+
+        let hostile =
+            "A\x1b[201~\r\nB\rC\nD\tE\x03\x04\x1b[31m\x7f\u{0085}\u{009b}201~\u{2028}\u{2029}F";
+        let bp = prompt_paste_bytes(hostile, true);
+        assert!(bp.starts_with(b"\x1b[200~") && bp.ends_with(b"\x1b[201~"));
+        let inner = std::str::from_utf8(&bp[6..bp.len() - 6]).unwrap();
+        assert_eq!(inner, "A[201~ B C D E[31m 201~  F");
+        assert!(!inner.chars().any(|c| c.is_control()));
+
+        let raw = prompt_paste_bytes(hostile, false);
+        assert_eq!(raw, inner.as_bytes());
+        assert!(!raw.contains(&b'\r') && !raw.contains(&b'\n') && !raw.contains(&0x1b));
+
+        assert!(prompt_paste_bytes("", true).is_empty());
+        assert!(prompt_paste_bytes("\x1b\x03\x04", true).is_empty());
     }
 
     #[test]

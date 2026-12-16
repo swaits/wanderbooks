@@ -355,7 +355,7 @@ pub fn render_account(pc: &PageCx<'_>, id: u64, cx: &mut Context<WbApp>) -> AnyE
                 )),
         );
     let mut page = page.aria_label(a.name.clone()).child(head);
-    if let Some(badge) = reconciled_badge(b, id, st, &p, cx) {
+    if let Some(badge) = reconciled_badge(b, id, st, pc.dock_active, &p, cx) {
         page = page.child(badge);
     }
     let hist = balance_history(&b.ledger, &[id]);
@@ -744,6 +744,7 @@ fn reconciled_badge(
     b: &Books,
     id: u64,
     st: &State,
+    dock_active: bool,
     p: &Palette,
     cx: &mut Context<WbApp>,
 ) -> Option<AnyElement> {
@@ -785,12 +786,19 @@ fn reconciled_badge(
                             fmt::date(due)
                         )),
                 )
-                .child(copy_chip(
-                    "reconcile-prompt",
-                    "Copy prompt",
+                .child(kit::prompt_button(
+                    "copy-reconcile-prompt",
+                    "Reconcile",
+                    &b.account_label(id),
                     reconcile_prompt(b, id, due),
-                    st,
+                    dock_active,
+                    st.copied.as_deref() == Some("reconcile-prompt"),
                     p,
+                    |this| {
+                        if let Some(t) = this.tab_mut() {
+                            t.pages.accounts.copied = Some("reconcile-prompt".into());
+                        }
+                    },
                     cx,
                 ))
             })

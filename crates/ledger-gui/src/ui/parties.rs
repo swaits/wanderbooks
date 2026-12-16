@@ -1216,6 +1216,7 @@ fn w9_card(
     b: &Books,
     party: &Party,
     st: &State,
+    dock_active: bool,
     p: &Palette,
     cx: &mut Context<WbApp>,
 ) -> AnyElement {
@@ -1249,23 +1250,20 @@ fn w9_card(
                         })
                         .child(text),
                 )
-                .child(kit::copy_button(
+                .child(kit::prompt_button(
                     "party-w9-prompt",
+                    "Request W-9",
                     "collecting the W-9",
                     prompt,
+                    dock_active,
                     copied,
                     p,
-                    {
-                        let e = cx.entity();
-                        move |_, cx| {
-                            e.update(cx, |this, cx| {
-                                if let Some(t) = this.tab_mut() {
-                                    t.pages.parties.copied = Some("party-w9-prompt".into());
-                                }
-                                cx.notify();
-                            })
+                    |this| {
+                        if let Some(t) = this.tab_mut() {
+                            t.pages.parties.copied = Some("party-w9-prompt".into());
                         }
                     },
+                    cx,
                 ))
                 .into_any_element()
         }
@@ -1887,7 +1885,7 @@ pub fn render_party(pc: &PageCx<'_>, id: PartyId, cx: &mut Context<WbApp>) -> An
     let mut right = div().flex().flex_col().gap(px(16.0));
     let mut any = false;
     if b.files_1099(party) || party.w9.is_some() {
-        right = right.child(w9_card(b, party, st, &p, cx));
+        right = right.child(w9_card(b, party, st, pc.dock_active, &p, cx));
         any = true;
     }
     if roles.contains(&Role::Employee) || party.w4.is_some() {

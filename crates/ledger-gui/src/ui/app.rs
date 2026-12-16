@@ -598,9 +598,43 @@ impl WbApp {
                 }
             }
             DockEvent::AgentChosen(a) => self.dock_agent = a,
-            DockEvent::Opened(_) => {}
+            DockEvent::Opened(_) | DockEvent::Active(_) => {}
         }
         cx.notify();
+    }
+
+    /// Whether the front company's in-app assistant is running and ready for prompts.
+    pub fn dock_active(&self, cx: &gpui::App) -> bool {
+        let Some(t) = self.tab() else { return false };
+        let book = crate::owner::book_id_of_dir(&t.source.data_dir);
+        t.dock
+            .as_ref()
+            .is_some_and(|d| d.read(cx).is_running_for(book.as_deref()))
+    }
+
+    /// Route `prompt` into the front company's running in-app assistant (opening
+    /// and focusing its dock, never submitting, never touching the clipboard), or
+    /// copy it to the clipboard when none is running. Returns `true` if routed.
+    pub fn deliver_prompt(
+        &mut self,
+        prompt: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let book = self
+            .tab()
+            .and_then(|t| crate::owner::book_id_of_dir(&t.source.data_dir));
+        if let Some(dock) = self.tab().and_then(|t| t.dock.clone())
+            && dock.update(cx, |d, cx| {
+                d.paste_prompt(book.as_deref(), &prompt, window, cx)
+            })
+        {
+            self.assist.clear_asked();
+            cx.notify();
+            return true;
+        }
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string(prompt));
+        false
     }
 
     /// Closing tab `i` was asked (its close control): held → nothing, an
@@ -1534,6 +1568,7 @@ impl WbApp {
                 status: &status,
                 owner: self.owner.as_ref(),
                 book: book.as_deref(),
+                dock_active: self.dock_active(cx),
             };
             let pg = page::render(&pc, cx);
             let ask = self.ask_header(&route, p, cx);

@@ -330,12 +330,20 @@ Let `A` = accounts reconciled, `M` = cleared lines per account, `U` = unrecorded
 
 ### W6. Missing Receipts & Outstanding Issues
 
+> **Since the baseline** — In 0.1.1, read `books.start` and pass
+> `needs_attention.next_offset` back as `attention_offset` until no next
+> offset remains. Counts cover the whole queue. After a change, start again
+> at the first page. Each member liability account has one reminder for its
+> unlinked expenses. Use `books.search_entries` with the account’s
+> `account_id` and `unlinked_member_expenses: true` to review them.
+> The estimates below describe the earlier interface at `e9bd65b9a`.
+
 - **Scope:** Discovering all open operational/compliance issues (missing receipts on posted entries, drafts `building` or `awaiting_evidence`, open manual items, member-paid expenses awaiting `set_entry_settles`, uncategorized accounts, unreconciled accounts, failed PDF text extractions, overdue/unsent invoices, missing W-9s/1099 decisions), triaging with the human, parking drafts awaiting evidence, recording decisions/open items, and closing issues cleanly.
 - **Source refs:** `crates/ledger-package/src/attention.rs:1-1941` (all 39 attention kinds), `tools/kept.rs:1055-1361,1571-1748`, `tools/drafts.rs:114-256`, `tools/reports.rs:780-944`, `tools/evidence.rs:179-203`, `agent_evals/draft_awaiting_a_receipt.json`, `handbook/drafts-and-reversals.md`, `handbook/settings-and-conventions.md`.
 - **Exact existing tools:** `books.start`, `books.digest`, `books.list_drafts`, `books.set_draft_state`, `books.discard_draft`, `books.open_items`, `books.raise_item`, `books.resolve_item`, `books.record_decision`, `books.decisions`, `books.search_entries`, `books.get_entry`, `books.list_receipts`, `books.get_receipt`, `books.attach_receipt`, `books.set_entry_settles`, `books.set_entry_party`, `books.set_tax_category`, `books.documents`, `books.vendor_1099`.
-- **Needed inputs & dependencies — Major Visibility Gap Discovered in Source:**
+- **Discovery limits at the baseline commit**
   1. `books.start` runs `ledger_package::attention::find()` (39 kinds), **but truncates `needs_attention.items` at 12** (and pops down to **4** under the 8 KB `START_MAX` budget at `kept.rs:1326-1328`) and truncates `drafts.awaiting_evidence` at 10 (popped down to **3** at `kept.rs:1329-1331`).
-  2. **There is NO `books.needs_attention` tool!** When `needs_attention.counts` shows 25 total items across 9 kinds, `books.start` hides 13–21 of them. To reconstruct the hidden items, the agent must fan out across **6–9 different tools** (`books.list_drafts`, `books.digest(since="YYYY-01-01")`, `books.open_items`, `books.documents(kind="invoices")`, `books.documents(kind="bills")`, `books.vendor_1099`, `books.parties`, `books.list_assets`, `books.list_periods`) — **and even then**, three attention kinds (`member_paid`, `extraction_failed`, `invoice_never_sent` / `invoice_not_reminded` thresholds) have **no dedicated filter tool**!
+  2. **At the baseline commit there was no queue pagination.** When `needs_attention.counts` shows 25 total items across 9 kinds, `books.start` hides 13–21 of them. To reconstruct the hidden items, the agent must fan out across **6–9 different tools** (`books.list_drafts`, `books.digest(since="YYYY-01-01")`, `books.open_items`, `books.documents(kind="invoices")`, `books.documents(kind="bills")`, `books.vendor_1099`, `books.parties`, `books.list_assets`, `books.list_periods`) — **and even then**, three attention kinds (`member_paid`, `extraction_failed`, `invoice_never_sent` / `invoice_not_reminded` thresholds) have **no dedicated filter tool**!
   3. `books.digest` only scans entries posted since `since` (or `since_seq`) — missing receipts on entries *earlier* than `since` won't appear unless you pass `since="1900-01-01"` (which dumps the entire ledger's posted entries into context!).
 
 #### Real Current Trace vs Proposed Trace (W6 Typical: Weekly Triage — 3 Drafts Awaiting Evidence, 2 Missing Receipts, 2 Open Items, 2 Unsettled Member Reimbursements)
@@ -365,8 +373,8 @@ Let `K_hidden` = distinct domains needed when `books.start` truncates (`0` if `�
 | **Worst (backlog cleanup: 40 attention items incl. 15 missing receipts across prior year, 10 drafts, 5 member-paid unsettled, 5 open items)** | Tools / ParReads / Rounds / CLI / Human | `1 + 8 + 25(get_entry) + 15(2) + 10(2) + 5 + 5 + 1 = 95` / `3` / `14+` / `30` (or batched) / `3` | `1 + 1 + 1(get_entries) + 15(2) + 10(preview) + 1(post_entries) + 5 + 5 + 1 = 55` / `1` / `9` / `2` batched / `3` |
 
 - **Unsupported steps (honest limits):**
-  - **No `books.needs_attention` pagination/filter tool**: `books.start` silently drops items past 12 (or 4 under `START_MAX`).
-  - **No filter for `member_paid` unsettled entries or `extraction_failed` PDFs** outside `books.start`'s truncated list.
+  - At the baseline commit, `books.start` omitted items beyond the first 12 (or 4 under `START_MAX`).
+  - The baseline had no filter for `member_paid` entries or `extraction_failed` PDFs outside the first page of `books.start`.
 
 ---
 
@@ -657,7 +665,7 @@ Let `A_rec` = accounts to reconcile (see W5), `M_cl` = months closed in one catc
   - **Audit gate (`reports.rs:1199-1239`, `audit.rs:245-271`):** Once a book has declared `audits` and holds at least one audit run (or `policy.cpa_package_requires_audit = refuse`), `books.export_cpa_package` refuses with `audit_required` unless an audit of scope `cpa_handoff` or `full` stands at the **current `figure_head`** AND has a `period.attested` claim meeting `policy.attestation_bar` (default for year-level: `reasoning_effort >= high`, `adversarial == true`, `verifier_agents >= 2`). Overriding requires human-supplied `without_audit_reason` (journaled as a decision).
   - **Open drafts gate (`reports.rs:1243-1285`):** Any draft dated `<= as_of` refuses with `open_drafts` unless posted/discarded or overridden with `allow_open_drafts`.
   - **TIN vault isolation (`BS-partner-2`, `tin_files.rs`):** Full TINs go ONLY via `set_tin`/`set_w9` (and W-9 PDF via `begin_upload(purpose="w9")`). The exported CPA zip (and any TIN-bearing CSV) is recorded in `tin_files` so it can never be accidentally filed back into the books (`mcp_journeys.rs:749-828`).
-  - **Stale legal thresholds (`handbook/rules-that-change.md`):** For tax years past Wanderbooks' built-in IRS table (e.g., >2026), `books.vendor_1099` refuses until the agent confirms the IRS threshold with the human and passes `threshold` explicitly.
+  - **Stale legal thresholds (`handbook/rules-that-change.md`):** The baseline knew the general threshold through 2026. Version 0.1.1 also includes the [published 2027 threshold](https://www.irs.gov/pub/irs-drop/rp-26-35.pdf#page=23). For 2028 and later, `books.vendor_1099` refuses until the agent confirms the applicable figure with the human and passes `threshold` explicitly.
 
 #### Real Current Trace vs Proposed Trace (W13 Typical: Clean Year-End, 12 Closed Months, 1 Missing W-9 + 1 Undecided 1099 Vendor, Existing `cpa_handoff` Audit & Attestation)
 

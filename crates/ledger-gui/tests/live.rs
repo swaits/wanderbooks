@@ -122,6 +122,47 @@ fn a_change_in_another_process_shows_up_live() {
     );
 }
 
+/// A request arriving during a reload must wait for the snapshot it refers
+/// to. Otherwise the tab would discard a valid new entry as a missing one.
+#[test]
+fn a_suggestion_never_overtakes_its_entry() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("books-data");
+    drop(Store::create(&data, Currency::USD).unwrap());
+    ledger_store::ops::prepare(&data).unwrap();
+    let today = NaiveDate::from_ymd_opt(2026, 10, 12).unwrap();
+    let writer = Mutex::new(Some(data.clone()));
+    let loader = Loader::spawn(
+        Source {
+            data_dir: data,
+            today: Some(today),
+        },
+        Arc::new(move || {
+            // Write right as the loader hands the first snapshot to the UI.
+            if let Some(data) = writer.lock().unwrap().take() {
+                let mut store = Store::open(&data).unwrap();
+                let entry_id = store.create_entry(today, "New draft").unwrap();
+                ledger_store::ops::request(
+                    &data,
+                    ledger_store::ops::ViewerTarget::Entry { entry_id },
+                )
+                .unwrap();
+            }
+        }),
+    );
+    let mut books = None;
+    loop {
+        match loader.wait(Duration::from_secs(10)).expect("loader update") {
+            Update::Books(b) => books = Some(b),
+            Update::Show(target) => {
+                assert!(ledger_gui::show::resolve(&books.unwrap(), target).is_some());
+                break;
+            }
+            Update::Error(e) => panic!("{e}"),
+        }
+    }
+}
+
 /// A setting the server journals while the viewer runs is followed (the
 /// books' own settings, the only ones the viewer reads: D-44); a settings
 /// file beside the books is never read.

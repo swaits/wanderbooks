@@ -166,7 +166,7 @@ impl Loader {
     }
 
     /// Every update since the last call, in order (books before the
-    /// navigation that refers to them).
+    /// suggestion that refers to them).
     pub fn poll(&self) -> Vec<Update> {
         self.rx.try_iter().collect()
     }
@@ -253,15 +253,19 @@ fn run(
     // Gone is looked at before every try and between the phases of a load
     // (the load itself, the picture built from it, the send): a tab closed
     // while the books can't be read costs no further load.
-    let mut snap = loop {
+    // Read requests before the journal, but deliver them after the books.
+    // A request received during a load may name an entry the next snapshot
+    // will be the first to contain.
+    let (mut snap, first_show) = loop {
         if gone() {
             return;
         }
         attempts
             .attempts
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let show = ledger_store::ops::read(&source.data_dir);
         match Snapshot::load(&source.data_dir) {
-            Ok(s) => break s,
+            Ok(s) => break (s, show),
             Err(e) => {
                 if gone() {
                     return;
@@ -307,8 +311,8 @@ fn run(
     // Offer new suggestions and, on startup, one from the last two minutes.
     let started = chrono::Utc::now();
     let mut last_show = 0u64;
-    let mut check_show = |send: &dyn Fn(Update)| {
-        if let Some(cmd) = ledger_store::ops::read(&source.data_dir)
+    let mut check_show = |request: Option<ledger_store::ops::ViewerCommand>| {
+        if let Some(cmd) = request
             && cmd.seq != last_show
         {
             let first_look = last_show == 0;
@@ -320,7 +324,7 @@ fn run(
             }
         }
     };
-    check_show(&send);
+    check_show(first_show);
 
     let mut watcher = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
         if res.is_ok() {
@@ -379,6 +383,7 @@ fn run(
         if gone() {
             return;
         }
+        let show = ledger_store::ops::read(&source.data_dir);
         let before = snap.journal_seq();
         let grew = match snap.refresh() {
             Ok(n) => n > 0,
@@ -413,6 +418,6 @@ fn run(
         if gone() {
             return;
         }
-        check_show(&send);
+        check_show(show);
     }
 }

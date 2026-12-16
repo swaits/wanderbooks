@@ -102,6 +102,8 @@ pub struct Tab {
     pub company: Company,
     /// One suggestion per company. Never saved in preferences or history.
     pub(super) suggestion: Option<ledger_store::ops::ViewerTarget>,
+    /// Reloading the same books must not revive a handled suggestion.
+    last_show: Option<u64>,
 }
 
 impl Tab {
@@ -134,6 +136,7 @@ impl Tab {
             owner: Default::default(),
             company: Company::default(),
             suggestion: None,
+            last_show: None,
         }
     }
 
@@ -161,6 +164,7 @@ impl Tab {
             _dock_events: None,
             owner: Default::default(),
             suggestion: None,
+            last_show: None,
         }
     }
 
@@ -175,6 +179,7 @@ impl Tab {
                 Update::Books(b) => {
                     if self.company.loaded(&b, &mut self.nav, &mut self.pages) {
                         self.suggestion = None;
+                        self.last_show = None;
                     }
                     self.books = Some(b);
                     self.error = None;
@@ -182,7 +187,12 @@ impl Tab {
                     self.pages.receipts.refresh();
                 }
                 Update::Error(e) => self.error = Some(e),
-                Update::Show(target) => self.offer(target),
+                Update::Show(cmd) => {
+                    if self.last_show != Some(cmd.seq) {
+                        self.last_show = Some(cmd.seq);
+                        self.offer(cmd.target);
+                    }
+                }
             }
         }
         any | self.pages.receipts.pump() | self.owner.poll()

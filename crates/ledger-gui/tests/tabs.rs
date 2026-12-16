@@ -231,6 +231,16 @@ mod gpui_tests {
         assert_eq!(top(cx), scrolled, "dismiss reset the scroll");
         assert!(!view.read_with(cx, |v, _| v.tabs()[0].nav.can_back()));
         assert!(gpui_support::bounds(cx, "view-offer").is_none());
+        let before = view.read_with(cx, |app, _| app.tabs()[0].updates);
+        view.update(cx, |app, cx| app.reload(cx));
+        pump_until(&view, cx, "reload finishes", |app| {
+            app.tabs()[0].updates > before
+        });
+        assert!(
+            gpui_support::bounds(cx, "view-offer").is_none(),
+            "reload revived a dismissed suggestion"
+        );
+        assert_eq!(top(cx), scrolled);
 
         show_tab(&view, cx, "Beta Co");
         assert_eq!(top(cx), initial, "beta inherited alpha's page scroll");

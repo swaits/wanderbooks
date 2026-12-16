@@ -31,7 +31,7 @@ pub enum Update {
     Books(Arc<Books>),
     Error(String),
     /// The agent asked the viewer to show something (`books.show`).
-    Show(ledger_store::ops::ViewerTarget),
+    Show(ledger_store::ops::ViewerCommand),
 }
 
 /// The viewer's presence on the books (`ledger_store::ops::Presence`), held
@@ -302,29 +302,30 @@ fn run(
         (update, disk)
     };
     let (first, disk) = build(&snap, None);
-    let mut last_disk = Some(disk);
+    let mut last_disk = matches!(first, Update::Books(_)).then_some(disk);
     if gone() {
         return;
     }
     send(first);
 
     // Offer new suggestions and, on startup, one from the last two minutes.
-    let started = chrono::Utc::now();
-    let mut last_show = 0u64;
+    let mut last_show = first_show.as_ref().and_then(|cmd| {
+        let recent = chrono::DateTime::parse_from_rfc3339(&cmd.at).is_ok_and(|t| {
+            chrono::Utc::now().signed_duration_since(t) < chrono::Duration::minutes(2)
+        });
+        (!recent).then_some(cmd.seq)
+    });
     let mut check_show = |request: Option<ledger_store::ops::ViewerCommand>| {
         if let Some(cmd) = request
-            && cmd.seq != last_show
+            && Some(cmd.seq) != last_show
         {
-            let first_look = last_show == 0;
-            last_show = cmd.seq;
-            let recent = chrono::DateTime::parse_from_rfc3339(&cmd.at)
-                .is_ok_and(|t| started.signed_duration_since(t) < chrono::Duration::minutes(2));
-            if !first_look || recent {
-                send(Update::Show(cmd.target));
-            }
+            last_show = Some(cmd.seq);
+            send(Update::Show(cmd));
         }
     };
-    check_show(first_show);
+    if last_disk.is_some() {
+        check_show(first_show);
+    }
 
     let mut watcher = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
         if res.is_ok() {
@@ -388,6 +389,7 @@ fn run(
         let grew = match snap.refresh() {
             Ok(n) => n > 0,
             Err(e) => {
+                last_disk = None;
                 send(Update::Error(problem(&e, || {
                     "Reading the journal failed".into()
                 })));
@@ -406,14 +408,19 @@ fn run(
             && last_disk
                 .as_ref()
                 .is_some_and(|d| *d != ledger_store::DiskCheck::Matches && snap.check_disk() != *d);
-        if grew || disk_changed || new_day != day {
+        // A failed build advances the snapshot but leaves the tab behind.
+        // Retry even if no other write arrives, then deliver the suggestion.
+        if last_disk.is_none() || grew || disk_changed || new_day != day {
             day = new_day;
             let (update, disk) = build(&snap, grew.then_some(before));
-            last_disk = Some(disk);
+            last_disk = matches!(update, Update::Books(_)).then_some(disk);
             if gone() {
                 return;
             }
             send(update);
+            if last_disk.is_none() {
+                continue;
+            }
         }
         if gone() {
             return;

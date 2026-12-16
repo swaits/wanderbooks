@@ -99,8 +99,10 @@ fn a_change_in_another_process_shows_up_live() {
     let deadline = Instant::now() + Duration::from_secs(10);
     let mut shown = false;
     while Instant::now() < deadline {
-        if let Some(Update::Show(ledger_store::ops::ViewerTarget::Entry { entry_id })) =
-            loader.wait(Duration::from_millis(200))
+        if let Some(Update::Show(ledger_store::ops::ViewerCommand {
+            target: ledger_store::ops::ViewerTarget::Entry { entry_id },
+            ..
+        })) = loader.wait(Duration::from_millis(200))
         {
             assert_eq!(entry_id, e);
             shown = true;
@@ -154,8 +156,8 @@ fn a_suggestion_never_overtakes_its_entry() {
     loop {
         match loader.wait(Duration::from_secs(10)).expect("loader update") {
             Update::Books(b) => books = Some(b),
-            Update::Show(target) => {
-                assert!(ledger_gui::show::resolve(&books.unwrap(), target).is_some());
+            Update::Show(cmd) => {
+                assert!(ledger_gui::show::resolve(&books.unwrap(), cmd.target).is_some());
                 break;
             }
             Update::Error(e) => panic!("{e}"),

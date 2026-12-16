@@ -33,7 +33,9 @@
 //!      so two requests that differ only in a tax id are two requests. A
 //!      call whose answer was too long to keep is repeated in words: it
 //!      was done, its lines are named, nothing is done again. The access
-//!      log records a repeat as `repeat`.
+//!      log records a repeat as `repeat`. What else needs attention
+//!      (next_steps.rs INVARIANT 6) is no part of the answer kept: it is
+//!      said as it is now.
 //!   4. A call that answered ok and wrote lines commits with a closing
 //!      line holding its answer; one that answered with an error, was
 //!      stopped by a close or failed by any other means rolls back, is

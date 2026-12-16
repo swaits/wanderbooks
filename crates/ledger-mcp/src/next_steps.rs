@@ -23,12 +23,23 @@
 //!   5. Next steps from the books' attention list are the viewer's own
 //!      items (ledger_package::attention), filtered to the subject the
 //!      call touched.
+//!   6. At a checkpoint (`books.digest`, and a preview-then-confirm tool
+//!      once its confirmed call has committed) one more step says how many
+//!      items need attention and tells the agent to work them, starting
+//!      with books.start, which lists them and never says this itself
+//!      (`nudge`): the count and fixed words, none of the books' text, and nothing
+//!      when there are none or the caller may not read. Every other read,
+//!      preview, draft step and refusal is without it. It is worked out
+//!      when the answer is sent, so it is never in the journal and a
+//!      repeated call says what is so now.
+//!   7. No step moves the human's viewer: books.show is for when they ask.
 //! ```
 
 use super::BooksServer;
-use super::guards;
+use super::{calls, guards};
+use crate::scopes::{Needs, TABLE};
 use ledger_package::{Integrity, Severity, Target};
-use rmcp::model::{CallToolResponse, ContentBlock};
+use rmcp::model::{CallToolResponse, CallToolResult, ContentBlock};
 use serde_json::{Map, Value, json};
 use std::collections::HashSet;
 use std::sync::OnceLock;
@@ -216,22 +227,15 @@ pub(crate) fn tool_steps(
                 ));
             }
         }
-        "books.post_entry" | "books.reverse_entry" => {
+        "books.post_entry" => {
+            steps.push(digest_step());
             if let Some(id) = entry {
                 steps.push(Step::tool(
-                    "books.show",
+                    "books.reverse_entry",
                     with_entry(id),
-                    "Show the human the entry and what it moved.",
+                    "Only if this was posted in error: reverse it (posted entries are never edited).",
                     false,
                 ));
-                if tool == "books.post_entry" {
-                    steps.push(Step::tool(
-                        "books.reverse_entry",
-                        with_entry(id),
-                        "Only if this was posted in error: reverse it (posted entries are never edited).",
-                        false,
-                    ));
-                }
             }
         }
         "books.draft_from_template" => {
@@ -404,12 +408,10 @@ pub(crate) fn tool_steps(
     steps
 }
 
-/// The attention items about the subject of the call, as steps.
-fn attention_steps(
-    server: &BooksServer,
-    subject: Subject,
-    store: &ledger_store::Store,
-) -> Vec<Step> {
+/// What needs attention in the books, from the one finder the viewer and
+/// `books.start` use, without its check of every stored file (only
+/// `books.start` and `books.verify` read those).
+fn attention(server: &BooksServer, store: &ledger_store::Store) -> Vec<ledger_package::Attention> {
     let cfg = server.settings();
     let settings = ledger_package::Settings {
         company: &cfg.company,
@@ -418,8 +420,16 @@ fn attention_steps(
         investing_accounts: &cfg.roles.investing,
     };
     let today = ledger_core::settings::today_in(cfg.timezone.as_deref());
-    let items = ledger_package::find_with(store, today, &settings, &Integrity::default());
-    items
+    ledger_package::find_with(store, today, &settings, &Integrity::default())
+}
+
+/// The attention items about the subject of the call, as steps.
+fn attention_steps(
+    server: &BooksServer,
+    subject: Subject,
+    store: &ledger_store::Store,
+) -> Vec<Step> {
+    attention(server, store)
         .into_iter()
         .filter(|a| match (subject, a.target) {
             (Subject::Entry(s), Target::Entry(t)) => s == t,
@@ -483,6 +493,69 @@ fn digest_step() -> Step {
     )
 }
 
+/// Whether a call that succeeded is a confirmed change, whose answer says
+/// what else is open (INVARIANT 6); `books.digest` says it in its own body.
+pub(crate) fn checkpoint(tool: &str, args: Option<&Map<String, Value>>) -> bool {
+    calls::is_write_call(tool, args)
+        && TABLE
+            .iter()
+            .any(|(n, needs)| *n == tool && *needs == Needs::PostWhenConfirmed)
+}
+
+/// The step for `open` items; none when nothing is open.
+fn open_step(open: usize) -> Option<Step> {
+    if open == 0 {
+        return None;
+    }
+    let items = if open == 1 { "item" } else { "items" };
+    let why = format!(
+        "{open} {items} in Needs attention. Call books.start now. Review every item, resolve what you are authorized to, and ask the human for any missing evidence or approval. Report what is still blocked."
+    );
+    Some(Step::tool("books.start", None, &why, true))
+}
+
+/// What the books have open now, as that step.
+pub(crate) fn open_now(server: &BooksServer, store: &ledger_store::Store) -> Option<Step> {
+    open_step(attention(server, store).len())
+}
+
+/// Say on a [`checkpoint`]'s answer how much needs attention (INVARIANT
+/// 6). Called once the call is closed, for a caller who may read the books:
+/// the finder reads the committed journal, and counts an open call's own
+/// work wrongly.
+pub(crate) fn nudge(server: &BooksServer, out: &mut Result<CallToolResponse, rmcp::ErrorData>) {
+    let Ok(CallToolResponse::Complete(r)) = out else {
+        return;
+    };
+    if r.is_error == Some(true) {
+        return;
+    }
+    let Some(Value::Object(mut body)) = r.structured_content.clone() else {
+        return;
+    };
+    let Ok(Some(step)) = server.lock().map(|store| open_now(server, &store)) else {
+        return;
+    };
+    if let Value::Array(steps) = body.entry("next_steps").or_insert_with(|| json!([])) {
+        steps.push(step.to_json());
+    }
+    set_body(r, Value::Object(body));
+}
+
+/// Make `after` the answer's body: the structure, and the text block that
+/// says the same JSON (server.rs INVARIANT 1).
+fn set_body(r: &mut CallToolResult, after: Value) {
+    let before = r.structured_content.take();
+    for c in &mut r.content {
+        if let ContentBlock::Text(t) = c
+            && serde_json::from_str::<Value>(&t.text).ok() == before
+        {
+            t.text = after.to_string();
+        }
+    }
+    r.structured_content = Some(after);
+}
+
 /// Put the envelope on a tool's answer (INVARIANT 1). `wrote` is the head
 /// after the call's last write, when it wrote.
 pub(crate) fn apply(
@@ -510,10 +583,9 @@ pub(crate) fn apply(
         }
         return Ok(CallToolResponse::Complete(r));
     }
-    let Some(Value::Object(mut body)) = r.structured_content.take() else {
+    let Some(Value::Object(mut body)) = r.structured_content.clone() else {
         return Ok(CallToolResponse::Complete(r));
     };
-    let before = Value::Object(body.clone());
     let mutating = mutating_tools().contains(tool);
     let result = Value::Object(body.clone());
     let mut steps = tool_steps(tool, args, &result);
@@ -548,16 +620,7 @@ pub(crate) fn apply(
     if let Some(head) = head {
         body.entry("head").or_insert(head);
     }
-    let after = Value::Object(body);
-    // The same JSON in the text block (server.rs INVARIANT 1).
-    for c in &mut r.content {
-        if let ContentBlock::Text(t) = c
-            && serde_json::from_str::<Value>(&t.text).is_ok_and(|v| v == before)
-        {
-            t.text = after.to_string();
-        }
-    }
-    r.structured_content = Some(after);
+    set_body(&mut r, Value::Object(body));
     Ok(CallToolResponse::Complete(r))
 }
 
@@ -578,6 +641,34 @@ mod tests {
         assert_eq!(a["confirmed"], true);
         assert_eq!(a["preview"], "abc");
         assert!(steps[0].required);
+    }
+
+    /// INVARIANT 6: where it is said, and what: nothing for nothing open.
+    #[test]
+    fn the_open_count_is_said_at_checkpoints_only() {
+        assert!(open_step(0).is_none());
+        for (n, says) in [
+            (1, "1 item in Needs attention. Call books.start now."),
+            (25, "25 items in Needs attention. Call books.start now."),
+        ] {
+            let step = open_step(n).unwrap().to_json();
+            assert!(step["why"].as_str().unwrap().starts_with(says), "{step}");
+            assert_eq!(step["required"], true, "{step}");
+            assert!(step.to_string().len() < 300, "{step}");
+        }
+        let yes = json!({"confirmed": true}).as_object().cloned();
+        for tool in BooksServer::tool_router().list_all() {
+            let previews = TABLE
+                .iter()
+                .any(|(n, needs)| *n == tool.name && *needs == Needs::PostWhenConfirmed);
+            assert!(!checkpoint(&tool.name, None), "{}", tool.name);
+            assert_eq!(
+                checkpoint(&tool.name, yes.as_ref()),
+                previews,
+                "{}",
+                tool.name
+            );
+        }
     }
 
     #[test]

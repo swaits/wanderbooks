@@ -765,7 +765,7 @@ pub fn show_end_doc() -> String {
 /// Result of `books.show`.
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct ShowOut {
-    /// What the viewer was asked to show.
+    /// What the viewer's View button opens, once the human clicks it.
     pub shown: String,
     /// Whether a viewer has these books open now.
     pub viewer_open: bool,
@@ -2234,6 +2234,9 @@ pub struct DigestOut {
     /// documents needing attention (overpaid, not in the ledger), as of
     /// today (books.control_check): look at each with the human.
     pub control_problems: Vec<String>,
+    /// What is open in Needs attention, to work now; absent when nothing is.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub next_steps: Vec<crate::server::kept::NextStepOut>,
 }
 
 /// An account due for reconciliation (`books.digest`).

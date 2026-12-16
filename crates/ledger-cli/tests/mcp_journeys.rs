@@ -2239,6 +2239,11 @@ fn mcp_vendor_1099() {
     let shown = mcp.call("books.show", json!({"entry_id": id}));
     assert!(shown["shown"].as_str().unwrap().contains(&format!("#{id}")));
     assert_eq!(shown["viewer_open"], true);
+    let note = shown["note"].as_str().unwrap();
+    assert!(
+        note.contains("click View") && note.contains("has not moved") && !note.contains("shows"),
+        "{note}"
+    );
     let cmd = ledger_store::ops::read(&books.dir()).expect("request written");
     assert_eq!(
         cmd.target,
@@ -2249,6 +2254,7 @@ fn mcp_vendor_1099() {
     let shown = mcp.call("books.show", json!({"page": "cash"}));
     assert_eq!(shown["viewer_open"], false);
     assert!(shown["note"].as_str().unwrap().contains("No viewer"));
+    assert!(shown["note"].as_str().unwrap().ends_with("click View."));
     let err = mcp.call_err("books.show", json!({"entry_id": 9999}));
     assert!(err.contains("unknown entry"), "{err}");
     let err = mcp.call_err("books.show", json!({"page": "cash", "search": "x"}));

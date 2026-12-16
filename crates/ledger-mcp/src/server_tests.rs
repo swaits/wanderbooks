@@ -1758,3 +1758,49 @@ fn a_call_with_a_tax_id_in_free_text_is_refused_unrun_and_writes_nothing() {
         assert_eq!(log[1], ("books.draft_entry".into(), refused("tin_in_text"), true));
     });
 }
+
+/// next_steps.rs INVARIANT 7: the human's viewer stays where they left it.
+/// Every sentence the server sends that names books.show and isn't the
+/// viewer section's own account of it ties it to the human's asking or
+/// only lists it among the report tools.
+#[test]
+fn no_text_sends_the_agent_to_the_viewer_unasked() {
+    for (id, md) in handbook::SECTIONS {
+        for line in md.lines().filter(|l| l.contains("books.show")) {
+            assert!(
+                line.contains("human asks")
+                    || line.contains("they ask")
+                    || line.contains("books.show and the viewer")
+                    || line.contains("books.show says which dates")
+                    || line.starts_with('#'),
+                "{id}: {line}"
+            );
+        }
+    }
+    for p in prompts::PROMPTS {
+        assert!(!p.text.contains("books.show"), "{}", p.name);
+    }
+    let text = handbook::connect_text(&crate::settings::Settings::default(), "USD");
+    assert!(!text.contains("books.show"), "{text}");
+    assert!(text.contains("show the affected balances"), "{text}");
+    assert!(
+        text.contains("Work every item in Needs attention"),
+        "{text}"
+    );
+    let tools = BooksServer::tool_router().list_all();
+    for t in &tools {
+        let d = t.description.as_deref().unwrap_or_default();
+        assert_eq!(
+            d.contains("click View"),
+            t.name == "books.show",
+            "{}: {d}",
+            t.name
+        );
+    }
+    let result = serde_json::json!({"entry_id": 1, "file": {"download": "x"}});
+    for t in &tools {
+        for s in next_steps::tool_steps(&t.name, Some(&serde_json::Map::new()), &result) {
+            assert_ne!(s.tool.as_deref(), Some("books.show"), "{}", t.name);
+        }
+    }
+}

@@ -131,7 +131,7 @@ Conventions, decisions, open items and approvals live in the books too
 when; `books.start` lists them, and the handbook's
 settings-and-conventions section says how to use them.
 
-- `books.start { focus?, agent? }` (read-only, at most 8 KB; `_meta`
+- `books.start { focus?, agent?, attention_offset? }` (read-only, at most 8 KB; `_meta`
   `anthropic/alwaysLoad: true`, so a client that defers tools loads it up
   front) → `{ book: { id, url, name,
   timezone, today, fiscal_year, base_currency, basis }, you?: { principal,
@@ -159,10 +159,16 @@ settings-and-conventions section says how to use them.
   `reconciliation` the accounts reconciled to statements and which are
   behind or never reconciled; `needs_attention` the twelve most urgent
   items (problems first) with every item counted by kind: the same list
-  the viewer draws, from one function (`ledger_package::attention`). If
+  the viewer draws, from one function (`ledger_package::attention`).
+  When more follow, `needs_attention.next_offset` says where, counted from
+  the items the answer had room for: `books.start { attention_offset }`
+  goes on from there (its `next_steps` too), with the same `counts`, so
+  items blocked at the top never hide the rest. A change to the books can
+  move items: start again without an offset after one. If
   the answer would pass 8 KiB it shortens, in this order: convention
-  summaries, attention items (to four), waiting drafts (to three), then
-  the lists below, each saying how many more in `truncated`.
+  summaries, attention items (to four, each with its step), waiting drafts (to
+  three), then the lists below, each saying how many more in `truncated`,
+  and last the attention items again (to one).
   `format_upgrade` is there only for books waiting for a format upgrade
   (below); its next step comes first, before anything else, at every
   start until it is done: `books.handbook {section: "format-upgrade"}`,
@@ -697,7 +703,7 @@ on their own, aside, and what every call writes by design: the access
 log, the viewer's side channel, the books' own backup, files handed over)
 as they were (`read_only_tools_change_nothing`). `books.show` is read-only though it
 writes the viewer's request into the books' `ops/` folder: that folder
-is a side channel, never journaled, and moves only the view.
+is a side channel, never journaled, and only puts up a View button.
 
 **Failing closed.** Tool bodies run on blocking threads, one at a time on
 the store. If a request panics (an internal error), the journal may hold a
@@ -855,13 +861,29 @@ written"; every read works as ever. No tool can give the go-ahead.
   `books.purge_tin`, `books.consolidate_duplicates`,
   `books.discard_draft` and `books.audit`. (`books.void_document`, `books.run_depreciation`
   and `books.run_recurring` post at once and have no `confirmed`.)
+- **The Needs attention nudge.** Two kinds of answer end their `next_steps`
+  with one more, required, step, `books.start`: `books.digest`, and a
+  preview-then-confirm tool (those that take `preview`) once its confirmed
+  call has committed. It says how many items need attention and to work
+  them: "25 items in Needs attention. Call books.start now. Review every
+  item, resolve what you are authorized to, and ask the human for any
+  missing evidence or approval. Report what is still blocked." It holds no
+  text of the books, gives no authority, and is left out when nothing is
+  open or the token may not read. `books.start` itself, every other read,
+  drafts, lines, previews and refusals never carry it (`books://digest` reads
+  as `books.digest` does, so it does). It is
+  counted after the call commits, by the finder `books.start` uses, except
+  that only `books.start` re-reads the stored files and the database, so
+  damage there is counted only by it. It is not in the answer the journal
+  keeps; a repeated call says the count as it is now
+  (`the_attention_nudge_is_at_the_checkpoints_and_nowhere_else`).
 - **The result envelope (P5, plan 4.6).** Every tool result, whatever the
   tool, is given the same fields in one place (`call_tool`,
   `next_steps.rs::apply`), after the tool has answered; a tool's own field of
   the same name is kept, never overwritten:
   `next_steps: [{ tool | prompt | command, args?, why, required }]` (what to
   do next: after a preview, the same call with `confirmed: true` and the
-  returned `preview`; after a post, `books.show` of the entry, plus the
+  returned `preview`; after a post, `books.digest`, plus the
   Needs-attention items about that entry or invoice, the viewer's own,
   `required` when they are problems; after a close, `books.verify`; after
   `books.export_cpa_package`, a `command` step carrying the download
@@ -1306,11 +1328,17 @@ through the policy.
 
 ## Tools — the viewer
 
+- `books.show` is for when the human asks to see something, and never moves
+  their viewer: the request puts up a View button there, and the human's
+  click opens it. No next step, prompt, handbook section or connect text
+  sends an agent to it unasked
+  (`no_text_sends_the_agent_to_the_viewer_unasked`); after a change the
+  balances go in the conversation and `books.digest` is the review.
 - `books.show { entry_id | account | report | attachment_id | asset |
   party | project | reconciliation | search | page, start?, end?, columns?,
   compare? }`
   → `{ shown, viewer_open, note }`. Asks the human's viewer (`ledger-gui`)
-  to open an
+  to offer an
   entry, an account register or a report (for start/end dates if given),
   a stored file, an asset, a party (by id or name, resolved as in "Tools
   — parties"), a project (by id or name: viewer target `{show:
@@ -1325,9 +1353,10 @@ through the policy.
   makes `ops/` and `ops/viewer.lock` when it opens the books (and on a
   request); the viewer holds a shared lock on `ops/viewer.lock`, through
   a read-only descriptor, while it has the books open, and
-  `viewer_open` says whether one does. The note says "The viewer shows
-  …", or "No viewer has these books open: ask the human to open it
-  (opened within a couple of minutes, it shows …)".
+  `viewer_open` says whether one does. The note says "The viewer offers
+  … behind a View button and has not moved: tell the human to click View",
+  or "No viewer has these books open: ask the human to open it (opened
+  within a couple of minutes, it offers …) and click View".
   - **Dates (BS-period-3).** For an account or a report, the dates are
     resolved by the one default (omitted: the fiscal year to date; only
     `end`: its fiscal year to it) and sent to the viewer resolved, so

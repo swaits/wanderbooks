@@ -1581,7 +1581,7 @@ mod instruments;
 #[path = "tools/journal.rs"]
 mod journal_tools;
 #[path = "tools/kept.rs"]
-mod kept;
+pub(crate) mod kept;
 #[path = "next_steps.rs"]
 mod next_steps;
 #[path = "tools/projects.rs"]
@@ -1962,6 +1962,12 @@ impl ServerHandler for BooksServer {
         let request_args = request.arguments.clone();
         let tool_name = request.name.to_string();
         let envelope_args = request.arguments.clone();
+        // What else is open is said at a checkpoint, to a caller who may
+        // read the books (next_steps.rs INVARIANT 6).
+        let nudges = call
+            .caller()
+            .is_some_and(|c| c.may(ledger_store::auth::Scope::Read))
+            && next_steps::checkpoint(&tool_name, envelope_args.as_ref());
         let result = run_blocking(&self.store, move || {
             Box::pin(async move {
                 WROTE.with(|w| w.borrow_mut().take());
@@ -2016,7 +2022,11 @@ impl ServerHandler for BooksServer {
                     // or answered again from the books as it was first
                     // answered.
                     let answer = if code == calls::REPEAT {
-                        Ok(*answer)
+                        let mut again = Ok(*answer);
+                        if nudges {
+                            next_steps::nudge(&server, &mut again);
+                        }
+                        again
                     } else {
                         next_steps::apply(&server, &tool_name, envelope_args.as_ref(), Ok(*answer))
                     };
@@ -2082,6 +2092,9 @@ impl ServerHandler for BooksServer {
                         .with(|w| w.borrow_mut().take())
                         .map(|(seq, hash)| ledger_store::chain::Head { seq, hash })
                         .or(wrote);
+                }
+                if nudges && !stopped {
+                    next_steps::nudge(&server, &mut out);
                 }
                 // Who asked is the request's alone: a later request on this
                 // thread (a resource read) must not see it.

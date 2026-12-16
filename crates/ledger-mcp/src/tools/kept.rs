@@ -99,6 +99,10 @@ pub struct StartParams {
     /// log beside the call and used for nothing else.
     #[serde(default)]
     pub agent: Option<AgentIn>,
+    /// Where to go on in what needs attention: the last answer's
+    /// needs_attention.next_offset. Omitted: from the most urgent.
+    #[serde(default)]
+    pub attention_offset: Option<u32>,
 }
 
 /// What an agent says about itself (`books.start`'s `agent`).
@@ -362,10 +366,15 @@ pub struct AttentionBriefOut {
 /// What needs attention: the most urgent, and how many of each kind.
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct NeedsAttentionOut {
-    /// The most urgent (problems first), at most 12.
+    /// The most urgent (problems first) from attention_offset on, at
+    /// most 12.
     pub items: Vec<AttentionBriefOut>,
-    /// Every item by kind.
+    /// Every item by kind, whatever the offset.
     pub counts: std::collections::BTreeMap<String, u32>,
+    /// Only when more follow: pass it as attention_offset to see them. A
+    /// change to the books can move items: start from the top after one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_offset: Option<usize>,
 }
 
 /// Result of `books.start`.
@@ -884,7 +893,7 @@ fn always_load() -> rmcp::model::MetaObject {
 
 impl BooksServer {
     /// The books' `books.start` (INVARIANT 4).
-    fn start_out(&self, store: &Store, focus: Option<&str>) -> StartOut {
+    fn start_out(&self, store: &Store, focus: Option<&str>, offset: usize) -> StartOut {
         let cfg = self.settings();
         let ledger = store.ledger();
         let kept = store.ledger().settings().clone();
@@ -1065,7 +1074,12 @@ impl BooksServer {
             };
             ledger_package::find(store, today, &attention_settings)
         };
-        for a in attention.iter().filter(|a| a.tool.is_some()).take(12) {
+        for a in attention
+            .iter()
+            .skip(offset)
+            .take(12)
+            .filter(|a| a.tool.is_some())
+        {
             let Some((tool, args)) = &a.tool else {
                 continue;
             };
@@ -1074,6 +1088,8 @@ impl BooksServer {
             s.required = a.severity == ledger_package::Severity::Problem;
             next_steps.push(s);
         }
+        // Where the attention steps end, to cut them with their items.
+        let mut steps_end = next_steps.len();
         let needs_attention = {
             let id_of = |a: &ledger_package::Attention| {
                 use ledger_package::Target;
@@ -1092,6 +1108,7 @@ impl BooksServer {
             NeedsAttentionOut {
                 items: attention
                     .iter()
+                    .skip(offset)
                     .take(12)
                     .map(|a| AttentionBriefOut {
                         id: id_of(a),
@@ -1112,6 +1129,8 @@ impl BooksServer {
                     })
                     .collect(),
                 counts,
+                // Room for the widest; set once the items are cut to fit.
+                next_offset: Some(attention.len()),
             }
         };
         // Drafts: building, and those waiting for their documents.
@@ -1323,8 +1342,20 @@ impl BooksServer {
         }
         // Then the attention items shorten, and the waiting drafts (each
         // is one books.list_drafts or the attention tools away).
+        // An item's step goes with it: no step is for an item not shown.
+        let mut drop_item = |out: &mut StartOut| {
+            if out
+                .needs_attention
+                .items
+                .pop()
+                .is_some_and(|i| i.tool.is_some())
+            {
+                steps_end -= 1;
+                out.next_steps.remove(steps_end);
+            }
+        };
         while size(&out) > START_MAX && out.needs_attention.items.len() > 4 {
-            out.needs_attention.items.pop();
+            drop_item(&mut out);
         }
         while size(&out) > START_MAX && out.drafts.awaiting_evidence.len() > 3 {
             out.drafts.awaiting_evidence.pop();
@@ -1352,11 +1383,15 @@ impl BooksServer {
             } else if !out.projects.is_empty() {
                 out.projects.pop();
                 p_cut += 1;
+            } else if out.needs_attention.items.len() > 1 {
+                drop_item(&mut out);
             } else {
                 break;
             }
             out.truncated = cut_note(c_cut, i_cut, s_cut, p_cut);
         }
+        let seen = offset.saturating_add(out.needs_attention.items.len());
+        out.needs_attention.next_offset = (seen < attention.len()).then_some(seen);
         out
     }
 
@@ -1396,7 +1431,12 @@ impl BooksServer {
             });
         }
         let store = self.lock()?;
-        Ok(Json(self.start_out(&store, params.0.focus.as_deref())))
+        let offset = params.0.attention_offset.unwrap_or(0) as usize;
+        Ok(Json(self.start_out(
+            &store,
+            params.0.focus.as_deref(),
+            offset,
+        )))
     }
 
     #[tool(

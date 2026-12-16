@@ -415,8 +415,8 @@ impl BooksServer {
 
     #[tool(
         name = "books.show",
-        title = "Show in the viewer",
-        description = "Show something in the human's viewer (the read-only desktop app). Give exactly one target: an entry, an account register, a report, a stored receipt or document, a fixed asset, a party, a project, a reconciliation, a transaction search, or a page. Work out dates yourself (\"last quarter\" is its first and last day). Use it when the human asks to see something, and after posting so they can look at what you did. Changes nothing in the books. The targets and their options are in books.handbook section viewer.",
+        title = "Offer in the viewer",
+        description = "Only when the human asks to see something: offer it in their viewer (the read-only desktop app). The viewer stays where it is and shows a View button; tell them to click View. Give exactly one target: an entry, an account register, a report, a stored receipt or document, a fixed asset, a party, a project, a reconciliation, a transaction search, or a page. Work out dates yourself (\"last quarter\" is its first and last day). Changes nothing in the books. The targets and their options are in books.handbook section viewer.",
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn show(&self, params: Parameters<ShowParams>) -> Result<Json<ShowOut>, String> {
@@ -690,16 +690,19 @@ impl BooksServer {
         };
         request(store.data_dir(), target).map_err(|e| format!("couldn't reach the viewer: {e}"))?;
         // Whether a viewer has these books open (ledger_store::ops
-        // INVARIANT 3): it shows it now; else it will when opened soon.
+        // INVARIANT 3): it offers it now; else it will when opened soon.
+        // Either way the human's click opens it, never this call.
         let open = viewer_open(store.data_dir());
         Ok(Json(ShowOut {
             shown: shown.clone(),
             viewer_open: open,
             note: if open {
-                format!("The viewer shows {shown}.")
+                format!(
+                    "The viewer offers {shown} behind a View button and has not moved: tell the human to click View."
+                )
             } else {
                 format!(
-                    "No viewer has these books open: ask the human to open it (opened within a couple of minutes, it shows {shown})."
+                    "No viewer has these books open: ask the human to open it (opened within a couple of minutes, it offers {shown}) and click View."
                 )
             },
         }))
@@ -940,6 +943,16 @@ impl BooksServer {
             stale_rules,
             journal_repairs,
             settings_problems: settings_problems(store.ledger(), &self.settings()),
+            next_steps: next_steps::open_now(self, &store)
+                .map(|s| kept::NextStepOut {
+                    tool: s.tool,
+                    prompt: s.prompt,
+                    args: s.args,
+                    why: s.why,
+                    required: s.required,
+                })
+                .into_iter()
+                .collect(),
         }))
     }
 

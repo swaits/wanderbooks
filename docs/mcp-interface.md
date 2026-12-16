@@ -102,7 +102,9 @@ in its folder).
   named by key.
 - `books.set_setting { changes: [{ key, value }], decided_by, decided_on?,
   citation?, note? }` → `{ changed: [{ key, was, value }], problems }`: one
-  or more changes, together or not at all (`value` null clears a key back to
+  or more changes, saved immediately after validation. Show the proposed
+  values and get approval before calling. Changes apply together or not at all
+  (`value` null clears a key back to
   its default; a value already set changes nothing, idempotent;
   destructive, since it can clear or switch off a setting).
 - `books.export_settings {}` → `{ toml_text }`: the settings as a settings
@@ -889,8 +891,10 @@ written"; every read works as ever. No tool can give the go-ahead.
   `next_steps.rs::apply`), after the tool has answered; a tool's own field of
   the same name is kept, never overwritten:
   `next_steps: [{ tool | prompt | command, args?, why, required }]` (what to
-  do next: after a preview, the same call with `confirmed: true` and the
-  returned `preview`; after a post, `books.digest`, plus the
+  do next: after the human approves a preview, confirm the indicated action
+  with `confirmed: true` and the returned `preview`. The read-only
+  `books.preview_entry` directs the caller to `books.post_entry`.
+  After a post, `books.digest`, plus the
   Needs-attention items about that entry or invoice, the viewer's own,
   `required` when they are problems; after a close, `books.verify`; after
   `books.export_cpa_package`, a `command` step carrying the download

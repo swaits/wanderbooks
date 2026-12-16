@@ -76,6 +76,29 @@ fn refusal(r: &Value) -> Value {
     serde_json::from_str(&text).unwrap_or(Value::String(text))
 }
 
+/// An assistant can follow the read-only preview's instructions after approval.
+#[test]
+fn following_the_preview_posts_the_imported_draft() {
+    let (_books, mut w) = setup("preview-import");
+    let csv = b"Date,Description,Amount\n2026-02-15,Rent,-8.00\n";
+    let upload = w.upload(csv, "bank.csv", "text/csv", "import");
+    let imported = answer_of(&w.call(
+        "books.import_bank_csv",
+        json!({"upload_id": upload, "bank_account_code": "1000", "default_offset_code": "6000"}),
+    ))
+    .unwrap();
+    let id = &imported["imported"][0]["entry_id"];
+    let preview = answer_of(&w.call("books.preview_entry", json!({"entry_id": id}))).unwrap();
+    let step = &preview["next_steps"][0];
+    assert_eq!(step["required"], true);
+    assert_eq!(step["args"]["preview"], preview["preview"]);
+    let posted =
+        answer_of(&w.call_raw(step["tool"].as_str().unwrap(), step["args"].clone())).unwrap();
+    assert_eq!(posted["status"], "posted");
+    assert_eq!(posted["entry_id"], *id);
+    assert_eq!(posted["total"], "8.00");
+}
+
 /// A draft finished but waiting for its receipt says so, is listed as
 /// missing its evidence, is refused at the post, and posts the moment the
 /// receipt is attached.
@@ -110,6 +133,7 @@ fn a_draft_waits_for_its_receipt_and_posts() {
     assert_eq!(p["status"], "preview");
     assert_eq!(p["receipt_required"], true);
     assert_eq!(p["receipt_missing"], true);
+    assert_eq!(p["next_steps"][0]["tool"], "books.attach_receipt");
     let digest = p["preview"].as_str().unwrap().to_string();
     let r = w.call(
         "books.post_entry",

@@ -129,7 +129,7 @@ pub(crate) fn tool_steps(
         .and_then(Value::as_u64);
     let with_entry = |id: u64| Some(json!({ "entry_id": id }));
     // A preview: what is missing first, then the human confirms, then the
-    // same call with the digest.
+    // action that accepts the digest.
     // An audit already run is not previewed: its run is the answer.
     let already_run = tool == "books.audit"
         && result.get("status").and_then(Value::as_str) == Some("already_run");
@@ -138,7 +138,12 @@ pub(crate) fn tool_steps(
         result.get("preview").and_then(Value::as_str),
         args,
     ) {
-        if tool == "books.post_entry"
+        // The read-only preview and the posting tool return the same preview.
+        let action = match tool {
+            "books.preview_entry" => "books.post_entry",
+            _ => tool,
+        };
+        if action == "books.post_entry"
             && result.get("receipt_missing").and_then(Value::as_bool) == Some(true)
             && let Some(id) = entry
         {
@@ -159,9 +164,9 @@ pub(crate) fn tool_steps(
         confirm.insert("confirmed".into(), json!(true));
         confirm.insert("preview".into(), json!(preview));
         steps.push(Step::tool(
-            tool,
+            action,
             Some(Value::Object(confirm)),
-            "Show this preview to the human; only when they agree, make the same call with confirmed true and this preview.",
+            &format!("Show this preview to the human. Only after they approve, call {action} with these arguments and a fresh request_key."),
             true,
         ));
         return steps;

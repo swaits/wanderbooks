@@ -459,7 +459,29 @@ fn a_new_book_is_told_to_onboard() {
     assert_eq!(start["state"], "needs_onboarding");
     let steps = start["next_steps"].as_array().unwrap();
     assert_eq!(steps[0]["prompt"], "onboard", "{steps:?}");
-    assert!(steps.iter().any(|s| s["tool"] == "books.set_setting"));
+    let settings = steps
+        .iter()
+        .find(|s| s["tool"] == "books.set_setting")
+        .unwrap();
+    let prompt = w.rpc("prompts/get", json!({"name":"onboard","arguments":{}}));
+    let text = prompt["result"]["messages"][0]["content"]["text"]
+        .as_str()
+        .unwrap();
+    for guidance in [settings["why"].as_str().unwrap(), text] {
+        assert!(
+            guidance.contains("approval") && guidance.contains("saves immediately"),
+            "{guidance}"
+        );
+    }
+    // There is no preview round trip. The first call after approval saves the name.
+    let saved = answer_of(&w.call(
+        "books.set_setting",
+        json!({"changes":[{"key":"company.name","value":"Studio"}],"decided_by":"Taylor"}),
+    ))
+    .unwrap();
+    assert_eq!(saved["changed"][0]["value"], "Studio");
+    let updated = answer_of(&w.call("books.start", json!({}))).unwrap();
+    assert_eq!(updated["book"]["name"], "Studio");
 }
 
 /// Every mutating call answers with the journal's head, and the head is

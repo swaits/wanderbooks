@@ -1019,7 +1019,7 @@ impl BooksServer {
             next_steps.push(step(
                 "books.set_setting",
                 None,
-                "Record the company's facts the human gives (name, entity type, fiscal year, time zone); each change is a preview first.",
+                "Show the proposed company settings and wait for human approval. This tool saves immediately.",
             ));
             next_steps.push(step(
                 "books.chart_template",
@@ -1445,7 +1445,7 @@ impl BooksServer {
     #[tool(
         name = "books.set_setting",
         title = "Change settings",
-        description = "Change one or more settings, together or not at all, recording who decided and when. Each change is {key, value}: value as the key takes it (books.settings lists every key and what it takes), or null to clear it back to its default. Values are checked and kept in one spelling; a change to the value already set changes nothing.",
+        description = "Show the proposed values and get human approval first. This tool saves immediately, recording who decided and when. All changes apply together or none do. Each change is {key, value}: value as the key takes it (books.settings lists every key and what it takes), or null to clear it back to its default. Values are checked and kept in one spelling; a change to the value already set changes nothing.",
         annotations(
             read_only_hint = false,
             destructive_hint = true,

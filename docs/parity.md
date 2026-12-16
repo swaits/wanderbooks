@@ -243,6 +243,14 @@ golden covers it:
 | Area | Counterpart (a cross-check, not the spec) | Status | Notes |
 |---|---|---|---|
 | Audit trail in words (`books.journal_history`, the `describe` sentences) | QBO "Audit log", Xero "History and notes" | partial | tests `journal_history_traces_what_the_books_did`, `every_event_type_has_a_sentence`; the viewer keeps its own sentences (the shared describer is the server's) |
+
+Both entry previews point to missing receipts first and to `books.post_entry`
+for confirmation after approval. The wire test
+`following_the_preview_posts_the_imported_draft` follows the suggested
+action from a read-only preview of a bank import.
+The onboarding prompt and `books.start` ask for approval before saving
+settings because the first call applies them (`a_new_book_is_told_to_onboard`).
+
 ### P8: audit and attestations (2026-10-29)
 
 Three new rows, none above changed status, and the floor stands.

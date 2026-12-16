@@ -6,6 +6,10 @@
 
 ---
 
+**Update since the review.** The onboarding guidance in D1 is fixed.
+`books.start` and the `onboard` prompt now ask for approval before
+`books.set_setting` saves the proposed values. The tool still saves immediately.
+
 The [engineering review](mcp-efficiency.md) sets the recommended order.
 The P-numbered scenarios here model more aggressive alternatives. They
 are sensitivity estimates, not a combined implementation plan. In particular,

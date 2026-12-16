@@ -25,22 +25,22 @@ name and last action, so nothing beside it moves. It is still while idle,
 disconnected, checking (an hourglass) or down (a warning mark); only the
 working arc turns. Its tooltip and accessible description name the program,
 say the state and say how to open Assistants, without the last thing done or
-how long ago (that stays on the Assistants page and the tab's hover). The sidebar's links are not given up for it: they all fit at 1479x519
+how long ago. Those details stay on the Assistants page and in the tab’s
+tooltip. The sidebar’s links still fit at 1479x519
 (`tests/sidenav.rs`). Asking is off the UI thread, one request at a time, at
 most every 2 seconds; an answer older than 15 seconds is not believed; a
 server that is slow or gone is "not known" and no frame waits for it. What an
 assistant says of itself is shown as said and trusted for nothing.
 *Enforced:* `ledger_gui::connections` (`Connections::poll`, `status_within`,
-`Status::word`, `Status::detail`), `ledger_gui::ui::connect::mark` and
+`Status::word`, `Status::hover`), `ledger_gui::ui::connect::mark` and
 `assistant_chip`, `tab_mark`, `ledger_host::app_server::AppServer::roster`.
 *Checked:* `ledger-gui` `tests/assistants.rs`
 (`each_state_is_read_from_the_servers_answer_and_is_the_companys_own`,
 `a_slow_server_is_never_waited_for_and_one_request_is_out_at_a_time`,
 `a_server_that_is_gone_or_refuses_is_not_known_and_the_window_goes_on`,
 `the_three_states_are_three_different_shapes`,
-`the_state_marks_the_top_bar_and_the_pages_render_cleanly`, which asserts the
-marks, the chip and the words in GPUI, light and dark, against no blessed
-picture); `tests/sidenav.rs`.
+`the_assistant_button_is_one_icon_that_stays_put_in_every_state_name_and_width`,
+`the_state_marks_the_top_bar_and_the_pages_render_cleanly` in light and dark); `tests/sidenav.rs`.
 
 **WB-assist-2 Closing the window, or a tab, with an assistant connected warns
 first, then closes if confirmed (D-79).** Asked to close the window, or a

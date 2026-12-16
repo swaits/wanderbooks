@@ -140,7 +140,7 @@ impl Status {
         self.assistants.iter().filter(|a| a.running > 0).count()
     }
 
-    /// The whole of it as one hover text, for the tab and the slot: the
+    /// The detailed hover text for the company tab: the
     /// state, then what each connected assistant is.
     pub fn hover(&self) -> String {
         let mut out = self.word();

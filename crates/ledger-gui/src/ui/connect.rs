@@ -562,15 +562,6 @@ impl WbApp {
                 ""
             }
         );
-        let icon = match (s.link, s.down) {
-            (Link::Unknown, true) => kit::icon(icon::WARNING, 18.0, p.warning)
-                .debug_selector(|| "assistant-down".to_string())
-                .into_any_element(),
-            (Link::Unknown, false) => kit::icon(icon::HOURGLASS, 18.0, p.faint)
-                .debug_selector(|| "assistant-checking".to_string())
-                .into_any_element(),
-            (link, _) => mark(link, 18.0, p),
-        };
         Some(
             div()
                 .id("assistant-chip")
@@ -588,15 +579,15 @@ impl WbApp {
                 .cursor_pointer()
                 .hover(move |st| st.bg(hover))
                 .on_click(cx.listener(|this, _, _, cx| this.go(crate::nav::Route::Connect, cx)))
-                .child(icon)
+                .child(status_mark(&s, 18.0, p))
                 .into_any_element(),
         )
     }
 
-    /// The mark of tab `i`'s state, for its tab (None: nothing known).
+    /// Keep the space beside the company name while checking, too.
     pub(super) fn tab_mark(&self, i: usize, p: &Palette) -> Option<AnyElement> {
         let s = self.status_of(i);
-        (s.serves && s.link != Link::Unknown).then(|| {
+        s.serves.then(|| {
             div()
                 .id(("tab-mark", i))
                 .debug_selector(move || format!("tab-mark-{i}"))
@@ -608,7 +599,7 @@ impl WbApp {
                 .flex()
                 .items_center()
                 .justify_center()
-                .child(mark(s.link, 14.0, p))
+                .child(status_mark(&s, 14.0, p))
                 .into_any_element()
         })
     }
@@ -1809,6 +1800,19 @@ fn pending_card(
 }
 
 // ---- pieces ----------------------------------------------------------------
+
+/// The company tab and toolbar use the same status, including while connecting.
+fn status_mark(s: &Status, size: f32, p: &Palette) -> AnyElement {
+    match (s.link, s.down) {
+        (Link::Unknown, true) => kit::icon(icon::WARNING, size, p.warning)
+            .debug_selector(|| "assistant-down".to_string())
+            .into_any_element(),
+        (Link::Unknown, false) => kit::icon(icon::HOURGLASS, size, p.faint)
+            .debug_selector(|| "assistant-checking".to_string())
+            .into_any_element(),
+        (link, _) => mark(link, size, p),
+    }
+}
 
 /// The shape of a state: plugs apart, plugs together, a turning arc
 /// (crate::connect INVARIANT 2: never colour alone).

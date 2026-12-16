@@ -550,7 +550,12 @@ fn the_assistant_button_is_one_icon_that_stays_put_in_every_state_name_and_width
     };
     // (answer, words, mark that must be drawn, working arc drawn)
     let known = [
-        (roster(vec![], vec![]), "No assistant connected", None, false),
+        (
+            roster(vec![], vec![]),
+            "No assistant connected",
+            None,
+            false,
+        ),
         (
             one("claude-code", 0, Some("books.post_entry")),
             "Claude Code connected",
@@ -563,8 +568,18 @@ fn the_assistant_button_is_one_icon_that_stays_put_in_every_state_name_and_width
             None,
             true,
         ),
-        (one(long, 0, None), &format!("{long} connected"), None, false),
-        (one(long, 1, Some("books.backup")), &format!("{long} is working"), None, true),
+        (
+            one(long, 0, None),
+            &format!("{long} connected"),
+            None,
+            false,
+        ),
+        (
+            one(long, 1, Some("books.backup")),
+            &format!("{long} is working"),
+            None,
+            true,
+        ),
         (
             Err("the books server didn't answer".into()),
             "Checking for assistants",
@@ -594,9 +609,9 @@ fn the_assistant_button_is_one_icon_that_stays_put_in_every_state_name_and_width
             assert_eq!(chip.top() - bar.top(), px(9.0), "{width} {words}");
             assert!(chip.right() <= px(width), "{width} {words}");
             assert_eq!(*first.get_or_insert(still), still, "{width}: {words} moved");
-            if let Some(m) = gpui_support::bounds(cx, "tab-mark-0") {
-                assert_eq!(*tab.get_or_insert(m), m, "{width}: tab mark moved");
-            }
+            let m = gpui_support::require_bounds(cx, "tab-mark-0");
+            assert_eq!(m.size, gpui::size(px(14.), px(14.)));
+            assert_eq!(*tab.get_or_insert(m), m, "{width}: tab mark moved");
             assert_eq!(
                 gpui_support::bounds(cx, "working-arc").is_some(),
                 *arc,
@@ -637,7 +652,11 @@ fn the_assistant_button_is_one_icon_that_stays_put_in_every_state_name_and_width
         assert_eq!(chip.size, was.size);
         assert_eq!(chip.left(), was.left(), "{width}: down moved the chip");
         assert_eq!(bar.size.height, px(52.0));
-        assert_eq!(chip.top() - bar.top(), px(9.0), "{width}: down moved the chip");
+        assert_eq!(
+            chip.top() - bar.top(),
+            px(9.0),
+            "{width}: down moved the chip"
+        );
         gpui_support::require_bounds(cx, "assistant-down");
         assert!(gpui_support::bounds(cx, "assistant-checking").is_none());
         assert!(gpui_support::bounds(cx, "working-arc").is_none());

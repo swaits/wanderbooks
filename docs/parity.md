@@ -207,7 +207,8 @@ hash `books.verify` checks), holds identical bytes as one live attachment
 (linked to every subject, legacy duplicates consolidated with
 `duplicate_of`), records what a human read off a file (the closed
 annotation field list, engine receipt numbers running from the max) and
-what a payment settles (`entry.settles`, the only source of "reimbursed"),
+what a payment settles (`entry.settles`, the only source of "reimbursed",
+readable on the payment with `books.get_entry`),
 and gives company records four more homes (`notices`, `correspondence`,
 `plans`, `history`, D-20). Rules.md BS-ledger-12 states it; `docs/testing.md`'s P6
 section lists its tests and the P12 mutation targets.

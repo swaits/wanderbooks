@@ -2052,6 +2052,8 @@ pub struct GetEntryOut {
     pub status: String,
     /// Id of the reversed entry, for reversals.
     pub reversal_of: Option<u64>,
+    /// Entries this payment explicitly settles. Empty if none are linked.
+    pub settles: Vec<u64>,
     /// Full lines.
     pub lines: Vec<EntryLineOut>,
     /// Total debits, decimal string. Null when they are past exact
@@ -5695,7 +5697,7 @@ pub struct AnnotateAttachmentOut {
 pub struct SetEntrySettlesParams {
     /// The entry that pays, such as a reimbursement to a member.
     pub entry_id: u64,
-    /// The entries it settles (what it pays back). Empty clears the record.
+    /// All entries it settles. Replaces the list. Empty clears it.
     pub settles: Vec<u64>,
 }
 

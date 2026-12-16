@@ -253,7 +253,7 @@ fn page_image_is_a_png_of_the_page() {
 }
 
 /// Plan P6 steps 4 and 5: annotations, the engine's numbers, the three
-/// ways to find a file, and a settlement recorded.
+/// ways to find a file.
 #[test]
 fn annotations_and_searches() {
     let books = Books::with("p6-find", "USD", Some(SETTINGS));
@@ -301,19 +301,52 @@ fn annotations_and_searches() {
         json!({"sha256": ledger_store::journal::sha256_hex(text), "text": "x"}),
     );
     assert!(answer_of(&r).is_err());
-    // A settlement is recorded on the paying entry and read back.
+    let r = w.call("books.verify", json!({}));
+    assert_eq!(answer_of(&r).unwrap()["status"], "ok");
+}
+
+/// A single payment may cover several expenses. Its complete list must
+/// be readable before replacing it, including after a refused change.
+#[test]
+fn a_payment_shows_every_entry_it_settles() {
+    let books = Books::with("p6-settles", "USD", Some(SETTINGS));
+    let mut w = books.session("evidence");
+    let entry = a_draft(&mut w);
+    let other = a_draft(&mut w);
     let pay = a_draft(&mut w);
+    let read = |w: &mut common::Wire, id| {
+        answer_of(&w.call("books.get_entry", json!({"entry_id": id}))).unwrap()
+    };
+    let before = read(&mut w, pay);
+    assert_eq!(before["settles"], json!([]));
     let r = w.call(
         "books.set_entry_settles",
         json!({"entry_id": pay, "settles": [entry]}),
     );
     let out = answer_of(&r).unwrap();
     assert_eq!(out["settles"], json!([entry]));
+    let first = read(&mut w, pay);
+    assert_eq!(first["settles"], json!([entry]));
+    let r = w.call(
+        "books.set_entry_settles",
+        json!({"entry_id": pay, "settles": [first["settles"][0], other]}),
+    );
+    answer_of(&r).unwrap();
     let r = w.call(
         "books.set_entry_settles",
         json!({"entry_id": pay, "settles": [pay]}),
     );
     assert!(answer_of(&r).is_err(), "an entry settles not itself");
+    let both = read(&mut w, pay);
+    assert_eq!(both["settles"], json!([entry, other]));
+    assert_eq!(both["lines"], before["lines"]);
+    assert_eq!(read(&mut w, entry)["settles"], json!([]));
+    let r = w.call(
+        "books.set_entry_settles",
+        json!({"entry_id": pay, "settles": []}),
+    );
+    answer_of(&r).unwrap();
+    assert_eq!(read(&mut w, pay), before);
     let r = w.call("books.verify", json!({}));
     assert_eq!(answer_of(&r).unwrap()["status"], "ok");
 }

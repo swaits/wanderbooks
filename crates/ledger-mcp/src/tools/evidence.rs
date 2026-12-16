@@ -179,7 +179,7 @@ impl BooksServer {
     #[tool(
         name = "books.set_entry_settles",
         title = "Record what a payment settles",
-        description = "Record which entries an entry pays back, such as a reimbursement to a member settling the expenses they paid personally. Needs attention stops asking about a member-paid entry once a payment names it here. Empty clears the record. It changes no amount: it names what the payment settles.",
+        description = "Replace the list of entries this payment settles. First read the payment with books.get_entry and retain existing matches unless correcting them. Link only verified expenses. Empty clears the list. This changes no amounts. Linked expenses leave Needs attention.",
         annotations(
             read_only_hint = false,
             destructive_hint = false,

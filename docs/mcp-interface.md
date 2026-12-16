@@ -977,7 +977,8 @@ written"; every read works as ever. No tool can give the go-ahead.
   refuses the same way, and books written before D-73 open as they were).
 - `books.get_entry { entry_id }` → full entry with lines (each `{
   account_id, code, name, side, amount, class_id?, project? }`: a tagged
-  line's project, its id and name), receipts, and
+  line's project, its id and name), receipts, `settles` (the entry IDs
+  this payment explicitly settles, empty if none), and
   its `vendor`, `party_id`, and `party` (the party's label, when it names
   exactly one) tags, `parties` / `parties_error` as in the `post_entry`
   preview, and `no_party_reason` when it is marked as having no
@@ -2179,7 +2180,9 @@ checks the text blob's presence and hash.
 - `books.set_entry_settles { entry_id, settles }` → `{ ok, entry_id,
   settles }`. Records which entries an entry pays back (a reimbursement
   settling the expenses a member paid personally), journaled as
-  `entry.settles`; an empty list clears it. Every named entry must exist,
+  `entry.settles`. This replaces the full list. Read the payment with
+  `books.get_entry` first and keep the existing links unless correcting
+  them. An empty list clears it. Every named entry must exist,
   none may be the paying entry itself or be named twice. It changes no
   amount. "The member was paid back" is read from this record only, never
   guessed (IZ-18); Needs attention asks until it is recorded.

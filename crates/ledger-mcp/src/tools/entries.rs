@@ -579,7 +579,7 @@ impl BooksServer {
     #[tool(
         name = "books.get_entry",
         title = "Get an entry",
-        description = "Full detail of one entry: lines, totals, status, and attached receipts.",
+        description = "Full detail of one entry, including lines, totals, status, receipts and the entries this payment settles.",
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     pub(super) async fn get_entry(
@@ -631,6 +631,7 @@ impl BooksServer {
                 ledger_core::EntryStatus::Posted => "posted".to_string(),
             },
             reversal_of: entry.reversal_of(),
+            settles: store.ledger().entry_settles(p.entry_id).to_vec(),
             lines,
             total: total.as_ref().ok().map(|t| money(*t)),
             total_error: total.err().map(|e| e.to_string()),

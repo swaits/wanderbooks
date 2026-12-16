@@ -439,6 +439,7 @@ withdraw_attachment_duplicate}` and `Store::attach`'s dedup; feature
 `annotations_replay_and_project`, `receipt_numbers_run_from_the_max`,
 `reimbursed_is_derived_from_settles_only`); `ledger-cli`
 `tests/evidence.rs` (`get_receipt_default_has_text_and_no_bytes`,
+`a_payment_shows_every_entry_it_settles`,
 `page_image_is_a_png_of_the_page`,
 `consolidation_never_removes_an_entrys_only_evidence`); `ledger-core`
 `tests/evidence_gate.rs` (`annotation_fields_are_trimmed_and_blank_ones_dropped`,

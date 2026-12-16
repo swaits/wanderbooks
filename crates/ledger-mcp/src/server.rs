@@ -2211,10 +2211,7 @@ impl ServerHandler for BooksServer {
             // The rules in brief, with the policy these books actually use;
             // the rest is in the handbook.
             .with_instructions(handbook::connect_text(&self.settings(), self.currency()))
-            .with_server_info(Implementation::new(
-                "wanderbooks",
-                env!("CARGO_PKG_VERSION"),
-            ))
+            .with_server_info(Implementation::new("wanderbooks", crate::program_version()))
     }
 
     async fn list_resources(

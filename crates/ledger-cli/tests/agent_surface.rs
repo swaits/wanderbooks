@@ -254,6 +254,10 @@ fn the_prompts_list_and_render() {
     let books = Books::with("p5-prompts", "USD", Some(SETTINGS));
     let mut w = books.wire();
     let init = w.initialize("p5");
+    assert_eq!(
+        init["result"]["serverInfo"]["version"],
+        env!("CARGO_PKG_VERSION")
+    );
     assert!(
         init["result"]["capabilities"]["prompts"].is_object(),
         "{init}"

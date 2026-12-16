@@ -42,10 +42,7 @@ pub fn opening_initialize(requested: Option<&str>) -> serde_json::Value {
         .unwrap_or(ProtocolVersion::LATEST_WITH_INITIALIZE);
     let mut info = ServerConfig::new(capabilities())
         .with_instructions(OPENING_TEXT)
-        .with_server_info(Implementation::new(
-            "wanderbooks",
-            env!("CARGO_PKG_VERSION"),
-        ));
+        .with_server_info(Implementation::new("wanderbooks", crate::program_version()));
     info.protocol_version = version;
     serde_json::to_value(info).expect("an initialize result is plain data")
 }

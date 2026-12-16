@@ -5,7 +5,7 @@
 # [package.metadata.generate-rpm] table of crates/ledger-cli/Cargo.toml.
 name = "wanderbooks"
 product-name = "Wanderbooks"
-version = "0.1.0"
+version = "0.1.1"
 identifier = "ai.wanderbooks.app"
 description = "Double-entry bookkeeping your agent keeps and you can read."
 long-description = "One program: the viewer, the books server, and the bridge that lets Claude Code or Codex keep the books."

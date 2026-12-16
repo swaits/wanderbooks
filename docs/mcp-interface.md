@@ -990,12 +990,14 @@ written"; every read works as ever. No tool can give the go-ahead.
   offset?, unlinked_member_expenses? }` → `{ entries: [{ entry_id, date,
   description, total, reversal_of, receipt_count }] }`, posted entries,
   newest first (no lines: `books.get_entry` has them). `limit` defaults to
-  50 and caps at 500. When `unlinked_member_expenses` is `true`, returns
-  only posted member-paid expenses with no explicit `entry.settles` link
-  (via `ledger_package::unlinked_member_entries`), combined with
-  `account_id`, `date_from`, `date_to`, and `text` before applying `limit`
-  and `offset` (read-only, same `books:read` scope; omitted or `false`
-  leaves default search unchanged).
+  50 and caps at 500. With `unlinked_member_expenses: true`, the list matches
+  Needs attention on the company's current day. Only purchases still in
+  effect count. Only an explicit `entry.settles` link from a posted payment
+  still in effect clears one. Reversing a payment brings the purchase back,
+  and reversing the reversal restores the original match. The date filters
+  apply to purchase dates. All filters apply before `limit` and `offset`.
+  Omitting the flag or passing `false` keeps the complete posted history,
+  including reversals. Both searches use `books:read`.
 - **Omitted dates (BS-period-3).** One rule everywhere
   (`ledger_core::calendar::PeriodDefaults`), stated in every report
   tool's description and date parameters in the same words: a period
@@ -2189,8 +2191,9 @@ checks the text blob's presence and hash.
   `books.get_entry` first and keep the existing links unless correcting
   them. An empty list clears it. Every named entry must exist,
   none may be the paying entry itself or be named twice. It changes no
-  amount. "The member was paid back" is read from this record only, never
-  guessed (IZ-18); Needs attention groups unlinked member-paid expenses into
+  amount. A payment's links remain in its history even if it is reversed.
+  Needs attention applies only links from payments that still stand and
+  never guesses a match (IZ-18). It groups unlinked member-paid expenses into
   one `member_paid` item per owner liability account (showing the unlinked
   count and separate exact current ledger balance, with read-only drilldown
   via `books.search_entries { account_id, unlinked_member_expenses: true }`,

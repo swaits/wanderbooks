@@ -58,6 +58,103 @@ fn entry_ids(resp: &Value) -> Vec<u64> {
 }
 
 #[test]
+fn member_review_tracks_reversals_without_hiding_history_over_wire() {
+    const DAY: &str = "2025-04-01";
+    fn reverse(w: &mut common::Wire, id: u64) -> u64 {
+        let mut args = json!({"entry_id": id, "date": DAY, "description": "Reverse"});
+        let preview = answer_of(&w.call("books.reverse_entry", args.clone())).unwrap();
+        args["preview"] = preview["preview"].clone();
+        args["confirmed"] = json!(true);
+        answer_of(&w.call("books.reverse_entry", args)).unwrap()["reversal_id"]
+            .as_u64()
+            .unwrap()
+    }
+    let books = Books::with("member-reversal", "USD", Some(SETTINGS));
+    let mut w = books.session("member");
+    add_account(&mut w, "1000", "Checking", "asset");
+    let due = add_account(&mut w, "2100", "Due to members", "liability");
+    add_account(&mut w, "6100", "Supplies", "expense");
+    let purchase = [("6100", "debit", "10.00"), ("2100", "credit", "10.00")];
+    let pay = [("2100", "debit", "10.00"), ("1000", "credit", "10.00")];
+    let original = post_entry(&mut w, DAY, "Printer ink", &purchase);
+    let corrected = post_entry(&mut w, DAY, "Replacement ink entry", &purchase);
+    let undo = reverse(&mut w, original);
+    let repayment = post_entry(&mut w, DAY, "First payment", &pay);
+    answer_of(&w.call(
+        "books.set_entry_settles",
+        json!({"entry_id": repayment, "settles": [corrected]}),
+    ))
+    .unwrap();
+    let live = post_entry(&mut w, DAY, "Paper", &purchase);
+    let check = |w: &mut common::Wire, expected: &[u64]| {
+        let before = books.journal_raw();
+        let read = |w: &mut common::Wire, args| {
+            entry_ids(&answer_of(&w.call("books.search_entries", args)).unwrap())
+        };
+        assert_eq!(read(w, json!({"unlinked_member_expenses": true})), expected);
+        for offset in 0..=expected.len() {
+            let page = read(
+                w,
+                json!({
+                    "account_id": due, "unlinked_member_expenses": true,
+                    "limit": 1, "offset": offset
+                }),
+            );
+            assert_eq!(page, &expected[offset..(offset + 1).min(expected.len())]);
+        }
+        let start = answer_of(&w.call("books.start", json!({}))).unwrap();
+        let queue = &start["needs_attention"];
+        assert_eq!(
+            queue["counts"]["member_paid"].as_u64().unwrap_or(0),
+            u64::from(!expected.is_empty())
+        );
+        assert!(queue["counts"].get("due_to_owners").is_none(), "{queue}");
+        assert!(
+            books.journal_raw() == before,
+            "reading the review wrote journal entries"
+        );
+    };
+    check(&mut w, &[live]);
+    let second = post_entry(&mut w, DAY, "Second payment", &pay);
+    check(&mut w, &[live]); // A zero balance is not a settlement link.
+    answer_of(&w.call(
+        "books.set_entry_settles",
+        json!({"entry_id": second, "settles": [live]}),
+    ))
+    .unwrap();
+    check(&mut w, &[]);
+    let refund = reverse(&mut w, second);
+    check(&mut w, &[live]);
+    let restored = reverse(&mut w, undo);
+    check(&mut w, &[live, original]);
+    let restored_payment = reverse(&mut w, refund);
+    check(&mut w, &[original]);
+    let cancelled = reverse(&mut w, restored);
+    check(&mut w, &[]);
+    let all = answer_of(&w.call("books.search_entries", json!({"account_id": due}))).unwrap();
+    assert_eq!(
+        entry_ids(&all),
+        [
+            cancelled,
+            restored_payment,
+            restored,
+            refund,
+            second,
+            live,
+            repayment,
+            undo,
+            corrected,
+            original
+        ]
+    );
+    assert_eq!(all["entries"][0]["reversal_of"], restored);
+    for (payment, expense) in [(repayment, corrected), (second, live)] {
+        let record = answer_of(&w.call("books.get_entry", json!({"entry_id": payment}))).unwrap();
+        assert_eq!(record["settles"], json!([expense]));
+    }
+}
+
+#[test]
 fn twenty_six_unlinked_expenses_group_in_start_and_drill_down_over_wire() {
     let books = Books::with("member-group-26", "USD", Some(SETTINGS));
     let mut w = books.session("member");

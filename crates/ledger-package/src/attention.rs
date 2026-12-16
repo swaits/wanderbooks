@@ -76,9 +76,9 @@
 //!      an IOU, Todo; bought on an operating payable, Info; one per
 //!      entry, its detail the warning's fix); a filed PDF whose text
 //!      extraction failed (Todo, one per file: a human must read its
-//!      pages); posted entries a member paid personally (a credit on a
-//!      "due to"/"owed to" liability with a non-cash debit) that no entry
-//!      records settling (Todo, one grouped item per liability account with
+//!      pages); standing member purchases (a credit on a "due to"/"owed to"
+//!      liability with a non-cash debit) that no standing payment records
+//!      settling today (Todo, one grouped item per liability account with
 //!      `Target::Account`, count of unlinked expenses, exact current ledger
 //!      balance, and read-only `books.search_entries` drilldown;
 //!      `entry.settles` only, no FIFO guess, IZ-18); for books that
@@ -904,9 +904,8 @@ pub fn find_with_entries(
             )),
         });
     }
-    // Member-paid expenses with no explicit `entry.settles` link, grouped
-    // per owner liability account (never a FIFO guess, IZ-18).
-    let unlinked = unlinked_for_cash(ledger, &money_cash);
+    // Review the same day as the balance, with no inferred repayments (IZ-18).
+    let unlinked = unlinked_for_cash(ledger, &money_cash, today);
     for (&account_id, ids) in &unlinked {
         let name = account_name(ledger, account_id);
         let bal = dollars(balance_on(ledger, account_id, today));
@@ -1903,21 +1902,24 @@ fn date(d: NaiveDate) -> String {
     d.format("%b %-d, %Y").to_string()
 }
 
-/// Posted member-paid expenses that have no explicit `entry.settles` link,
-/// grouped by owner liability account (`"due to"` / `"owed to"`). IDs are
+/// Member-paid expenses without an explicit settlement, grouped by owner
+/// liability account (`"due to"` / `"owed to"`). Count only purchases and
+/// payments that are still in effect on `today`. IDs are
 /// deduplicated per account in stable ascending order; cash-only debits
 /// (member loans or contributions) are excluded using configured cash codes
 /// or `money_accounts` cash semantics.
 pub fn unlinked_member_entries(
     ledger: &Ledger,
     cash_codes: &[String],
+    today: NaiveDate,
 ) -> BTreeMap<AccountId, Vec<EntryId>> {
-    unlinked_for_cash(ledger, &money_cash_accounts(ledger, cash_codes))
+    unlinked_for_cash(ledger, &money_cash_accounts(ledger, cash_codes), today)
 }
 
 fn unlinked_for_cash(
     ledger: &Ledger,
     money_cash: &[AccountId],
+    today: NaiveDate,
 ) -> BTreeMap<AccountId, Vec<EntryId>> {
     let owed: HashSet<AccountId> = ledger
         .chart()
@@ -1928,8 +1930,22 @@ fn unlinked_for_cash(
     if owed.is_empty() {
         return BTreeMap::new();
     }
+    // A reversal changes whether the original stands. It is never a second
+    // purchase or payment, even when it restores one (BS-ledger-5, BS-ledger-6).
+    let originals = || {
+        ledger
+            .posted_entries()
+            .filter(|e| e.reversal_of().is_none())
+    };
+    let mut settled = HashSet::new();
+    for payment in originals() {
+        let links = ledger.entry_settles(payment.id());
+        if !links.is_empty() && ledger.stands_on(payment.id(), today) {
+            settled.extend(links.iter().copied());
+        }
+    }
     let mut grouped: BTreeMap<AccountId, BTreeSet<EntryId>> = BTreeMap::new();
-    for e in ledger.posted_entries() {
+    for e in originals() {
         if !e
             .lines()
             .iter()
@@ -1942,7 +1958,7 @@ fn unlinked_for_cash(
             .iter()
             .filter(|l| l.side == ledger_core::Side::Credit && owed.contains(&l.account))
         {
-            if !ledger.settles_entry(e.id()) {
+            if !settled.contains(&e.id()) && ledger.stands_on(e.id(), today) {
                 grouped.entry(l.account).or_default().insert(e.id());
             }
         }

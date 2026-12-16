@@ -403,9 +403,11 @@ INVARIANTS:
      a file and changes no amount, no file and no posting; its fields are
      a closed list. At least one field or the note is present.
   5. `entry.settles` names the entries a payment pays back, every named
-     entry existing, none itself, none twice. "Reimbursed" is derived from
-     it alone: where no settlement is recorded, Needs attention groups
-     unlinked member-paid expenses into one item per owner liability account
+     entry existing, none itself, none twice. Only an explicit link from a
+     payment that stands on the review day settles a purchase for review.
+     Reversals change whether the original stands (BS-ledger-5, BS-ledger-6).
+     They never create a second purchase or payment. Needs attention groups
+     standing, unlinked member expenses into one item per owner liability account
      (count plus separate exact current ledger balance, read-only drilldown
      via `books.search_entries`, no duplicate `due_to_owners` balance item);
      the books never guess or infer repayment (IZ-18).
@@ -421,7 +423,9 @@ SCENARIOS:
   5. A receipt annotated 7 on two different files: the next engine number
      is 8 (numbers run from the max; a human's duplicate is not renumbered).
   6. An amount 20.00 paid by a member, reimbursed: the reimbursement's
-     `entry.settles` names the expense; no Needs-attention item remains.
+     `entry.settles` names the expense and no Needs attention item remains.
+     Reversing the payment brings the expense back. Reinstating the payment
+     clears it again. A reversed purchase stays out until reinstated.
   7. The same with no settlement (one or many expenses on an owner liability
      account): Needs attention raises one grouped `member_paid` item for that
      account with the unlinked count, exact current ledger balance, and
@@ -433,7 +437,7 @@ SCENARIOS:
 `page_png`, `xlsx_text`, `text_of`, `extract`; caps 25 MiB, 30 pages,
 2 MiB of text; a reader panic is caught), `ledger_core::evidence::{Annotation,
 AnnotationFields}`, `Ledger::{annotate_attachment, next_receipt_number,
-entry_settles, settles_entry, set_entry_settles}`,
+entry_settles, settles_entry, set_entry_settles, stands_on}`,
 `Store::{extract_attachment, annotate_attachment, set_entry_settles,
 withdraw_attachment_duplicate}` and `Store::attach`'s dedup;
 `ledger_package::unlinked_member_entries` and `ledger_package::find_with`;
@@ -449,14 +453,16 @@ withdraw_attachment_duplicate}` and `Store::attach`'s dedup;
 `reimbursed_is_derived_from_settles_only`); `ledger-package`
 `tests/member_attention.rs`
 (`twenty_six_unlinked_member_expenses_produce_one_grouped_item_without_duplicate_balance`,
-`zero_one_fifty_one_zero_net_loans_and_settlement_lifecycle`); `ledger-cli`
+`zero_one_fifty_one_zero_net_loans_and_settlement_lifecycle`,
+`member_review_follows_both_reversal_chains_as_of_the_review_day`); `ledger-cli`
 `tests/evidence.rs` (`get_receipt_default_has_text_and_no_bytes`,
 `a_payment_shows_every_entry_it_settles`,
 `page_image_is_a_png_of_the_page`,
 `consolidation_never_removes_an_entrys_only_evidence`) and
 `tests/member_attention.rs`
 (`twenty_six_unlinked_expenses_group_in_start_and_drill_down_over_wire`,
-`reach_paging_multi_account_zero_net_filters_settle_and_clear_over_wire`); `ledger-core`
+`reach_paging_multi_account_zero_net_filters_settle_and_clear_over_wire`,
+`member_review_tracks_reversals_without_hiding_history_over_wire`); `ledger-core`
 `tests/evidence_gate.rs` (`annotation_fields_are_trimmed_and_blank_ones_dropped`,
 `an_annotation_field_alone_is_a_record`,
 `an_annotation_refuses_a_zero_number_a_negative_amount_and_a_date_off_the_calendar`,

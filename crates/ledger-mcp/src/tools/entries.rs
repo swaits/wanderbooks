@@ -665,7 +665,7 @@ impl BooksServer {
     #[tool(
         name = "books.search_entries",
         title = "Search entries",
-        description = "Search posted entries by account, date range, and description text, or pass unlinked_member_expenses=true for posted member-paid expenses without an explicit entry.settles link. Newest first.",
+        description = "Search posted entries by account, date range, and description text. Pass unlinked_member_expenses=true for member-paid expenses still in effect today with no active settlement link. Newest first.",
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn search_entries(
@@ -678,6 +678,7 @@ impl BooksServer {
             let mut groups = ledger_package::unlinked_member_entries(
                 store.ledger(),
                 &self.settings().roles.cash,
+                today(),
             );
             match p.account_id {
                 Some(account) => groups.remove(&account).unwrap_or_default(),

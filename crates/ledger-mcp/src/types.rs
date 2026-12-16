@@ -2104,10 +2104,9 @@ pub struct SearchEntriesParams {
     pub limit: Option<u64>,
     /// Rows to skip. Default 0.
     pub offset: Option<u64>,
-    /// When true, return only posted member-paid expenses without an explicit
-    /// `entry.settles` link (matching the grouped `member_paid` Needs
-    /// attention item). Honors `account_id`, date, and text filters before
-    /// applying `limit` and `offset`.
+    /// Match the member-paid expenses in Needs attention. Both expenses and
+    /// payments that explicitly settle them must still be in effect today.
+    /// Date filters select purchase dates. All filters precede pagination.
     #[serde(default)]
     pub unlinked_member_expenses: Option<bool>,
 }

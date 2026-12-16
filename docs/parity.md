@@ -333,7 +333,7 @@ Needs attention unchanged (`ledger-cli` `tests/agent_surface.rs`).
 ## Needs attention: grouped unlinked member-paid expenses (2026-12-15)
 
 No semantic feature changed, so no status moved and the floor stands. Unlinked
-member-paid expenses (`entry.settles` missing, IZ-18) group into one
+member-paid expenses (no effective `entry.settles` link, IZ-18) group into one
 `member_paid` Needs attention item per owner liability account
 (`Target::Account`, shared via `ledger_package::unlinked_member_entries`),
 showing the count of expenses without a settlement link alongside the separate
@@ -344,6 +344,10 @@ no unlinked expenses remain). `books.search_entries` adds
 matching entry IDs with `limit`/`offset` applied after filtering
 (`docs/mcp-interface.md`, `docs/spec/claims/ledger.md`, `ledger-package`
 `tests/member_attention.rs`, `ledger-cli` `tests/member_attention.rs`).
+The list and count use the original expenses and payments that still
+stand on the review date. Reversing a purchase removes it. Reversing a
+linked payment restores the expense for review. Reinstating either entry
+restores its original effect once. Ordinary search retains the full history.
 
 ## Viewer: a grouped Needs attention item lists its entries (2026-12-15)
 

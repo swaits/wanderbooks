@@ -37,6 +37,95 @@ fn make_settings<'a>(company: &'a Company, cash: &'a [String]) -> Settings<'a> {
 }
 
 #[test]
+fn member_review_follows_both_reversal_chains_as_of_the_review_day() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("books-data");
+    let mut s = Store::create(&data, Currency::USD).unwrap();
+    let cash = s
+        .add_account("1000", "Cash", AccountType::Asset, None, false)
+        .unwrap();
+    let due = s
+        .add_account(
+            "2100",
+            "Due to members",
+            AccountType::Liability,
+            None,
+            false,
+        )
+        .unwrap();
+    let expense = s
+        .add_account("6100", "Supplies", AccountType::Expense, None, false)
+        .unwrap();
+    let purchase = [(expense, Side::Debit, "7.00"), (due, Side::Credit, "7.00")];
+    let repayment = [(due, Side::Debit, "7.00"), (cash, Side::Credit, "7.00")];
+    let original = post(&mut s, "2025-04-01", "Paper", &purchase);
+    let corrected = post(&mut s, "2025-04-02", "Paper replacement", &purchase);
+    let undo = s
+        .reverse_entry(original, d("2025-04-02"), "Replace original")
+        .unwrap();
+    let paid = post(&mut s, "2025-04-02", "Reimburse paper", &repayment);
+    s.set_entry_settles(paid, &[corrected]).unwrap();
+    let live = post(&mut s, "2025-04-03", "Envelopes", &purchase);
+    let draft = s.create_entry(d("2025-04-03"), "Proposed payment").unwrap();
+    s.set_entry_settles(draft, &[live]).unwrap();
+    let payment = post(&mut s, "2025-04-04", "Reimburse envelopes", &repayment);
+    s.set_entry_settles(payment, &[live]).unwrap();
+    let refund = s
+        .reverse_entry(payment, d("2025-04-05"), "Cancelled payment")
+        .unwrap();
+    s.reverse_entry(refund, d("2025-04-06"), "Restore payment")
+        .unwrap();
+    let restored = s
+        .reverse_entry(undo, d("2025-04-07"), "Restore original")
+        .unwrap();
+    s.reverse_entry(restored, d("2025-04-08"), "Cancel original again")
+        .unwrap();
+
+    let company = Company::default();
+    let codes = ["1000".to_owned()];
+    let settings = make_settings(&company, &codes);
+    let snap = Snapshot::load(&data).unwrap();
+    for (day, expected) in [
+        ("2025-03-31", vec![]),
+        ("2025-04-01", vec![original]),
+        ("2025-04-02", vec![]),
+        ("2025-04-03", vec![live]),
+        ("2025-04-04", vec![]),
+        ("2025-04-05", vec![live]),
+        ("2025-04-06", vec![]),
+        ("2025-04-07", vec![original]),
+        ("2025-04-08", vec![]),
+    ] {
+        let integrity = ledger_package::Integrity::default();
+        for (items, groups) in [
+            ledger_package::find_with_entries(&s, d(day), &settings, &integrity),
+            ledger_package::find_with_entries(&snap, d(day), &settings, &integrity),
+        ] {
+            assert_eq!(
+                groups.get(&due).map_or(&[][..], Vec::as_slice),
+                expected,
+                "{day}"
+            );
+            assert_eq!(groups.len(), usize::from(!expected.is_empty()), "{day}");
+            let titles: Vec<_> = items
+                .iter()
+                .filter(|i| matches!(i.kind, "member_paid" | "due_to_owners"))
+                .map(|i| &i.title)
+                .collect();
+            assert_eq!(titles.len(), groups.len(), "{day}");
+            if let Some(title) = titles.first() {
+                assert!(
+                    title.contains("$7.00 balance · 1 member-paid expense to match"),
+                    "{day}: {title}"
+                );
+            }
+        }
+    }
+    assert_eq!(snap.ledger().entry_settles(payment), &[live]);
+    assert_eq!(snap.ledger().entry_settles(draft), &[live]);
+}
+
+#[test]
 fn twenty_six_unlinked_member_expenses_produce_one_grouped_item_without_duplicate_balance() {
     let dir = tempfile::Builder::new()
         .prefix("wb-member-attn-26-")
@@ -70,7 +159,7 @@ fn twenty_six_unlinked_member_expenses_produce_one_grouped_item_without_duplicat
     let settings = make_settings(&company, &cash_codes);
 
     assert_eq!(
-        unlinked_member_entries(s.ledger(), &cash_codes),
+        unlinked_member_entries(s.ledger(), &cash_codes, d("2026-03-15")),
         BTreeMap::from([(due, expected.clone())])
     );
 
@@ -180,7 +269,7 @@ fn zero_one_fifty_one_zero_net_loans_and_settlement_lifecycle() {
     let today = d("2026-06-01");
 
     // 0 expenses and 0 balance: no member_paid, no due_to_owners.
-    assert!(unlinked_member_entries(s.ledger(), &cash_codes).is_empty());
+    assert!(unlinked_member_entries(s.ledger(), &cash_codes, today).is_empty());
     let items = find(&s, today, &settings);
     assert!(
         items
@@ -199,7 +288,7 @@ fn zero_one_fifty_one_zero_net_loans_and_settlement_lifecycle() {
             (carol, Side::Credit, "500.00"),
         ],
     );
-    assert!(unlinked_member_entries(s.ledger(), &cash_codes).is_empty());
+    assert!(unlinked_member_entries(s.ledger(), &cash_codes, today).is_empty());
     let items = find(&s, today, &settings);
     assert!(items.iter().all(|a| a.kind != "member_paid"));
     let carol_due: Vec<_> = items.iter().filter(|a| a.kind == "due_to_owners").collect();
@@ -233,12 +322,12 @@ fn zero_one_fifty_one_zero_net_loans_and_settlement_lifecycle() {
     );
     // With configured cash=["1000"], Equipment (1500) is non-cash -> a1 IS included.
     assert_eq!(
-        unlinked_member_entries(s.ledger(), &cash_codes),
+        unlinked_member_entries(s.ledger(), &cash_codes, today),
         BTreeMap::from([(alice, vec![a1])])
     );
     // With empty cash_codes, fallback money_accounts treats non-control Assets as cash ->
     // Equipment debit is treated as cash, so a1 is excluded; a normal Expense is included.
-    assert!(unlinked_member_entries(s.ledger(), &[]).is_empty());
+    assert!(unlinked_member_entries(s.ledger(), &[], today).is_empty());
 
     let items = find(&s, today, &settings);
     let member: Vec<_> = items.iter().filter(|a| a.kind == "member_paid").collect();
@@ -269,11 +358,11 @@ fn zero_one_fifty_one_zero_net_loans_and_settlement_lifecycle() {
             (bob, Side::Credit, "25.00"),
         ],
     );
-    let map = unlinked_member_entries(s.ledger(), &cash_codes);
+    let map = unlinked_member_entries(s.ledger(), &cash_codes, today);
     assert_eq!(map.get(&alice), Some(&vec![a1, split_and_dup]));
     assert_eq!(map.get(&bob), Some(&vec![split_and_dup]));
     // Empty cash_codes still sees the Expense-debited entry on both accounts.
-    let fallback_map = unlinked_member_entries(s.ledger(), &[]);
+    let fallback_map = unlinked_member_entries(s.ledger(), &[], today);
     assert_eq!(fallback_map.get(&alice), Some(&vec![split_and_dup]));
     assert_eq!(fallback_map.get(&bob), Some(&vec![split_and_dup]));
 
@@ -308,7 +397,7 @@ fn zero_one_fifty_one_zero_net_loans_and_settlement_lifecycle() {
         .unwrap();
     // Alice now has 0 unlinked expenses (and $1,000 loan balance remains -> due_to_owners returns).
     // Bob's split_and_dup was settled by alice_pay too, so Bob has 0 unlinked and $0 balance.
-    assert!(unlinked_member_entries(s.ledger(), &cash_codes).is_empty());
+    assert!(unlinked_member_entries(s.ledger(), &cash_codes, today).is_empty());
     let items = find(&s, today, &settings);
     assert!(items.iter().all(|a| a.kind != "member_paid"));
     let due_targets: Vec<_> = items
@@ -332,7 +421,7 @@ fn zero_one_fifty_one_zero_net_loans_and_settlement_lifecycle() {
     // Clearing the link restores Alice's and Bob's unlinked items immediately.
     let _ = bob_pay;
     s.set_entry_settles(alice_pay, &[]).unwrap();
-    let restored = unlinked_member_entries(s.ledger(), &cash_codes);
+    let restored = unlinked_member_entries(s.ledger(), &cash_codes, today);
     assert_eq!(restored.get(&alice), Some(&vec![a1, split_and_dup]));
     assert_eq!(restored.get(&bob), Some(&vec![split_and_dup]));
 
@@ -355,7 +444,7 @@ fn zero_one_fifty_one_zero_net_loans_and_settlement_lifecycle() {
         ));
     }
     assert_eq!(
-        unlinked_member_entries(s.ledger(), &cash_codes).get(&long_acct),
+        unlinked_member_entries(s.ledger(), &cash_codes, today).get(&long_acct),
         Some(&fifty_one)
     );
     let items = find(&s, today, &settings);

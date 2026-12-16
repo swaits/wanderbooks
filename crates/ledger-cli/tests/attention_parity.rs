@@ -36,6 +36,9 @@ fn start(wire: &mut common::Wire) -> Value {
 /// has at most 12 (books.start lists the top 12). Returns the viewer's
 /// titles.
 fn compare(place: &common::Place, wire: &mut common::Wire, today: NaiveDate) -> Vec<String> {
+    // A digest must see damage even before the next start, including a
+    // change outside the journal that left its head untouched.
+    let digest = common::answer_of(&wire.call("books.digest", json!({"since": today}))).unwrap();
     let answer = start(wire);
     let books = data::load_once(&Source {
         data_dir: place.books_data(),
@@ -43,6 +46,21 @@ fn compare(place: &common::Place, wire: &mut common::Wire, today: NaiveDate) -> 
     })
     .unwrap_or_else(|e| panic!("the viewer can't read the books: {e}"));
     let viewer: Vec<String> = books.attention.iter().map(|a| a.title.clone()).collect();
+    let reminder = digest["next_steps"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|s| s["tool"] == "books.start");
+    assert_eq!(
+        reminder.and_then(|s| s["why"]
+            .as_str()?
+            .split_whitespace()
+            .next()?
+            .parse::<usize>()
+            .ok()),
+        (!viewer.is_empty()).then_some(viewer.len()),
+        "digest disagrees with the viewer: {viewer:?}"
+    );
     assert!(
         viewer.len() <= 12,
         "the fixture is meant to fit books.start's 12 attention steps: {viewer:?}"

@@ -34,6 +34,7 @@ mod reports;
 mod text;
 mod tins;
 mod vendor_1099;
+pub mod verified;
 
 pub use aging::{AGING_CSV_HEADER, aging_csv, aging_statement};
 pub use attention::{

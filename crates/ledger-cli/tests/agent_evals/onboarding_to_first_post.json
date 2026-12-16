@@ -96,7 +96,7 @@
       }
     },
     {
-      "expect_next_steps_contains": "books.show"
+      "expect_next_steps_contains": "books.digest"
     }
   ]
 }

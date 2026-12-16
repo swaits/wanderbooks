@@ -3048,9 +3048,11 @@ steps, `why` equal to the title, at most 12. `PackageBooks` gained
 `settings`, `journal`, `statements`, `reconciliations` and `disk_check`, so
 the engine can read an entry's origin from the journal's event types (as
 the viewer's builder did) and the same statements, reconciliations and
-database check through either view. `Store::disk_check` makes the viewer's
-comparison (a snapshot of the data directory) rather than assuming a
-match; `books.start` calls `find`, which runs the real check.
+database check through either view. Like the viewer, `books.start` and the
+checkpoint reminders use an incremental read-only snapshot and recheck
+the database and changed files. The parity test also changes a file and
+a database row without touching the journal and checks the digest count
+before calling `books.start` again.
 
 - **ledger-package (unit tests in `src/attention.rs`):** none of its own
   (the engine's conditions are exercised end to end); the crate's tests

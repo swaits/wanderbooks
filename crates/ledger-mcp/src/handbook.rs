@@ -331,13 +331,14 @@ pub fn connect_text(settings: &Settings, currency: &str) -> String {
              depreciation, amortization{} and closes{} need none. Invoice, bill, payment and \
              payroll tools post at once{}: attach their evidence right after. A full TIN goes \
              only into the vault{}: never repeat one. After each change, show the affected \
-             balances{}; after posting, check books.digest and offer it to the human.{}{}",
+             balances; after posting, check books.digest and offer it to the human.{}{}{}",
             unless_terse(", previewed the same way"),
             because(" (their schedules are the evidence)"),
             because(" (derived from the books)"),
             unless_terse(", unchecked"),
             unless_terse(" (books.set_tin, books.set_w9)"),
-            unless_terse(" (books.show them)"),
+            // Said again with the count at every checkpoint (next_steps.rs).
+            unless_terse(" Work every item in Needs attention."),
             if trace {
                 " Trace figures with books.search_entries and books.get_entry."
             } else {

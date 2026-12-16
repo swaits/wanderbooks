@@ -397,7 +397,8 @@ fn an_update_replaces_the_program_keeps_the_old_one_and_rollback_brings_it_back(
     release.publish("9.0.0", &next, |_| {});
 
     // The newest release is this one; an older offer is refused.
-    release.publish("0.1.0", &old, |_| {});
+    let current = env!("CARGO_PKG_VERSION");
+    release.publish(current, &old, |_| {});
     let same = home.run("update", Some(&release));
     assert!(
         same.status.success() && text(&same).contains("newest"),
@@ -417,7 +418,11 @@ fn an_update_replaces_the_program_keeps_the_old_one_and_rollback_brings_it_back(
 
     let out = home.run("update", Some(&release));
     assert!(out.status.success(), "{}", text(&out));
-    assert!(text(&out).contains("from 0.1.0 to 9.0.0"), "{}", text(&out));
+    assert!(
+        text(&out).contains(&format!("from {current} to 9.0.0")),
+        "{}",
+        text(&out)
+    );
     assert_eq!(
         sha256(&home.program()),
         sha256(&next),
@@ -430,7 +435,7 @@ fn an_update_replaces_the_program_keeps_the_old_one_and_rollback_brings_it_back(
     );
     let meta: Value =
         serde_json::from_slice(&std::fs::read(kept.join("meta.json")).unwrap()).unwrap();
-    assert_eq!(meta["version"], "0.1.0");
+    assert_eq!(meta["version"], current);
     assert!(meta["format"].as_u64().unwrap() >= 2);
     // Nothing staged is left, and the program's folder holds the program
     // alone.

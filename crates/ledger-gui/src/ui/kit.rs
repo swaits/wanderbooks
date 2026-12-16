@@ -278,6 +278,11 @@ pub fn prompt_button(
             "Copies a prompt to paste into your assistant",
         )
     };
+    let text = if pc.book.is_some() {
+        format!("Use the Wanderbooks book {}. {text}", pc.book_label())
+    } else {
+        text
+    };
     button(
         id,
         label,

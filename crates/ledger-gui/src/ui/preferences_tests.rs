@@ -151,7 +151,7 @@ fn what_legacy_storage_kept_comes_back_and_stays_compatible(cx: &mut TestAppCont
         assert_eq!(t.pages.reports.columns, Columns::Year);
         // The name is there before the books are.
         assert!(t.books.is_none());
-        assert_eq!(t.title(), now[&company_key(&acme, "name")]);
+        assert_eq!(t.company_name(), now[&company_key(&acme, "name")]);
     });
 }
 
@@ -172,7 +172,7 @@ fn a_company_of_the_same_id_in_another_root_is_another(cx: &mut TestAppContext) 
     view.update(cx, |v, cx| {
         let t = v.tab().unwrap();
         assert_eq!(t.nav.current, Route::Overview);
-        assert_ne!(t.title(), "Kept for A");
+        assert_ne!(t.company_name(), "Kept for A");
         v.save(cx);
         assert_eq!(v.kept().get(&a_page).as_deref(), Some("journal"));
         let b_page = company_key(&source(&b, "acme").data_dir, "page");
@@ -203,7 +203,9 @@ fn other_books_under_the_id_drop_the_state_and_a_rename_keeps_it(cx: &mut TestAp
         ),
     ]);
     let (view, cx) = window(cx, restore(&root), None, kept);
-    view.read_with(cx, |v, _| assert_eq!(v.tabs()[1].title(), "Old name"));
+    view.read_with(cx, |v, _| {
+        assert_eq!(v.tabs()[1].title(), "Old name · beta")
+    });
     loaded(&view, cx);
     view.update(cx, |v, cx| {
         v.save(cx);
@@ -212,14 +214,17 @@ fn other_books_under_the_id_drop_the_state_and_a_rename_keeps_it(cx: &mut TestAp
         assert_eq!(a.pages.report_range, Range::default());
         assert_eq!(a.pages.reports.columns, Columns::default());
         assert_eq!(b.nav.current, Route::Journal);
-        assert_eq!(b.title(), real.company_name());
+        assert_eq!(b.company_name(), real.company_name());
         let kept = v.kept();
         assert_eq!(kept.get(&company_key(&acme, "page")).unwrap(), "overview");
         assert_ne!(
             kept.get(&company_key(&acme, "identity")).unwrap(),
             "of other books"
         );
-        assert_eq!(kept.get(&company_key(&acme, "name")).unwrap(), a.title());
+        assert_eq!(
+            kept.get(&company_key(&acme, "name")).unwrap(),
+            a.company_name()
+        );
         assert_eq!(
             kept.get(&company_key(&beta, "name")).unwrap(),
             real.company_name()
@@ -259,7 +264,7 @@ fn books_that_do_not_load_and_values_not_understood_lose_nothing(cx: &mut TestAp
     loaded(&view, cx);
     view.update(cx, |v, cx| {
         assert!(v.tabs()[0].error.is_some() && v.tabs()[0].books.is_none());
-        assert_eq!(v.tabs()[0].title(), "Acme as known");
+        assert_eq!(v.tabs()[0].title(), "Acme as known · acme");
         let b = &v.tabs()[1];
         assert_eq!(b.nav.current, Route::Overview);
         assert_eq!(b.pages.report_range, Range::default());

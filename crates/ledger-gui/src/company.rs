@@ -21,6 +21,25 @@ use crate::nav::{Route, Section};
 /// Window widths below this get the icon rail instead of the sidebar.
 pub const COMPACT_BELOW: f32 = 1000.0;
 
+/// Display identity only. Keep the short name separate so a long company
+/// name can shrink without hiding which book an action will affect.
+pub(crate) fn book_names<'a>(company: &'a str, id: Option<&'a str>) -> (&'a str, Option<&'a str>) {
+    let Some(id) = id else { return (company, None) };
+    let name = company.trim();
+    if name.is_empty() || name == ledger_core::settings::DEFAULT_NAME || name == id {
+        (id, None)
+    } else {
+        (name, Some(id))
+    }
+}
+
+pub(crate) fn book_label(company: &str, id: Option<&str>) -> String {
+    match book_names(company, id) {
+        (name, Some(id)) => format!("{name} · {id}"),
+        (name, None) => name.to_owned(),
+    }
+}
+
 /// A short, stable name for a place on disk: FNV-1a (64 bits) of its
 /// canonical path's bytes, in twelve hex digits. Stable across runs and
 /// versions (it is a key in a file); not a secret.

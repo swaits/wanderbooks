@@ -263,6 +263,12 @@ Three new rows, none above changed status, and the floor stands.
 
 ## P11b: the agent dock, books homes, first run (2026-10-29)
 
+Tabs and prepared assistant requests identify a book by its company name
+and short name when distinct. An unnamed book uses its short name alone.
+Report headings keep the saved company name. Covered by
+`tabs_and_requests_identify_fresh_and_same_name_books` and
+`running_in_app_agents_route_all_four_prompt_paths_for_both_clis`.
+
 | Area | Counterpart (a cross-check, not the spec) | Status | Notes |
 |---|---|---|---|
 | Books home: a visible folder per book, `<Documents>/Wanderbooks/<id>`, holding `AGENTS.md`, `CLAUDE.md`, `.mcp.json` and `.claude/settings.json` and nothing of the books | A QBO/Xero company has no counterpart; the point is the agent's workplace (D-27) | partial | `books_home_holds_no_books_data`, `a_books_home_made_again_keeps_what_a_person_kept` (`crates/ledger-host/tests/books_home.rs`); `partial` until the macOS home is tried |

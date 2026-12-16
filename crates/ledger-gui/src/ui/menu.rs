@@ -305,20 +305,17 @@ pub fn overlay(
                         .into_any_element(),
                 )
                 .chain(ids.into_iter().enumerate().map(|(i, id)| {
-                    let remembered = app
-                        .remembered_name(&id)
-                        .filter(|n| *n != id)
-                        .map(str::to_string);
-                    let primary = remembered.clone().unwrap_or_else(|| id.clone());
-                    let secondary = remembered.map(|_| id.clone());
-                    let id2 = id;
+                    let (primary, secondary) = crate::company::book_names(
+                        app.remembered_name(&id).unwrap_or_default(),
+                        Some(&id),
+                    );
                     entry(
                         format!("open-company-{i}"),
-                        primary,
-                        secondary,
+                        primary.to_owned(),
+                        secondary.map(str::to_owned),
                         "Open this company in a tab",
                         p,
-                        move |this, cx| this.open_company(&id2, cx),
+                        move |this, cx| this.open_company(&id, cx),
                         cx,
                     )
                 }))

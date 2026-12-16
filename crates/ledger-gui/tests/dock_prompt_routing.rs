@@ -379,6 +379,7 @@ fn ready_agent(dir: &Path, label: &str, program: PathBuf) -> Result<AgentStart, 
 }
 
 fn prompt_targets(b: &Books) -> [(Route, &'static str, String, &'static str, &'static str); 4] {
+    let for_acme = |text: &str| format!("Use the Wanderbooks book Acme Studio · acme. {text}");
     // 1. Overview attention prompt
     let att_prompt = b.attention[0].prompt.clone();
 
@@ -400,27 +401,27 @@ fn prompt_targets(b: &Books) -> [(Route, &'static str, String, &'static str, &'s
 
     // 4. Shared header ask-assistant on Company
     let company_prompt =
-        ledger_gui::connect::sentence(b.company_name(), "change a company setting");
+        ledger_gui::connect::sentence("Acme Studio · acme", "change a company setting");
 
     [
         (
             Route::Overview,
             "copy-prompt-0",
-            att_prompt,
+            for_acme(&att_prompt),
             "Ask assistant",
             "Copy assistant prompt",
         ),
         (
             Route::Account(acc_id),
             "copy-reconcile-prompt",
-            rec_prompt,
+            for_acme(&rec_prompt),
             "Reconcile",
             "Copy",
         ),
         (
             Route::Party(party.id),
             "party-w9-prompt",
-            w9,
+            for_acme(&w9),
             "Collect W-9",
             "Copy assistant prompt",
         ),
@@ -632,7 +633,7 @@ fn running_in_app_agents_route_all_four_prompt_paths_for_both_clis() {
         reset_log(&codex_log);
         set_sentinel(cx);
         gpui_support::click(cx, "ask-assistant");
-        let want = expect_bracketed(&ledger_gui::connect::sentence(b.company_name(), what));
+        let want = expect_bracketed(&ledger_gui::connect::sentence("Acme Studio · acme", what));
         assert_eq!(until_log_contains(cx, &codex_log, &want), want);
         assert_eq!(clipboard(cx), SENTINEL);
     }
@@ -818,9 +819,8 @@ fn prompts_never_cross_companies() {
     reset_log(&log_b);
     set_sentinel(cx);
     gpui_support::click(cx, "ask-assistant");
-    let beta_books = books_of(&view, cx, 1);
     let beta_want = expect_bracketed(&ledger_gui::connect::sentence(
-        beta_books.company_name(),
+        "Beta Works · beta",
         "change a company setting",
     ));
     assert_eq!(until_log_contains(cx, &log_b, &beta_want), beta_want);
@@ -841,7 +841,7 @@ fn prompts_never_cross_companies() {
     gpui_support::go(&view, cx, Route::Company);
     gpui_support::click(cx, "ask-assistant");
     let acme_prompt = expect_bracketed(&ledger_gui::connect::sentence(
-        books_of(&view, cx, 0).company_name(),
+        "Acme Studio · acme",
         "change a company setting",
     ));
     assert_eq!(
@@ -859,7 +859,10 @@ fn prompts_never_cross_companies() {
     set_sentinel(cx);
     scroll_and_click(cx, "copy-prompt-0");
     let acme_books = books_of(&view, cx, 0);
-    let acme_want = expect_bracketed(&acme_books.attention[0].prompt);
+    let acme_want = expect_bracketed(&format!(
+        "Use the Wanderbooks book Acme Studio · acme. {}",
+        acme_books.attention[0].prompt
+    ));
     assert_eq!(until_log_contains(cx, &log_a, &acme_want), acme_want);
     assert_eq!(clipboard(cx), SENTINEL);
     assert!(
@@ -920,7 +923,9 @@ fn untrusted_control_and_newline_input_never_submits_or_injects() {
     });
     cx.run_until_parked();
     scroll_and_click(cx, "copy-prompt-0");
-    let expected = expect_bracketed("Prefix Evil[201~ DROP[31m201~  Co Suffix");
+    let expected = expect_bracketed(
+        "Use the Wanderbooks book Example Co · evil. Prefix Evil[201~ DROP[31m201~  Co Suffix",
+    );
     assert_eq!(until_log_contains(cx, &log, b"Suffix"), expected);
     assert_eq!(clipboard(cx), SENTINEL);
 }

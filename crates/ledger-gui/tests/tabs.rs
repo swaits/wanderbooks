@@ -74,11 +74,11 @@ mod gpui_tests {
     fn each_tab_shows_its_own_company_and_figures(cx: &mut TestAppContext) {
         let (w, a, b, _) = three();
         let (view, cx) = start_with_prefs(cx, &w, &[("open_companies", "alpha,beta")]);
-        assert_eq!(titles(&view, cx), ["Alpha Co", "Beta Co"]);
+        assert_eq!(titles(&view, cx), ["Alpha Co · alpha", "Beta Co · beta"]);
         assert_eq!(view.read_with(cx, |v, _| v.active()), 0);
         assert_eq!(
             view.read_with(cx, |v, _| v.window_title()),
-            "Alpha Co — Wanderbooks"
+            "Alpha Co · alpha — Wanderbooks"
         );
 
         // Alpha: cash 10,000.00 less 1,234.56 rent is 8,765.44.
@@ -96,7 +96,7 @@ mod gpui_tests {
         assert_eq!(view.read_with(cx, |v, _| v.active()), 1);
         assert_eq!(
             view.read_with(cx, |v, _| v.window_title()),
-            "Beta Co — Wanderbooks"
+            "Beta Co · beta — Wanderbooks"
         );
         assert_eq!(gpui_support::route(&view, cx), Route::Overview);
         assert!(shows(cx, "24,222.23"));
@@ -481,7 +481,7 @@ mod gpui_tests {
         }
 
         close_tab(&view, vcx, "Beta Co");
-        assert_eq!(titles(&view, vcx), ["Alpha Co"]);
+        assert_eq!(titles(&view, vcx), ["Alpha Co · alpha"]);
         assert_eq!(view.read_with(vcx, |v, _| v.active()), 0);
         assert!(
             beta_threads.wait_ended(Duration::from_secs(120)),
@@ -519,7 +519,10 @@ mod gpui_tests {
         assert!(!tree.has_label("beta"), "beta is open");
         gpui_support::click(cx, "open-company-0");
         loaded(&view, cx);
-        assert_eq!(titles(&view, cx), ["Alpha Co", "Beta Co", "Gamma Co"]);
+        assert_eq!(
+            titles(&view, cx),
+            ["Alpha Co · alpha", "Beta Co · beta", "Gamma Co · gamma"]
+        );
         assert_eq!(
             view.read_with(cx, |v, _| v.active()),
             2,
@@ -559,7 +562,10 @@ mod gpui_tests {
                 ("active_company", "alpha"),
             ],
         );
-        assert_eq!(titles(&view, vcx), ["Gamma Co", "Alpha Co", "Beta Co"]);
+        assert_eq!(
+            titles(&view, vcx),
+            ["Gamma Co · gamma", "Alpha Co · alpha", "Beta Co · beta"]
+        );
         assert_eq!(
             view.read_with(vcx, |v, _| v.active()),
             1,
@@ -568,7 +574,7 @@ mod gpui_tests {
         assert!(view.read_with(vcx, |v, _| v.tabs().iter().all(|t| t.error.is_none())));
         assert_eq!(
             view.read_with(vcx, |v, _| v.window_title()),
-            "Alpha Co — Wanderbooks"
+            "Alpha Co · alpha — Wanderbooks"
         );
         close_window(vcx);
 
@@ -671,7 +677,10 @@ mod gpui_tests {
         });
         vcx.simulate_resize(size(px(1280.0), px(800.0)));
         loaded(&view, vcx);
-        assert_eq!(titles(&view, vcx), ["Alpha Co", "Beta Co", "Gamma Co"]);
+        assert_eq!(
+            titles(&view, vcx),
+            ["Alpha Co · alpha", "Beta Co · beta", "Gamma Co · gamma"]
+        );
         assert_eq!(view.read_with(vcx, |v, _| v.active()), 2);
         view.read_with(vcx, |app, _| {
             let tabs = app.tabs();
@@ -758,17 +767,17 @@ mod gpui_tests {
         let (view, cx) = start_with_prefs(cx, &w, &[("open_companies", "alpha,beta,gamma")]);
         show_tab(&view, cx, "Beta Co");
         close_tab(&view, cx, "Beta Co");
-        assert_eq!(titles(&view, cx), ["Alpha Co", "Gamma Co"]);
+        assert_eq!(titles(&view, cx), ["Alpha Co · alpha", "Gamma Co · gamma"]);
         assert_eq!(
             view.read_with(cx, |v, _| v.window_title()),
-            "Gamma Co — Wanderbooks"
+            "Gamma Co · gamma — Wanderbooks"
         );
         // A tab behind the front one closing leaves the front one in front.
         close_tab(&view, cx, "Alpha Co");
-        assert_eq!(titles(&view, cx), ["Gamma Co"]);
+        assert_eq!(titles(&view, cx), ["Gamma Co · gamma"]);
         assert_eq!(
             view.read_with(cx, |v, _| v.window_title()),
-            "Gamma Co — Wanderbooks"
+            "Gamma Co · gamma — Wanderbooks"
         );
         // The last one.
         close_tab(&view, cx, "Gamma Co");
@@ -790,7 +799,7 @@ mod gpui_tests {
         // Companies are listed alphabetically: alpha=0, beta=1, gamma=2.
         gpui_support::click(cx, "open-company-1");
         loaded(&view, cx);
-        assert_eq!(titles(&view, cx), ["Beta Co"]);
+        assert_eq!(titles(&view, cx), ["Beta Co · beta"]);
         assert!(!shows(cx, "No company is open"));
     }
 
@@ -823,12 +832,12 @@ mod gpui_tests {
         assert_eq!(
             tree.by_element_id("tab-close-0")
                 .and_then(|n| n.label.as_deref()),
-            Some("Close Alpha Co")
+            Some("Close Alpha Co · alpha")
         );
         assert_eq!(
             tree.by_element_id("tab-close-1")
                 .and_then(|n| n.label.as_deref()),
-            Some("Close Beta Co")
+            Some("Close Beta Co · beta")
         );
     }
 
@@ -990,7 +999,7 @@ mod gpui_tests {
         loading_view.read_with(lcx, |app, _| {
             assert_eq!(app.remembered_name("alpha"), None);
             assert_eq!(app.tabs()[0].title(), "alpha");
-            assert_eq!(app.tabs()[1].title(), "Beta Co");
+            assert_eq!(app.tabs()[1].title(), "Beta Co · beta");
         });
     }
 
@@ -1152,7 +1161,10 @@ mod gpui_tests {
             let t0 = gpui_support::require_bounds(cx2, "tab-0");
             let t1 = gpui_support::require_bounds(cx2, "tab-1");
             assert!(t0.right() <= t1.left());
-            assert_eq!(titles(&v2, cx2), ["Wanderland Labs LLC", "Fernhill Studio"]);
+            assert_eq!(
+                titles(&v2, cx2),
+                ["Wanderland Labs LLC · co-0", "Fernhill Studio · co-1"]
+            );
             close_window(cx2);
 
             let names = [
@@ -1276,12 +1288,12 @@ mod gpui_tests {
                 assert_eq!(
                     tree.by_element_id("company-name")
                         .and_then(|n| n.label.as_deref()),
-                    Some("Wanderland Labs LLC")
+                    Some("Wanderland Labs LLC · co-0")
                 );
                 assert_ne!(
                     tree.by_element_id("crumb-here")
                         .and_then(|n| n.label.as_deref()),
-                    Some("Wanderland Labs LLC")
+                    Some("Wanderland Labs LLC · co-0")
                 );
                 assert!(
                     !tree
@@ -1310,7 +1322,7 @@ mod gpui_tests {
             assert_eq!(
                 tree.by_element_id("company-name")
                     .and_then(|n| n.label.as_deref()),
-                Some("Alpha Co")
+                Some("Alpha Co · alpha")
             );
             assert!(tree.has_label_containing("Journal chain verified"));
             let status_b = gpui_support::require_bounds(vcx, "live-status");
@@ -1331,11 +1343,11 @@ mod gpui_tests {
             assert_eq!(
                 tree.by_element_id("company-name")
                     .and_then(|n| n.label.as_deref()),
-                Some("Beta Co")
+                Some("Beta Co · beta")
             );
             assert_eq!(
                 view.read_with(vcx, |v, _| v.window_title()),
-                "Beta Co — Wanderbooks"
+                "Beta Co · beta — Wanderbooks"
             );
             close_window(vcx);
         }
@@ -1366,7 +1378,10 @@ mod gpui_tests {
             .by_element_id("status-tooltip")
             .and_then(|n| n.label.clone())
             .unwrap_or_default();
-        assert!(tip.starts_with("Alpha Co\n"), "the name leads: {tip:?}");
+        assert!(
+            tip.starts_with("Alpha Co · alpha\n"),
+            "the name leads: {tip:?}"
+        );
         assert!(tip.contains("· event "), "{tip:?}");
         assert!(
             tip.contains("Live") || tip.contains("Not following"),
@@ -1466,7 +1481,7 @@ mod gpui_tests {
         let words = "Restoring these books: wait for it to finish".to_string();
         assert_eq!(
             view.read_with(cx, |v, _| v.holding()),
-            [("Alpha Co".to_string(), words.clone())]
+            [("Alpha Co · alpha".to_string(), words.clone())]
         );
 
         // Held tab's close control describes the hold and does nothing on click.
@@ -1480,16 +1495,16 @@ mod gpui_tests {
             "{close0:?}"
         );
         gpui_support::click(cx, "tab-close-0");
-        assert_eq!(titles(&view, cx), ["Alpha Co", "Beta Co"]);
+        assert_eq!(titles(&view, cx), ["Alpha Co · alpha", "Beta Co · beta"]);
         view.update(cx, |app, cx| app.close(0, cx));
-        assert_eq!(titles(&view, cx), ["Alpha Co", "Beta Co"]);
+        assert_eq!(titles(&view, cx), ["Alpha Co · alpha", "Beta Co · beta"]);
 
         // Window close is cancelled and shows Dialog::Held with "Wait for it to finish".
         assert!(!cx.simulate_close());
         cx.run_until_parked();
         gpui_support::require_bounds(cx, "dialog");
         assert!(shows(cx, "The books are being changed"));
-        assert!(shows(cx, &format!("Alpha Co: {words}")));
+        assert!(shows(cx, &format!("Alpha Co · alpha: {words}")));
         gpui_support::require_bounds(cx, "dialog-wait");
 
         owner.release.open();
@@ -1500,7 +1515,7 @@ mod gpui_tests {
         cx.run_until_parked();
         assert!(shows(cx, "Restored as"));
         close_tab(&view, cx, "Alpha Co");
-        assert_eq!(titles(&view, cx), ["Beta Co"]);
+        assert_eq!(titles(&view, cx), ["Beta Co · beta"]);
     }
 
     #[gpui::test]
@@ -1528,7 +1543,7 @@ mod gpui_tests {
         );
         assert!(view.read_with(cx, |v, _| v.holding().is_empty()));
         close_tab(&view, cx, "Alpha Co");
-        assert_eq!(titles(&view, cx), ["Beta Co"]);
+        assert_eq!(titles(&view, cx), ["Beta Co · beta"]);
         owner.release.open();
         assert!(
             watch.wait_ended(Duration::from_secs(60)),
@@ -1711,11 +1726,11 @@ mod gpui_tests {
         });
         view.read_with(vcx, |app, _| {
             assert_eq!(app.tabs().len(), 1, "opened from another root's list");
-            assert_ne!(app.tabs()[0].title(), "Alpha One");
+            assert_ne!(app.tabs()[0].title(), "Alpha One · alpha");
             assert_eq!(app.remembered_name("alpha"), None);
         });
         loaded(&view, vcx);
-        assert_eq!(titles(&view, vcx), ["Alpha Two"]);
+        assert_eq!(titles(&view, vcx), ["Alpha Two · alpha"]);
         assert_eq!(gpui_support::route(&view, vcx), Route::Overview);
         view.update(vcx, |app, cx| {
             assert_eq!(app.tabs()[0].pages.report_range, Range::YearToDate);
@@ -1794,7 +1809,7 @@ mod gpui_tests {
             app
         });
         loaded(&view, vcx);
-        assert_eq!(titles(&view, vcx), ["Alpha Two", "Beta One"]);
+        assert_eq!(titles(&view, vcx), ["Alpha Two · alpha", "Beta One · beta"]);
         view.update(vcx, |app, cx| {
             assert_eq!(app.tabs()[0].nav.current, Route::Overview);
             assert_eq!(app.tabs()[0].pages.report_range, Range::YearToDate);
@@ -1893,7 +1908,7 @@ mod gpui_tests {
             ("scheme", "Wanderland/Light"),
         ]);
         let (view, cx) = start_as_is(cx, &w, old, size(px(1280.0), px(800.0)));
-        assert_eq!(titles(&view, cx), ["Alpha Co"]);
+        assert_eq!(titles(&view, cx), ["Alpha Co · alpha"]);
         assert_eq!(
             view.read_with(cx, |v, _| v.tabs()[0].nav.current.clone()),
             Route::Overview
@@ -1933,12 +1948,12 @@ mod gpui_tests {
         });
         vcx.simulate_resize(size(px(1280.0), px(800.0)));
         loaded(&view, vcx);
-        assert_eq!(titles(&view, vcx), ["Beta Co"]);
+        assert_eq!(titles(&view, vcx), ["Beta Co · beta"]);
         gpui_support::go(&view, vcx, Route::Transactions);
         view.update(vcx, |app, cx| app.open(w.source("alpha"), cx));
         loaded(&view, vcx);
         close_tab(&view, vcx, "Beta Co");
-        assert_eq!(titles(&view, vcx), ["Alpha Co"]);
+        assert_eq!(titles(&view, vcx), ["Alpha Co · alpha"]);
         view.update(vcx, |app, cx| {
             app.save(cx);
             let after = app.kept();

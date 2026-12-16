@@ -202,7 +202,7 @@ impl WbApp {
             self.serving.is_on(),
             self.serving.is_down() || self.serving.has_exited(),
             crate::owner::book_id_of_dir(&t.source.data_dir).as_deref(),
-            &t.title(),
+            &t.company_name(),
             self.now(),
         )
     }
@@ -473,7 +473,7 @@ impl WbApp {
             return None;
         }
         let active = pc.dock_active;
-        let said = crate::connect::sentence(&s.company, what);
+        let said = crate::connect::sentence(&pc.book_label(), what);
         let popover = (!active)
             .then(|| {
                 self.assist

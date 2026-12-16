@@ -325,7 +325,7 @@ pub fn titles(view: &Entity<WbApp>, cx: &mut VisualTestContext) -> Vec<String> {
 pub fn show_tab(view: &Entity<WbApp>, cx: &mut VisualTestContext, name: &str) {
     let idx = view
         .read_with(cx, |app, _| {
-            app.tabs().iter().position(|t| t.title() == name)
+            app.tabs().iter().position(|t| t.company_name() == name)
         })
         .unwrap_or_else(|| panic!("no tab named `{name}`"));
     gpui_support::click(cx, &format!("tab-{idx}"));
@@ -334,7 +334,7 @@ pub fn show_tab(view: &Entity<WbApp>, cx: &mut VisualTestContext, name: &str) {
 pub fn close_tab(view: &Entity<WbApp>, cx: &mut VisualTestContext, name: &str) {
     let idx = view
         .read_with(cx, |app, _| {
-            app.tabs().iter().position(|t| t.title() == name)
+            app.tabs().iter().position(|t| t.company_name() == name)
         })
         .unwrap_or_else(|| panic!("no tab named `{name}`"));
     gpui_support::click(cx, &format!("tab-close-{idx}"));

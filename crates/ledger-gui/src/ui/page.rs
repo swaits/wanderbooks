@@ -46,6 +46,13 @@ pub struct PageCx<'a> {
     pub dock_active: bool,
 }
 
+impl PageCx<'_> {
+    /// The same unabridged name and short name that identify the tab.
+    pub(super) fn book_label(&self) -> String {
+        crate::company::book_label(self.books.company_name(), self.book)
+    }
+}
+
 /// Every page's state, one per tab.
 #[derive(Default)]
 pub struct PageState {

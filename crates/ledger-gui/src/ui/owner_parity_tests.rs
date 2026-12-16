@@ -630,7 +630,7 @@ fn format_upgrade_holds_tab_and_window_and_ignores_back(app: &mut TestAppContext
     let words = "Upgrading these books' format: wait for it to finish";
     assert_eq!(
         view.read_with(cx, |a, _| a.holding()),
-        vec![("Unnamed company".to_string(), words.to_string())]
+        vec![("acme".to_string(), words.to_string())]
     );
     // Tab close control is disabled and clicking it does not close the tab.
     assert!(has_label_containing(cx, words));

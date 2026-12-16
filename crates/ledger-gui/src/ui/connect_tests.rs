@@ -599,7 +599,7 @@ fn the_extension_is_made_and_posting_is_raised_and_lowered_for_a_web_approval(
         v.tab().is_some_and(|t| t.pages.connect.said().is_some())
     });
     assert!(drawn(cx, "show-extension"));
-    let company = view.read_with(cx, |v, _| v.tabs()[0].title());
+    let company = view.read_with(cx, |v, _| v.tabs()[0].company_name());
     for (to, n) in [(true, 2), (false, 3)] {
         click(cx, "approval-post-0");
         until_app(&view, cx, "posting changed", |v| {

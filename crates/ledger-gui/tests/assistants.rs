@@ -787,6 +787,65 @@ fn a_server_that_is_gone_or_refuses_is_not_known_and_the_window_goes_on(
 
 #[cfg(feature = "gpui-tests")]
 #[gpui::test]
+fn tabs_and_requests_identify_fresh_and_same_name_books(cx: &mut gpui::TestAppContext) {
+    use ledger_gui::nav::Route;
+
+    let w = World::new(&[
+        ("north", "Juniper Studio"),
+        ("south", "Juniper Studio"),
+        ("studio", "studio"),
+    ]);
+    let root = Root::find(Some(&w.root)).unwrap();
+    for id in ["studio-sample", "rental-sample"] {
+        root.create_book(&BookId::parse(id).unwrap(), Currency::USD)
+            .unwrap();
+    }
+    let ids = ["studio-sample", "rental-sample", "north", "south", "studio"];
+    let owner = Fake::new();
+    owner.answer(roster(vec![], vec![]));
+    let (view, cx) = start(cx, &w, &ids, &owner);
+    refresh(&view, cx);
+    gpui_owner::pump_until(&view, cx, "all five books loaded", |app| {
+        app.tabs().len() == ids.len() && app.tabs().iter().all(|t| t.books.is_some())
+    });
+    for (i, (label, report_name)) in [
+        ("studio-sample", "Unnamed company"),
+        ("rental-sample", "Unnamed company"),
+        ("Juniper Studio · north", "Juniper Studio"),
+        ("Juniper Studio · south", "Juniper Studio"),
+        ("studio", "studio"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let tab = format!("tab-{i}");
+        gpui_support::click(cx, &tab);
+        view.update(cx, |app, cx| app.go(Route::Transactions, cx));
+        cx.run_until_parked();
+        let tree = gpui_support::a11y_tree(cx);
+        assert_eq!(
+            tree.by_element_id(&tab).and_then(|n| n.label.as_deref()),
+            Some(label)
+        );
+        view.read_with(cx, |app, _| {
+            assert_eq!(app.window_title(), format!("{label} — Wanderbooks"));
+            assert_eq!(
+                app.tabs()[i].books.as_ref().unwrap().company_name(),
+                report_name
+            );
+        });
+        gpui_support::click(cx, "ask-assistant");
+        assert_eq!(
+            gpui_owner::clipboard_text(cx),
+            Some(format!(
+                "In my Wanderbooks books for {label}, please record a new transaction."
+            ))
+        );
+    }
+}
+
+#[cfg(feature = "gpui-tests")]
+#[gpui::test]
 fn ask_your_assistant_copies_one_ready_sentence(cx: &mut gpui::TestAppContext) {
     use ledger_gui::nav::Route;
 
@@ -802,7 +861,9 @@ fn ask_your_assistant_copies_one_ready_sentence(cx: &mut gpui::TestAppContext) {
     gpui_support::click(cx, "ask-assistant");
     assert_eq!(
         gpui_owner::clipboard_text(cx).as_deref(),
-        Some("In my Wanderbooks books for Wanderland Labs, please record a new transaction.")
+        Some(
+            "In my Wanderbooks books for Wanderland Labs · alpha, please record a new transaction."
+        )
     );
     gpui_support::require_bounds(cx, "asked");
     assert_eq!(
@@ -832,7 +893,7 @@ fn ask_your_assistant_copies_one_ready_sentence(cx: &mut gpui::TestAppContext) {
     gpui_support::click(cx, "ask-assistant");
     assert_eq!(
         gpui_owner::clipboard_text(cx).as_deref(),
-        Some("In my Wanderbooks books for Wanderland Labs, please create a new invoice.")
+        Some("In my Wanderbooks books for Wanderland Labs · alpha, please create a new invoice.")
     );
     gpui_support::require_bounds(cx, "asked");
     assert!(gpui_support::bounds(cx, "asked-connect").is_none());
@@ -1074,14 +1135,14 @@ fn closing_the_window_with_an_assistant_connected_warns_and_then_closes_if_confi
     assert_eq!(
         view.read_with(cx, |app, _| app.dialog().clone()),
         Dialog::WarnWindow(vec![(
-            "Wanderland Labs".to_string(),
+            "Wanderland Labs · alpha".to_string(),
             "Claude Code is working".to_string()
         )])
     );
     let tree = gpui_support::a11y_tree(cx);
     assert!(tree.has_label("Assistants are connected"));
     // Only the company that has one is named; the books are not closing.
-    assert!(!tree.has_label_containing("Fernhill Studio:"));
+    assert!(!tree.has_label_containing("Fernhill Studio · beta:"));
     assert!(!tree.has_label("Closing your books"));
     assert!(!owner.said().contains(&"stop".to_string()));
 
@@ -1201,7 +1262,7 @@ fn closing_a_tab_with_an_assistant_connected_warns_and_only_then(cx: &mut gpui::
         view.read_with(cx, |app, _| app.dialog().clone()),
         Dialog::WarnTab(..)
     ));
-    assert!(gpui_support::a11y_tree(cx).has_label("Close Wanderland Labs?"));
+    assert!(gpui_support::a11y_tree(cx).has_label("Close Wanderland Labs · alpha?"));
     assert_eq!(view.read_with(cx, |app, _| app.tabs().len()), 1);
 
     gpui_support::click(cx, "dialog-keep");

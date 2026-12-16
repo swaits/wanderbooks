@@ -299,7 +299,7 @@ fn format_upgrade_dialog_copy_working_refusal_and_disabled_tab_close_match_spec(
         .and_then(|n| n.label.clone());
     assert_eq!(
         close_label.as_deref(),
-        Some("Close Unnamed company: Upgrading these books' format: wait for it to finish")
+        Some("Close acme: Upgrading these books' format: wait for it to finish")
     );
 
     // Releasing the upgrade finishes cleanly so the window can close.

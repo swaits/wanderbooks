@@ -1316,7 +1316,7 @@ fn plus_menu_shows_remembered_company_names_and_window_size_restores(cx: &mut Te
     assert_eq!(view.read_with(cx, |v, _| v.tabs().len()), 2);
     assert_eq!(
         view.read_with(cx, |v, _| v.tabs()[1].title()),
-        "Beta Ventures Inc"
+        "Beta Ventures Inc · beta"
     );
 
     // Overflowing tab bar at 360px keeps "+" visible inside the window and exposes step controls.

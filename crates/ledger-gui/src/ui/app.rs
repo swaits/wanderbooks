@@ -267,9 +267,8 @@ impl Tab {
         self.books.is_none() && self.error.is_none()
     }
 
-    /// The tab's title: the company's name (as last known until the books
-    /// load), else its folder's.
-    pub fn title(&self) -> String {
+    /// The company name as last known until the books load, else its folder's.
+    pub fn company_name(&self) -> String {
         if let Some(b) = &self.books {
             return b.company_name().to_string();
         }
@@ -286,6 +285,18 @@ impl Tab {
             .file_name()
             .or_else(|| dir.file_name())
             .map_or_else(|| "Books".into(), |n| n.to_string_lossy().into_owned())
+    }
+
+    fn short_name(&self) -> Option<&str> {
+        if !self.company.in_root {
+            return None;
+        }
+        self.source.data_dir.file_name()?.to_str()
+    }
+
+    /// The complete tab label, also used in the window title and close dialogs.
+    pub fn title(&self) -> String {
+        crate::company::book_label(&self.company_name(), self.short_name())
     }
 
     /// Whether it follows its books live (it has a loader).
@@ -1405,10 +1416,9 @@ impl WbApp {
                         let title: SharedString = t.title().into();
                         let held = t.jobs.holding();
                         let hover = p.hover;
-                        let mut detail = match crate::owner::book_id_of_dir(&t.source.data_dir) {
-                            Some(id) if id != title.as_ref() => format!("{title}\n{id}"),
-                            _ => title.to_string(),
-                        };
+                        let company = t.company_name();
+                        let (name, short) = crate::company::book_names(&company, t.short_name());
+                        let mut detail = title.to_string();
                         let status = self.status_of(i);
                         if status.serves && status.link != crate::connections::Link::Unknown {
                             detail.push('\n');
@@ -1491,6 +1501,8 @@ impl WbApp {
                                 div()
                                     .flex_1()
                                     .min_w(px(0.0))
+                                    .flex()
+                                    .items_center()
                                     .text_size(px(12.5))
                                     .font_weight(if on {
                                         FontWeight::SEMIBOLD
@@ -1499,9 +1511,23 @@ impl WbApp {
                                     })
                                     .text_color(if on { p.text } else { p.muted })
                                     .whitespace_nowrap()
-                                    .overflow_x_hidden()
-                                    .text_ellipsis()
-                                    .child(title.clone()),
+                                    .child(
+                                        div()
+                                            .min_w(px(0.0))
+                                            .truncate()
+                                            .when(short.is_none(), |d| d.text_ellipsis_middle())
+                                            .child(name.to_owned()),
+                                    )
+                                    .when_some(short, |row, id| {
+                                        row.child(
+                                            div()
+                                                .flex_shrink_0()
+                                                .max_w(px(124.0))
+                                                .overflow_hidden()
+                                                .text_ellipsis_middle()
+                                                .child(format!(" · {id}")),
+                                        )
+                                    }),
                             )
                             .child(close_btn)
                     })),

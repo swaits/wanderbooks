@@ -1010,6 +1010,33 @@ fn a_name_and_its_alias_that_mean_the_same_agree() {
     assert!(why.contains("disagree"), "{why}");
 }
 
+/// A name and its alias agree only when both are amounts by the books'
+/// one decimal grammar: "+900" and "900.00" are not the same figure, they
+/// are a refused spelling and an amount, so the call says they disagree
+/// and records nothing.
+#[test]
+fn an_alias_spelled_loosely_does_not_agree_with_its_name() {
+    let mut m = books("alias-loose");
+    let (id, t) = m.register_ok(json!({}));
+    let journal = m.journal_raw();
+    for loose in ["+900", "900.", ".5e3", "9_00", "9e2"] {
+        let why = m.refuse(
+            "books.set_asset_tax_basis",
+            json!({"asset": t, "rule": "carryover_723", "contributor_adjusted_basis": "900.00",
+                   "contributor_basis": loose, "fmv_at_contribution": "1200.00"}),
+        );
+        assert!(why.contains("disagree"), "{loose:?}: {why}");
+        let out = m.register(json!({"basis_rule": "carryover_723",
+            "contributor_adjusted_basis": "900.00", "contributor_basis": loose,
+            "fmv_at_contribution": "1200.00"}));
+        assert!(out.refused(), "{loose:?}: {out:?}");
+        assert!(out.err_text().contains("disagree"), "{loose:?}: {out:?}");
+    }
+    assert!(m.journal_raw() == journal, "a refusal wrote to the journal");
+    assert_eq!(m.assets().len(), 1);
+    assert!(m.asset(id)["basis"].is_null(), "no tax basis was recorded");
+}
+
 /// A contribution's fair market value is a fact the human gives, never
 /// assumed from the cost (review R11): without it the call is refused.
 #[test]

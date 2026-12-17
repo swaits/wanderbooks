@@ -236,6 +236,37 @@ fn share_boundaries() {
     }
 }
 
+/// A percentage is divided by 100 exactly or refused: a share that needed
+/// rounding to fit `Decimal` (28 places) is no share, and the shares of a
+/// partnership must still add to exactly 1. Ordinary figures keep their
+/// exact value.
+#[test]
+fn share_percentage_is_exact_or_refused() {
+    assert_eq!(parse_share("K", "12.5%").unwrap(), dec("0.125"));
+    assert_eq!(parse_share("K", "0.0001%").unwrap(), dec("0.000001"));
+    // 26 places over 100 is 28 places: held exactly.
+    assert_eq!(
+        parse_share("K", "0.00000000000000000000000050%").unwrap(),
+        dec("0.0000000000000000000000000050"),
+    );
+    // Trailing zeros take nothing from exactness.
+    assert_eq!(
+        parse_share("K", "0.5000000000000000000000000000%").unwrap(),
+        dec("0.005"),
+    );
+    // 28 places over 100 is 30: no exact `Decimal`, so refused (was
+    // rounded to 0.0033333333333333333333333333).
+    for bad in [
+        "0.3333333333333333333333333333%",
+        "0.0000000000000000000000000001%",
+    ] {
+        assert_eq!(
+            parse_share("K", bad).unwrap_err(),
+            format!("member K: share {bad:?} must be like \"50%\" or \"0.5\""),
+        );
+    }
+}
+
 #[test]
 fn month_day_digits_only() {
     assert_eq!(parse_month_day("07-01").unwrap(), (7, 1));

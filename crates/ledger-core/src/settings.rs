@@ -1103,12 +1103,15 @@ pub fn long_text(what: &str, s: &str, max: usize) -> Result<String, String> {
     Ok(t.to_string())
 }
 
-/// Parse a share: "50%" or "0.5", in (0, 1].
+/// Parse a share: "50%" or "0.5", in (0, 1]. A percentage is divided by
+/// 100 exactly or refused (never a rounded share: "33.3333333333333333333333333333%"
+/// has no exact `Decimal` quotient). The journal keeps the converted
+/// decimal, never this text, so replay does not run it.
 pub fn parse_share(name: &str, s: &str) -> Result<Decimal, String> {
     let s = s.trim();
     let bad = || format!("member {name}: share {s:?} must be like \"50%\" or \"0.5\"");
     let share = match s.strip_suffix('%') {
-        Some(pct) => crate::kernel::Amount::checked_div(
+        Some(pct) => crate::kernel::Amount::checked_div_exact(
             decimal(pct.trim()).ok_or_else(bad)?,
             Decimal::from(100),
         )

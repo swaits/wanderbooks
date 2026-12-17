@@ -305,6 +305,47 @@ fn annotations_and_searches() {
     assert_eq!(answer_of(&r).unwrap()["status"], "ok");
 }
 
+/// An annotation's amount is read by the books' one decimal grammar
+/// (`-?digits[.digits]`): "+5", ".5", "1e1" and "1_0" are refused, and a
+/// refusal journals nothing and leaves the file's earlier annotation.
+#[test]
+fn an_annotation_amount_is_strict_and_a_refusal_writes_nothing() {
+    let books = Books::with("p6-strict-amount", "USD", Some(SETTINGS));
+    let mut w = books.session("evidence");
+    let entry = a_draft(&mut w);
+    let id = file(&mut w, entry, b"Hosting 42.00\n", "h.txt", "text/plain");
+    let r = w.call(
+        "books.annotate_attachment",
+        json!({"attachment_id": id, "fields": {"amount": "42.00"}}),
+    );
+    assert_eq!(answer_of(&r).unwrap()["fields"]["amount"], "42.00");
+    let journal = books.journal();
+    for bad in ["+5", ".5", "1e1", "1_0", "5.", "1,000.00", "0x10", " "] {
+        let r = w.call(
+            "books.annotate_attachment",
+            json!({"attachment_id": id, "fields": {"amount": bad}}),
+        );
+        let why = answer_of(&r).unwrap_err();
+        assert!(why.contains("isn't an amount"), "{bad:?}: {why}");
+        assert_eq!(books.journal(), journal, "{bad:?} wrote to the journal");
+    }
+    let r = w.call("books.get_receipt", json!({"attachment_id": id}));
+    assert_eq!(answer_of(&r).unwrap()["annotation"]["amount"], "42.00");
+    // Normal figures keep the form the engine always gave them (two places),
+    // and surrounding blanks are trimmed as before.
+    for (given, kept) in [("7", "7.00"), (" 12.30 ", "12.30"), ("0.05", "0.05")] {
+        let r = w.call(
+            "books.annotate_attachment",
+            json!({"attachment_id": id, "fields": {"amount": given}}),
+        );
+        assert_eq!(
+            answer_of(&r).unwrap()["fields"]["amount"],
+            kept,
+            "{given:?}"
+        );
+    }
+}
+
 /// A single payment may cover several expenses. Its complete list must
 /// be readable before replacing it, including after a refused change.
 #[test]

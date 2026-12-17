@@ -164,24 +164,6 @@ struct BooksSection {
     parties: Option<String>,
 }
 
-/// Parse a share: "50%" or "0.5".
-fn parse_share(name: &str, s: &str) -> Result<Decimal, String> {
-    let s = s.trim();
-    let bad = || format!("member {name}: share {s:?} must be like \"50%\" or \"0.5\"");
-    let share = match s.strip_suffix('%') {
-        Some(pct) => ledger_core::kernel::Amount::checked_div(
-            pct.trim().parse::<Decimal>().map_err(|_| bad())?,
-            Decimal::from(100),
-        )
-        .ok_or_else(bad)?,
-        None => s.parse::<Decimal>().map_err(|_| bad())?,
-    };
-    if share <= Decimal::ZERO || share > Decimal::ONE {
-        return Err(bad());
-    }
-    Ok(share)
-}
-
 /// Parse `"MM-DD"`: the first day of a month (a fiscal year ends on the
 /// last day of a month: IRS Pub. 538, docs/spec/sources/
 /// irs-periods-and-methods.md).
@@ -293,7 +275,7 @@ pub fn parse(text: &str) -> Result<BooksSettings, String> {
         company.fiscal_year_start = parse_month_day(fy.trim())?;
     }
     for m in raw.company.members {
-        let share = parse_share(&m.name, &m.share)?;
+        let share = ledger_core::settings::parse_share(&m.name, &m.share)?;
         let capital_account = m
             .capital_account
             .filter(|c| !c.trim().is_empty())

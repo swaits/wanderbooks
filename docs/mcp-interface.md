@@ -2491,9 +2491,8 @@ posting.
   (refused on split columns). Computes exact `money_in_total`,
   `money_out_total`, and `net_total` (both source and planned-import) via
   `ledger_core::money` / `kernel`. Flags probable overlap against existing
-  drafts (`existing_draft`), active non-reversed posted entries
-  (`existing_posted`), repeated source rows within the CSV
-  (`repeated_source_row`), opposite-direction overlaps
+  drafts (`existing_draft`), posted entries (`existing_posted`), repeated
+  source rows within the CSV (`repeated_source_row`), opposite-direction overlaps
   (`opposite_direction_overlap`), equal-length competing rule ties
   (`ambiguous_rule`), closed periods (`closed_period`), self-offsets, blank
   descriptions, unanswered signs of a signed column into a liability, and
@@ -2505,11 +2504,13 @@ posting.
   Each flag has `explanation`, `how_to_resolve` and, for a match,
   `related_entry_id`.
   - Matches (told in `matching_note`): same account and exact amount, against
-    drafts and posted entries not reversed. Same date and side with any
-    description; within 3 days either side with a similar description; within
-    10 days with the same description, unless the entry is exactly another row
-    of the file. Opposite side only on the same date with a similar
-    description. Closest first; identical rows take one entry each and all
+    drafts and posted entries. An entry and its reversal on different dates
+    each match on their own date (a returned payment is two bank movements);
+    on one date a reversal chain's entries cancel in pairs, and only an odd
+    one left over matches. Same date and side with any description; within 3
+    days either side with a similar description; within 10 days with the same
+    description, unless the entry is exactly another row of the file.
+    Opposite side only on the same date with a similar description. Closest first; identical rows take one entry each and all
     answer for any left over. Ten unaccepted matches are listed per row, then
     `more_matches` counts the rest.
   - A kept row's matches are resolved only by `accept_entry_ids` naming each
@@ -2534,7 +2535,7 @@ posting.
   preview with `stale_preview`. Preview again with `books.preview_bank_csv`.
   Passing `columns`, `positive_purchases`, `row_decisions` or `preview_digest`
   requires a matching recomputed digest. Each occurrence of an identical
-  bank row is paired with one standing ledger line. Additional source rows
+  bank row is paired with one booked ledger line. Additional source rows
   are flagged separately and may be kept with explicit `action: "import"`.
   `rules` maps description
   substrings (ignoring case; the longest match wins) to account codes,

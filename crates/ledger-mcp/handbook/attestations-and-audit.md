@@ -6,6 +6,8 @@ The receipt rule in force: {evidence_rule}
 
 ## Running an audit
 
+For fresh findings without filing anything, use books.audit with `scope: "full"` and `check_only: true`. Omit confirmed and preview. The result says `checked`. It recomputes the findings without repairs or a stored run, even on books awaiting a format upgrade. This call still needs books:write. Only a filed audit supports attestations.
+
 - books.audit { through, scope } without confirmed lists the checks and changes nothing; show it to the human. Then call it again with confirmed: true and the preview. It files the workpaper (JSON and PDF, category workpaper) and journals the run. books.workpaper { id } gives it back: the JSON, and the PDF handed over (run its download command to save it).
 - scope: month (a month-end), annual (a fiscal year), cpa_handoff (the year, for the CPA package), full (everything from the start of the books).
 - It checks the trial balance, the accounting equation, the profit and loss against equity, the cash flow's footing, the A/R and A/P control accounts, closes, schedules and depreciation, the asset register, every posted entry against the receipt rule, open drafts, tax categories, 1099 decisions and the settings; then the journal's chain, the stored files, the access log, a journal line whose text field looks like a tax id (a warning naming the line and the field, never the number; the journal is never rewritten, so correct it with a reversal and keep the tax id in the vault) and the backups. A finding is a failure (the books are wrong or cannot be shown right), a warning (unfinished or a rule not met) or a note (listed so the workpaper is whole: a reversal rests on its original's receipt).

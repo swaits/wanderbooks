@@ -102,7 +102,7 @@ pub const CODES: &[ledger_core::audit::CodeRow] = &[
     ledger_core::audit::CodeRow {
         code: "blob_damaged",
         severity: Severity::Failure,
-        predicate: "a stored file's bytes do not match their SHA-256",
+        predicate: "a stored file or extracted text is unreadable or fails its SHA-256 check",
     },
     ledger_core::audit::CodeRow {
         code: "access_log_damaged",
@@ -496,35 +496,48 @@ impl Store {
                 }
             }
         };
-        let mut blobs = shas(
-            "SELECT sha256 FROM blobs ORDER BY sha256",
+        // A missing path and a failed read are distinct evidence. Verify
+        // extracted text too, even if a different defect stopped replay.
+        let files = shas(
+            "SELECT DISTINCT sha256 FROM blobs ORDER BY sha256",
             "the stored files",
             &mut out,
         );
-        blobs.dedup();
-        for sha in blobs {
-            if !self.blobs.exists(&sha) {
-                out.push(found(
-                    "blob_missing",
-                    Subject::Named(sha.chars().take(12).collect()),
-                    format!("the stored file {sha} is not on disk"),
-                ));
-            } else {
-                match self.blobs.get(&sha) {
-                    Ok(_) => {}
-                    Err(StoreError::CorruptBlob(_)) => out.push(found(
-                        "blob_damaged",
-                        Subject::Named(sha.chars().take(12).collect()),
-                        format!("the stored file {sha} does not match its SHA-256"),
-                    )),
-                    // On disk and unreadable (permissions, a device error):
-                    // not known to be whole, so not passed.
-                    Err(e) => out.push(found(
-                        "blob_damaged",
-                        Subject::Named(sha.chars().take(12).collect()),
-                        format!("the stored file {sha} can't be read, so it is not known to match its SHA-256: {e}"),
-                    )),
+        let texts = shas(
+            "SELECT DISTINCT text_sha256 FROM extractions WHERE text_sha256 IS NOT NULL ORDER BY text_sha256",
+            "the extracted texts",
+            &mut out,
+        );
+        // A plain-text receipt and its extraction can share one blob.
+        // Report damage once per blob, but keep both missing-role findings.
+        let mut checked = BTreeSet::new();
+        for (kind, missing, hashes) in [
+            ("stored file", "blob_missing", files),
+            ("extracted text", "extraction_blob_missing", texts),
+        ] {
+            for sha in hashes {
+                if !checked.insert(sha.clone()) {
+                    continue;
                 }
+                let (code, reason) = match self.blobs.get(&sha) {
+                    Ok(_) => continue,
+                    Err(StoreError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => {
+                        checked.remove(&sha);
+                        (missing, "is not on disk".to_string())
+                    }
+                    Err(StoreError::CorruptBlob(_)) => {
+                        ("blob_damaged", "does not match its SHA-256".to_string())
+                    }
+                    Err(e) => (
+                        "blob_damaged",
+                        format!("can't be read, so its SHA-256 cannot be verified: {e}"),
+                    ),
+                };
+                out.push(found(
+                    code,
+                    Subject::Named(sha.chars().take(12).collect()),
+                    format!("the {kind} {sha} {reason}"),
+                ));
             }
         }
         if let Err(e) = crate::access::read(&self.data_dir) {
@@ -533,19 +546,6 @@ impl Store {
                 Subject::Named("access log".into()),
                 format!("the access log does not verify: {e}"),
             ));
-        }
-        for sha in shas(
-            "SELECT DISTINCT text_sha256 FROM extractions WHERE text_sha256 IS NOT NULL ORDER BY text_sha256",
-            "the extracted texts",
-            &mut out,
-        ) {
-            if !self.blobs.exists(&sha) {
-                out.push(found(
-                    "extraction_blob_missing",
-                    Subject::Named(sha.chars().take(12).collect()),
-                    format!("the extracted text {sha} is not on disk"),
-                ));
-            }
         }
         let dups: Vec<(String, String)> = match self
             .conn

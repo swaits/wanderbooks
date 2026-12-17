@@ -106,6 +106,16 @@ pub(crate) fn is_write_call(tool: &str, args: Option<&Map<String, Value>>) -> bo
     if !writes(tool) {
         return false;
     }
+    // Even a contradictory confirmation must reach the check-only
+    // refusal without initializing a key or entering a write transaction.
+    if tool == "books.audit"
+        && args
+            .and_then(|a| a.get("check_only"))
+            .and_then(Value::as_bool)
+            == Some(true)
+    {
+        return false;
+    }
     let previews = TABLE
         .iter()
         .any(|(n, needs)| *n == tool && *needs == Needs::PostWhenConfirmed);

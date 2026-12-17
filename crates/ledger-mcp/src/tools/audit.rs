@@ -376,7 +376,7 @@ impl BooksServer {
     #[tool(
         name = "books.audit",
         title = "Audit the books",
-        description = "Audit the books through a day (through, default today) at a scope: month, annual, cpa_handoff (the year, for the CPA package) or full. It checks the statements, the A/R and A/P control accounts, closes, schedules, assets, each posted entry against the receipt policy, open drafts, tax categories, 1099 decisions and settings, then the journal, stored files, access log and backups. Without confirmed, a preview of the checks, changing nothing. With check_only=true, the checks run now and the findings are answered (status checked), changing nothing: no run, no workpaper, no journal line, no repair, never a stored run, and nothing an attestation can rest on; not with confirmed or preview. With confirmed and the preview, it files the workpaper (books.workpaper) and journals the run; the same books, day and scope give the run that exists. Attestations rest on a run only while no entry, document, close, settings or role change follows it",
+        description = "Audit through a day (through, default today) at scope month, annual, cpa_handoff or full. For fresh findings only, use check_only=true without confirmed or preview. This checks statements, controls, receipts, journal, files and backups without filing a run, repairing anything or reusing a stored answer. For a recorded audit, omit check_only. Show the checks, then use confirmed=true with the preview to file a workpaper or return the existing run. Only a filed run supports attestations. See books.handbook section attestations-and-audit.",
         annotations(
             read_only_hint = false,
             destructive_hint = false,

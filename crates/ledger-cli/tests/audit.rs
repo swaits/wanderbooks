@@ -706,3 +706,25 @@ fn check_only_works_on_books_waiting_for_the_upgrade() {
     .unwrap_err();
     assert!(e.starts_with("format_upgrade_pending"), "{e}");
 }
+
+#[test]
+fn check_only_cannot_initialize_a_write_key_when_given_conflicting_arguments() {
+    let books = Books::new("check-conflict");
+    let mut w = books.session("auditor");
+    let head = books.journal_raw();
+    let before = files_under(&books.dir().join("keys"));
+    let err = answer_of(&w.call_raw(
+        "books.audit",
+        json!({
+            "scope":"full", "check_only":true, "confirmed":true,
+            "request_key":"audit-check-conflict-0001"
+        }),
+    ))
+    .unwrap_err();
+    assert!(err.contains("check_only"), "{err}");
+    assert_eq!(books.journal_raw(), head);
+    assert!(
+        files_under(&books.dir().join("keys")) == before,
+        "attempted inspection initialized a write key"
+    );
+}

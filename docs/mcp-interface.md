@@ -3277,9 +3277,10 @@ and the attestations wait for the books' format upgrade, refused with
   feature declaration, so it also works on books that have not declared
   `audits`. It never answers from a stored run, so it sees damage that
   leaves the head where it was. It is refused with `confirmed` or
-  `preview` (a check is not a run; attestations rest only on a run). A
-  stored file that is on disk but cannot be read is a `blob_damaged`
-  finding, not a pass. The checks are the statements (trial balance, the
+  `preview` before initializing a write key. As for preview, `books:write`
+  is required. Attestations rest only on a filed run. Unreadable or
+  tampered original files and extracted text yield `blob_damaged` once
+  per distinct file. The checks are the statements (trial balance, the
   accounting equation, the profit and loss against equity, the cash flow's
   footing), the A/R and A/P control accounts, closes, schedules and
   depreciation, the asset register, each posted entry against the receipt

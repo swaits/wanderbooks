@@ -743,3 +743,67 @@ fn four_defects_give_exactly_four_findings() {
         "{found:#?}"
     );
 }
+
+#[test]
+fn an_unreadable_audit_table_is_not_a_clean_empty_result() {
+    for (table, evidence) in [
+        ("blobs", "the stored files"),
+        ("extractions", "the extracted texts"),
+        ("attachments", "the attachments"),
+        ("events", "the journal's lines"),
+    ] {
+        let dir = test_dir(&format!("audit-missing-{table}"));
+        let (s, _) = books(&dir, None);
+        assert!(s.integrity_findings().is_empty());
+        let before = std::fs::read(dir.join(JOURNAL_FILE)).unwrap();
+        let conn = rusqlite::Connection::open(ledger_store::database_in_use(&dir)).unwrap();
+        conn.execute(&format!("ALTER TABLE {table} RENAME TO unavailable"), [])
+            .unwrap();
+        drop(conn);
+        let findings = s.integrity_findings();
+        assert!(
+            findings
+                .iter()
+                .any(|f| f.code == "projection_differs" && f.message.contains(evidence)),
+            "{table}: {findings:?}"
+        );
+        assert_eq!(before, std::fs::read(dir.join(JOURNAL_FILE)).unwrap());
+    }
+}
+
+#[test]
+fn integrity_checks_the_bytes_of_extracted_text_separately_from_the_receipt() {
+    let dir = test_dir("unreadable-extraction");
+    let (mut s, fx) = books(&dir, None);
+    // UTF-16LE makes the extracted UTF-8 text a distinct blob.
+    let (id, original, _) = s
+        .attach_receipt(
+            Some(fx.entry),
+            "r.txt",
+            "text/plain",
+            b"\xff\xfe4\x000\x00.\x000\x000\x00",
+            None,
+        )
+        .unwrap();
+    let sha = s.extraction(id).unwrap().unwrap().text_sha256.unwrap();
+    assert_ne!(sha, original);
+    assert!(s.integrity_findings().is_empty());
+    let head = s.head();
+    let path = walk(&dir.join("blobs"), &sha).unwrap();
+    for unreadable in [false, true] {
+        if unreadable {
+            std::fs::remove_file(&path).unwrap();
+            std::fs::create_dir(&path).unwrap();
+        } else {
+            std::fs::write(&path, b"4000.00").unwrap();
+        }
+        let found = s.integrity_findings();
+        assert!(
+            found.iter().any(|f| f.code == "blob_damaged"
+                && f.message.contains("extracted text")
+                && f.message.contains(&sha)),
+            "{found:?}"
+        );
+        assert_eq!(s.head(), head);
+    }
+}

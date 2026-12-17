@@ -39,6 +39,7 @@ check-shard shard:
             just server-only
             just kernel-only
             just check-shards-agree
+            bash scripts/check-test-sweep.sh
             just deny
             just notices-check
             ;;
@@ -148,27 +149,29 @@ server-only:
     fi
     echo "server-only build: no window libraries"
 
-# Test books go in the system temp dir: TMPDIR, else /tmp. Every test's dir is
-# removed when the test ends, pass or panic (a guard dropped on unwind;
-# until 2026-10-17 many were removed only on pass, or never: 117,000 piled
-# up). A run killed mid-test (a mutant's timeout, ^C) runs no destructor,
-# so this sweep removes this user's test book dirs older than an hour; a
-# run in progress elsewhere keeps its own. Such a run can also leave its
-# processes behind: a wanderbooks process whose `--root` is a test dir
-# (a `wb-*` dir) that no longer exists is ended, woken first (a test may
-# have stopped it with SIGSTOP; 2026-10-23, one sat stopped for a day).
-# Only such a process: the live books' processes have no test `--root`.
+# A killed CLI test can leave a temporary home. A prefix alone is never
+# evidence of ownership. Keep unmarked directories and live tests.
 sweep-test-tmp:
     #!/usr/bin/env bash
-    # A day, not an hour: a working session in a parallel worktree keeps its
-    # test roots (and a running test's data root) for hours, and sweeping
-    # another engineer's roots mid-run fails their run for no reason.
-    find "${TMPDIR:-/tmp}" /tmp -maxdepth 1 -user "$(id -u)" -type d -mmin +1440 \( -name 'wb-*' -o -name 'wanderbooks-*' -o -name 'ledger-*' \) -exec rm -rf {} + 2>/dev/null || true
+    set -euo pipefail
+    base=${TMPDIR:-/tmp}
+    while IFS= read -r -d '' dir; do
+        marker="$dir/.wanderbooks-test-home"
+        [[ -f "$marker" && ! -L "$marker" ]] || continue
+        owner=$(cat "$marker") || continue
+        [[ "$owner" =~ ^[1-9][0-9]{0,8}$ ]] || continue
+        kill -0 "$owner" 2>/dev/null && continue
+        rm -rf -- "$dir"
+    done < <(find "$base" -maxdepth 1 -user "$(id -u)" -type d -mmin +1440 -name 'wb-*' -print0)
+    # A killed test may have stopped its child server before losing the
+    # root. Match the harness's Linux path and random TempDir suffix.
     for pid in $(pgrep -u "$(id -u)" -x wanderbooks; pgrep -u "$(id -u)" -f '^wanderbooks (server|host|mcp|serve) '); do
-        root=$(tr '\0' '\n' < "/proc/$pid/cmdline" 2>/dev/null | sed -n '/^--root$/{n;p;q}')
-        case "$root" in
-            */wb-*/*|*/wb-*) [ -e "$root" ] || { kill -CONT "$pid"; kill -KILL "$pid"; } 2>/dev/null ;;
-        esac
+        [[ -r "/proc/$pid/cmdline" ]] || continue
+        root=$(tr '\0' '\n' < "/proc/$pid/cmdline" 2>/dev/null | sed -n '/^--root$/{n;p;q}') || continue
+        if [[ "$root" == "$base"/wb-* && "$root" =~ /wb-[^/]+-[[:alnum:]]{6}/\.local/share/wanderbooks$ && ! -e "$root" ]]; then
+            kill -CONT "$pid" 2>/dev/null || continue
+            kill -KILL "$pid" 2>/dev/null || true
+        fi
     done
     true
 

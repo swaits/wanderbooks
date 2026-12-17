@@ -63,6 +63,13 @@ impl Home {
             .prefix(&format!("wb-{tag}-"))
             .tempdir()
             .unwrap();
+        // A timeout can skip TempDir's destructor. Only a marked, abandoned
+        // home is eligible for the next check's sweep.
+        std::fs::write(
+            dir.path().join(".wanderbooks-test-home"),
+            std::process::id().to_string(),
+        )
+        .unwrap();
         let mut setup = Command::new(env!("CARGO_BIN_EXE_wanderbooks"));
         setup.args(["setup", "--home"]).arg(dir.path());
         clean_env(&mut setup, dir.path());

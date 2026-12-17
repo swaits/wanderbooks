@@ -120,7 +120,8 @@ pub fn reconciliation_total<T: Amount>(
 ///
 /// ```text
 /// GOAL: record only payments that both the expense and the payment can cover.
-/// SOURCE: WB-ledger-15 (the amount assigned to a member expense).
+/// SOURCE: WB-ledger-15 (allocation limits), BS-ledger-3 (the liability's
+///         credit creates the obligation and a debit reduces it), law 50.
 /// INVARIANTS:
 ///   1. Both remainders are nonnegative and conserve the same positive amount.
 ///   2. Any inexact subtraction refuses the allocation.

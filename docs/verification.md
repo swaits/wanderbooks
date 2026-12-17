@@ -1017,6 +1017,10 @@ has no rule of its own for the journal.
     belongs to Rust. The `record` step alone says only that writing
     allocation evidence moves no ledger balance.
 
+| Kani harness | Bookspec law | Decimal bridge |
+|---|---|---|
+| `reimbursement_allocation_conserves_both_limits` | 50 | `reimbursement_allocation_agrees_with_signed_cents` |
+
 ## What the proofs found
 
 The engine already had 190+ tests, property tests, mutation testing,

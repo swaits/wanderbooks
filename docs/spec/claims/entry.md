@@ -139,9 +139,9 @@ share `bank_csv::decimal_cell`. The clipboard reader also uses that
 grammar. Receipt annotations, asset aliases and allocation amounts
 (including expected amounts) use the MCP amount reader. Settings and
 configuration files share `parse_share`, including exact division of
-a percentage by 100. See `ledger-cli` tests `evidence`, `spec_assets`
-and `reimbursements`, `ledger-config` test `spec_config`, and
-`ledger-core` test `settings_units`.
+a percentage by 100. See `ledger-cli` tests `tests/evidence.rs`, `tests/spec_assets.rs`
+and `tests/reimbursements.rs`, `ledger-config` test `tests/spec_config.rs`, and
+`ledger-core` test `tests/settings_units.rs`.
 
 ### Product rules
 
@@ -185,7 +185,7 @@ journaled threshold or member share. `as_replayed` and
 `journaled_decimal` isolate the old plain-decimal fallback. Template
 shares and approval thresholds use the same replay rule. New submissions
 must still be exact. The journal is never rewritten. Checked by
-`ledger-core` tests `settings_replay_decimals` and `conventions_units`
+`ledger-core` tests `tests/settings_replay_decimals.rs` and `tests/conventions_units.rs`
 and the open, snapshot, backup and restore cases in `ledger-store`
 `tests/settings.rs`.
 

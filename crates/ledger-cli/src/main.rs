@@ -575,8 +575,10 @@ fn run_setup(args: Vec<String>) -> i32 {
     };
     if account.as_ref() != Some(&home) {
         eprintln!(
-            "note: --home isn't this account's home, so this account's books server won't \
-             look there (tests and unusual setups only)"
+            "Warning! --home isn't this account's home. It affects setup only. \
+             Later commands can open your real books. For a test, use the same private \
+             folder as DIR for setup --home TEST_HOME --root DIR, server --root DIR \
+             and mcp --root DIR."
         );
     }
     // XDG_DATA_HOME is this account's, for this account's home: with

@@ -8,6 +8,20 @@ store, import, config, and MCP in full; the GUI where it computes and
 writes numbers (its view model and formatting) and in its read-only
 promise.
 
+## Keep experiments out of real books
+
+Use `common::Home` and `common::Server` in CLI tests. They create a
+temporary home and pass its private root to the server. For a standalone
+test use `wanderbooks setup --home TEST_HOME --root DIR` with an empty
+test home and a private folder inside it. Pass that same `--root DIR`
+to the server, host, MCP bridge and other commands. Check the book ID
+with `books.start` before the first write.
+
+`--home` affects setup only. The server normally looks up the account
+through the operating system. Changing `HOME` in a shell does not isolate
+it. For an end-to-end exercise, run inside a disposable OS account or
+a sandbox where the real home is unavailable.
+
 ## Layers
 
 | Layer | Oracle (rank) | Where | Command | Runtime | Gates |

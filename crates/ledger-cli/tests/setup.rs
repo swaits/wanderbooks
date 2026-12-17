@@ -37,7 +37,11 @@ fn setup_makes_the_private_folder_and_never_names_it() {
         !text.contains(home.path().to_str().unwrap()),
         "names the folder: {text}"
     );
-    assert!(!String::from_utf8_lossy(&out.stderr).contains(home.path().to_str().unwrap()));
+    let warning = String::from_utf8_lossy(&out.stderr);
+    assert!(!warning.contains(home.path().to_str().unwrap()));
+    assert!(warning.contains("server --root DIR"), "{warning}");
+    assert!(warning.contains("mcp --root DIR"), "{warning}");
+    assert!(warning.contains("real books"), "{warning}");
     assert_eq!(mode(&root), 0o700);
     for sub in ["books", "run", "legacy"] {
         assert_eq!(mode(&root.join(sub)), 0o700, "{sub}");

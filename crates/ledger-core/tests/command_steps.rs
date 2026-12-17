@@ -23,6 +23,7 @@ const STEPS: &[&str] = &[
     "close",
     "closeToRetained",
     "discard",
+    "recategorize",
     "record",
     "document",
     "doc.reverse",

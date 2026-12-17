@@ -438,6 +438,28 @@ pub fn describe(b: &Books, line: &JournalLine) -> Option<Event> {
             format!("Draft #{id} discarded: {}", s(p, "reason")),
             None,
         ),
+        "entry.line_account_set" => {
+            let eid = entry_id.unwrap_or(id);
+            let line_num = p
+                .get("line_index")
+                .and_then(|v| v.as_u64())
+                .map_or(0, |i| i + 1);
+            let from = p
+                .get("from_account_id")
+                .and_then(|v| v.as_u64())
+                .map(|a| b.account_label(a))
+                .unwrap_or_default();
+            let to = p
+                .get("account_id")
+                .and_then(|v| v.as_u64())
+                .map(|a| b.account_label(a))
+                .unwrap_or_default();
+            ev(
+                icon::PENCIL_SIMPLE,
+                format!("Draft #{eid} line {line_num} moved from {from} to {to}"),
+                Some(Route::Entry(eid)),
+            )
+        }
         // Audits and attestations (plan P8): claims about the books, not
         // figures.
         "audit.run" => ev(
@@ -1395,5 +1417,42 @@ mod tests {
                 .iter()
                 .any(|(_, ev)| ev.text == want)
         );
+    }
+
+    #[test]
+    fn the_journal_names_a_recategorized_draft_line() {
+        let mut b = Build::new("journal-recategorize");
+        let (cash, rent) = (b.cash, b.rent);
+        let travel =
+            b.s.add_account(
+                "6300",
+                "Travel",
+                ledger_core::AccountType::Expense,
+                None,
+                false,
+            )
+            .unwrap();
+        let e = b.s.create_entry(d(2026, 2, 10), "Flight").unwrap();
+        let amount = ledger_core::Money::new(
+            rust_decimal::Decimal::new(15000, 2),
+            ledger_core::Currency::USD,
+        );
+        b.s.add_line(e, rent, ledger_core::Side::Debit, amount)
+            .unwrap();
+        b.s.add_line(e, cash, ledger_core::Side::Credit, amount)
+            .unwrap();
+        b.s.set_draft_line_account(e, 0, rent, travel).unwrap();
+        let (_dir, books) = b.books();
+        let ev = rows(&books, "", true)
+            .into_iter()
+            .find(|(l, _)| l.line_type == "entry.line_account_set")
+            .map(|(_, ev)| ev)
+            .expect("recategorization event shown in journal history");
+        assert!(
+            ev.text.contains(&format!("Draft #{e} line 1 moved from")),
+            "{}",
+            ev.text
+        );
+        assert_eq!(ev.route, Some(Route::Entry(e)));
     }
 }

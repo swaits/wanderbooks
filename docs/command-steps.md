@@ -2,7 +2,7 @@
 
 bookspec's Lean proves its laws about the books over time for every state
 `Reachable` from empty books by a `Step`. The engine changes the books
-through 119 public commands on `Ledger`. This page maps each command to
+through 121 public commands on `Ledger`. This page maps each command to
 the step or steps it is, so "every reachable state" can be read for what
 it covers, and names what it does not.
 
@@ -28,6 +28,7 @@ and the documents (tagged lines, control accounts, sends).
 | `openPeriod` | ledger | a period that nests with or lies apart from every other |
 | `close`, `closeToRetained` | ledger | an open period closed, in order, with no draft in it |
 | `discard` | ledger | a draft removed |
+| `recategorize` | ledger | the account of one draft line changed, on a known postable account, not in a closed period |
 | `record` | ledger | a record of how the books are kept: no account, entry or period changes |
 | `document` | documents | lines posted with their documents (an invoice, a bill, a settlement) |
 | `doc.reverse` | documents | the mirror of lines that carry documents |
@@ -244,6 +245,8 @@ In source order. "door" in a note marks a command that exists for replay.
 | `apply_approval` | record |  |
 | `add_class` | record |  |
 | `set_line_class` | record | a note on a draft: no line moves |
+| `set_draft_line_account` | recategorize | changes the account of one draft line in place |
+| `replay_set_draft_line_account` | recategorize | door: without live policy/control/closed-period checks; the post still refuses |
 | `replay_class` | record |  |
 | `set_project` | record |  |
 | `replay_set_project` | record |  |

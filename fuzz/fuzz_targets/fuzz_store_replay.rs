@@ -27,7 +27,7 @@ const TYPES: &[&str] = &[
  "asset.registered", "attachment.annotated", "attachment.text_extracted", "attachment.withdrawn",
  "bill.created", "bill.paid", "class.added",
  "customer.added", "document.filed", "entry.created", "entry.line_added",
- "entry.line_class_set", "entry.posted", "entry.reversed", "entry.vendor_set",
+ "entry.line_account_set", "entry.line_class_set", "entry.posted", "entry.reversed", "entry.vendor_set",
  "fx.rate_set", "invoice.created", "invoice.payment_received", "invoice.sent",
  "invoice.written_off",
  "journal.tail_repaired",
@@ -56,7 +56,7 @@ const FIELDS: &[&str] = &[
     "balance_account", "bill_id", "category", "class_id", "cleared", "close_to",
     "closing_entry", "code", "cost", "cost_account", "currency", "customer_id", "date",
     "deductible_percent", "description", "due_date", "employee_name", "end", "entry",
-    "entry_id", "expense_account", "file_name", "foreign_amount", "foreign_currency", "id",
+    "entry_id", "expense_account", "file_name", "foreign_amount", "foreign_currency", "from_account_id", "id",
     "into", "invoice_id", "line_index", "lines", "method", "mime_type", "month", "months",
     "name", "parent", "period", "pl_account", "placeholder", "proceeds", "purchase_date",
     "rate", "reason", "recurring_id", "reversal_of", "reverses", "salvage_value",
@@ -79,7 +79,7 @@ const FIELDS: &[&str] = &[
 /// Journal features a `journal.format_set` may declare.
 const FEATURES: &[&str] = &[
     "projects", "document_line_projects", "payment_instruments", "month_reposting",
-    "a_feature_from_the_future",
+    "draft_line_account", "a_feature_from_the_future",
 ];
 
 /// A value replay might plausibly see: small ids, amounts as decimal

@@ -4766,6 +4766,47 @@ impl Store {
         Ok(())
     }
 
+    /// Change the account of one line on a draft entry in place
+    /// (`entry.line_account_set`), requiring `expected_account` to match the
+    /// line's current account. Journaled under feature `draft_line_account`.
+    ///
+    /// ```text
+    /// GOAL: recategorize one draft line in place without discarding and
+    ///       re-drafting the entry, journaling nothing on refusal.
+    /// SOURCE: WB-format-2, BS-entry-5, BS-ledger-4.
+    /// SCENARIOS:
+    ///   1. IF the books haven't declared `draft_line_account`: SHOULD need
+    ///      the feature, journaling nothing.
+    ///   2. IF the engine refuses (stale expected account, posted entry,
+    ///      closed period, placeholder/control/unknown account, restricted
+    ///      entry): SHOULD refuse, journaling nothing.
+    /// ```
+    pub fn set_draft_line_account(
+        &mut self,
+        entry_id: EntryId,
+        line_index: usize,
+        expected_account: AccountId,
+        new_account: AccountId,
+    ) -> Result<(), StoreError> {
+        self.ensure_feature(crate::format::DRAFT_LINE_ACCOUNT)?;
+        self.rehearse(|l| {
+            l.set_draft_line_account(entry_id, line_index, expected_account, new_account)
+        })?;
+        let line = self.append_journal(
+            "entry.line_account_set",
+            crate::meta::draft_line_account_set(
+                entry_id,
+                line_index,
+                expected_account,
+                new_account,
+            ),
+        )?;
+        self.ledger
+            .set_draft_line_account(entry_id, line_index, expected_account, new_account)?;
+        apply_line_to_sqlite(&self.conn, &line)?;
+        Ok(())
+    }
+
     // ------------------------------------------------------------------
     // Blobs and attachments
     // ------------------------------------------------------------------
@@ -8250,6 +8291,16 @@ fn replay_line(
                 p.get("class_id").and_then(|v| v.as_u64()).map(|v| v as u32),
             )?;
         }
+        "entry.line_account_set" => {
+            let (entry_id, line_index, from_account_id, account_id) =
+                crate::meta::draft_line_account_set_of(p)?;
+            ledger.replay_set_draft_line_account(
+                entry_id,
+                line_index,
+                from_account_id,
+                account_id,
+            )?;
+        }
         "settings.set" => {
             let (changes, source) = crate::meta::settings_set_of(p)?;
             // A key this version doesn't know: a newer one wrote it.
@@ -9397,6 +9448,19 @@ fn apply_line_rows(conn: &Connection, line: &JournalLine) -> Result<(), StoreErr
                     get_u64(p, "entry_id")? as i64,
                     get_u64(p, "line_index")? as i64,
                 ],
+            )?;
+        }
+        "entry.line_account_set" => {
+            // Journaled while the entry is a draft, so the projection has no
+            // lines row yet (drafts never touch the lines table): the UPDATE
+            // is a no-op then, and the recategorized account lands through
+            // entry.posted. Validate payload fields so corrupt lines refuse
+            // consistently with replay.
+            let (entry_id, line_index, _from_account_id, account_id) =
+                crate::meta::draft_line_account_set_of(p)?;
+            conn.execute(
+                "UPDATE lines SET account_id = ? WHERE id = (SELECT id FROM lines WHERE entry_id = ? ORDER BY id LIMIT 1 OFFSET ?)",
+                params![account_id as i64, entry_id as i64, line_index as i64],
             )?;
         }
         "settings.set" => {

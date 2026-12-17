@@ -185,6 +185,84 @@ impl BooksServer {
     }
 
     #[tool(
+        name = "books.set_draft_line_account",
+        title = "Recategorize a draft line's account",
+        description = "Change the account on one line of a draft entry in place without discarding and re-drafting the entry. Preserves entry id, amounts, sides, receipts, class (project), FX metadata, draft state, and party tags. Pass expected_account (code or id) matching the line's current account to guard against stale reads, and new_account (code or id from books.chart). Refuses posted entries, closed periods, placeholder or control accounts, restricted entries, and changes that break party shares. Invalidates any prior approval and posting preview; preview again before posting. Needs the books' format upgrade (draft_line_account).",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = false,
+            open_world_hint = false
+        )
+    )]
+    async fn set_draft_line_account(
+        &self,
+        params: Parameters<SetDraftLineAccountParams>,
+    ) -> Result<Json<SetDraftLineAccountOut>, String> {
+        let p = params.0;
+        let settings = self.settings();
+        let mut store = self.lock()?;
+        store
+            .journal_format()
+            .require_feature(ledger_store::format::DRAFT_LINE_ACCOUNT)
+            .map_err(|e| e.to_string())?;
+        let expected_id = resolve_account(&store, &p.expected_account)?;
+        let new_id = resolve_account(&store, &p.new_account)?;
+        let (previous_code, previous_name) = store
+            .ledger()
+            .chart()
+            .get(expected_id)
+            .map(|a| (a.code.clone(), a.name.clone()))
+            .ok_or_else(|| format!("unknown account {}", p.expected_account))?;
+        let (code, name) = store
+            .ledger()
+            .chart()
+            .get(new_id)
+            .map(|a| (a.code.clone(), a.name.clone()))
+            .ok_or_else(|| format!("unknown account {}", p.new_account))?;
+        // Rehearse the recategorization on a clone and verify party shares
+        // against the full settings context (including settings.toml) before
+        // journaling anything.
+        let mut probe = store.ledger().clone();
+        probe
+            .set_draft_line_account(p.entry_id, p.line_index, expected_id, new_id)
+            .map_err(|e| e.to_string())?;
+        let shares = probe.entry_parties(p.entry_id);
+        if !shares.is_empty()
+            && let Some(entry) = probe.get_entry(p.entry_id)
+            && lines_settled(entry)
+        {
+            let (money, members) = share_context(&probe, &settings);
+            if let Err(why) =
+                ledger_core::shares::resolve(&probe, p.entry_id, shares, &money, &members)
+            {
+                return Err(serde_json::json!({
+                    "code": "party_shares",
+                    "message": format!(
+                        "recategorizing line {} of entry {} makes its party shares inconsistent: {why}. Fix them with books.set_entry_party or choose another account.",
+                        p.line_index, p.entry_id
+                    ),
+                    "entry_id": p.entry_id,
+                    "remedy_tool": "books.set_entry_party",
+                })
+                .to_string());
+            }
+        }
+        store
+            .set_draft_line_account(p.entry_id, p.line_index, expected_id, new_id)
+            .map_err(|e| e.to_string())?;
+        Ok(Json(SetDraftLineAccountOut {
+            entry_id: p.entry_id,
+            line_index: p.line_index,
+            previous_account_id: expected_id,
+            previous_code,
+            previous_name,
+            account_id: new_id,
+            code,
+            name,
+        }))
+    }
+
+    #[tool(
         name = "books.discard_draft",
         title = "Discard a draft",
         description = "Throw away a draft that will never post, with the reason (journaled). Only a draft: a posted entry is never removed, it is reversed. Nothing in any report moves; the draft's id is not reused; a period it held open can close. Without confirmed=true, a preview that changes nothing and returns the preview to pass back with confirmed=true. Needs the books' format upgrade (drafts_v2).",

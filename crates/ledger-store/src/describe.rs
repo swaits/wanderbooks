@@ -147,6 +147,7 @@ pub fn subjects(line: &JournalLine) -> Vec<String> {
     add("entry", num(p, "entry_id"));
     add("invoice", num(p, "invoice_id"));
     add("bill", num(p, "bill_id"));
+    add("account", num(p, "from_account_id"));
     add("account", num(p, "account_id"));
     add("asset", num(p, "asset_id"));
     add("party", num(p, "party_id"));
@@ -179,6 +180,7 @@ pub fn describe(line: &JournalLine) -> String {
         ("invoice_id", "invoice"),
         ("bill_id", "bill"),
         ("account_id", "account"),
+        ("from_account_id", "from account"),
         ("asset_id", "asset"),
         ("party_id", "party"),
         ("attachment_id", "attachment"),

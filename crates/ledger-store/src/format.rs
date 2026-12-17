@@ -66,6 +66,7 @@ pub const KNOWN_FEATURES: &[&str] = &[
     DOCUMENTS_V2,
     ATTACHMENT_TEXT,
     DRAFTS_V2,
+    DRAFT_LINE_ACCOUNT,
     SOURCE_REVISIONS,
     AUDITS,
     CALL_TRANSACTIONS,
@@ -237,6 +238,14 @@ pub const ATTACHMENT_TEXT: &str = "attachment_text";
 /// (BS-format-1, BS-entry-5).
 pub const DRAFTS_V2: &str = "drafts_v2";
 
+/// Feature: `draft_line_account`: `entry.line_account_set` recategorizes one
+/// line of a draft entry in place (changing only its account, from
+/// `from_account_id` to `account_id`, preserving amounts, sides, class, FX
+/// metadata, and entry tags). An older version doesn't know this event type:
+/// it stops at the declaration instead of refusing the books as corrupt or
+/// misreading the draft's account (WB-format-1, BS-entry-5).
+pub const DRAFT_LINE_ACCOUNT: &str = "draft_line_account";
+
 /// Feature: `source_revisions` (plan P5): `convention.source_revised`,
 /// `decision.source_revised` and `open_item.source_revised` correct who
 /// decided a convention, a decision or an open item, when and on what,
@@ -312,6 +321,7 @@ pub const EVENT_TYPES: &[&str] = &[
     "entry.draft_state_set",
     "entry.instrument_set",
     "entry.line_added",
+    "entry.line_account_set",
     "entry.line_class_set",
     "entry.no_party",
     "entry.parties_set",
@@ -1101,6 +1111,39 @@ mod tests {
         ));
         let up = older.upgrade().expect("waits for it");
         assert_eq!(up.adds(), vec!["the journal feature drafts_v2"]);
+    }
+
+    /// The version before `draft_line_account` stops at its declaration as
+    /// newer, and older books wait for the format upgrade before writing
+    /// `entry.line_account_set` (WB-format-1, D-39).
+    #[test]
+    fn draft_line_account_is_its_own_feature() {
+        assert!(KNOWN_FEATURES.contains(&DRAFT_LINE_ACCOUNT));
+        let before: Vec<&str> = KNOWN_FEATURES
+            .iter()
+            .copied()
+            .filter(|f| *f != DRAFT_LINE_ACCOUNT)
+            .collect();
+        let l = line(
+            FORMAT_SET,
+            json!({"format": 2, "features": [DRAFTS_V2, DRAFT_LINE_ACCOUNT]}),
+        );
+        match declared_knowing(&l, &before) {
+            Err(StoreError::NewerJournal { need, .. }) => {
+                assert_eq!(need, "journal features draft_line_account")
+            }
+            other => panic!("expected NewerJournal, got {other:?}"),
+        }
+        let older = JournalFormat {
+            format: 2,
+            features: before.iter().map(|f| f.to_string()).collect(),
+        };
+        assert!(matches!(
+            older.require_feature(DRAFT_LINE_ACCOUNT),
+            Err(StoreError::FormatUpgradePending { .. })
+        ));
+        let up = older.upgrade().expect("waits for it");
+        assert_eq!(up.adds(), vec!["the journal feature draft_line_account"]);
     }
 
     /// The version before P5 (every feature through `drafts_v2`) stops at a

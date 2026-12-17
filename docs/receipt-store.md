@@ -73,6 +73,9 @@ apply is safe — on startup the applier replays every journal line with
   (a draft building or awaiting its evidence: a note on the draft, no
   figure) and `entry.draft_discarded` (a draft thrown away, with why; the
   draft's earlier lines stay in the journal) (P4, feature `drafts_v2`),
+  `entry.line_account_set {entry_id, line_index, from_account_id, account_id}`
+  (in-place recategorization of one draft line's account; feature
+  `draft_line_account`),
   and `convention.source_revised {id, source, reason}`,
   `decision.source_revised {id, source: {decided_by: [..], decided_on,
   citation?}, reason}` and `open_item.source_revised {id, source, reason}`

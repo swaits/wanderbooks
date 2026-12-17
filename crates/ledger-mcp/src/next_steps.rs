@@ -222,6 +222,16 @@ pub(crate) fn tool_steps(
                 ));
             }
         }
+        "books.set_draft_line_account" => {
+            if let Some(id) = entry {
+                steps.push(Step::tool(
+                    "books.preview_entry",
+                    with_entry(id),
+                    "Preview the recategorized draft before posting (any earlier preview or approval is now stale).",
+                    false,
+                ));
+            }
+        }
         "books.attach_receipt" => {
             if let Some(id) = entry {
                 steps.push(Step::tool(

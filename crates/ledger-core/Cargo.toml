@@ -34,8 +34,8 @@ num-rational = "0.4"
 toml = "1"
 # The specification lives in its own repository (P13 step 6, D-34, D-65),
 # pinned to a commit.
-bookspec-checker = { git = "https://git.swaits.com/swaits/bookspec", rev = "ea8036a0b24353af62a19aa8d8377187e4ced5a1" }
-bookspec-runner = { git = "https://git.swaits.com/swaits/bookspec", rev = "ea8036a0b24353af62a19aa8d8377187e4ced5a1" }
+bookspec-checker = { git = "https://git.swaits.com/swaits/bookspec", rev = "b808e583f0b481da220c5a75ac24ea0207e11d86" }
+bookspec-runner = { git = "https://git.swaits.com/swaits/bookspec", rev = "b808e583f0b481da220c5a75ac24ea0207e11d86" }
 ledger-package = { path = "../ledger-package" }
 ledger-import = { path = "../ledger-import" }
 ledger-store = { path = "../ledger-store" }

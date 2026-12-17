@@ -9676,6 +9676,11 @@ impl Ledger {
     ///   3. Only `lines[line_index].account` changes; every other field of
     ///      the line and entry stays identical, and a refusal leaves the
     ///      ledger unchanged.
+    ///   4. The change never erases the transaction: one that leaves every
+    ///      account's debits equal to its credits, on a draft that had a net
+    ///      movement, is refused (both sides of a two-line draft on one
+    ///      account, or the same through a split). A draft already netting to
+    ///      nothing, and replay of an old journal line, are not refused.
     /// ```
     pub fn set_draft_line_account(
         &mut self,
@@ -9817,6 +9822,25 @@ impl Ledger {
                 crate::shares::resolve(&probe, entry, &shares, &money, &members)
                     .map_err(LedgerError::InvalidParty)?;
             }
+        }
+        // Recategorizing is not a way to erase the transaction: refuse a
+        // change that leaves every account at net zero when the draft had a
+        // net movement before (both sides of a two-line draft set to one
+        // account, or the same through a split). A draft that already nets
+        // to nothing may still be recategorized. Last, so every refusal
+        // above is the one it always was.
+        let was: Vec<_> = e
+            .lines()
+            .iter()
+            .map(|l| (l.account, l.side, l.amount.amount))
+            .collect();
+        let mut now = was.clone();
+        now[line_index].0 = new_account;
+        if !nets_to_nothing(&was) && nets_to_nothing(&now) {
+            return Err(LedgerError::InvalidDraft(format!(
+                "setting line {line_index} of entry {entry} to account {} would leave every account at net zero, so the entry nets to nothing: that erases the transaction instead of recategorizing it",
+                self.account_label(new_account)
+            )));
         }
         self.draft_mut(entry)?
             .set_line_account(line_index, new_account);
@@ -10005,6 +10029,25 @@ pub(crate) fn check_minor_units(amount: Money) -> Result<(), LedgerError> {
         }
         _ => Ok(()),
     }
+}
+
+/// Whether `lines` (account, side, amount) are there and every account's
+/// debits equal its credits: the entry moves nothing. A total too large to
+/// add is not "nothing".
+fn nets_to_nothing(lines: &[(AccountId, Side, Decimal)]) -> bool {
+    let side_total = |account: AccountId, side: Side| {
+        crate::kernel::total_of(
+            lines.iter().filter(|l| l.0 == account && l.1 == side),
+            |l| l.2,
+        )
+    };
+    !lines.is_empty()
+        && lines.iter().all(|&(account, _, _)| {
+            matches!(
+                (side_total(account, Side::Debit), side_total(account, Side::Credit)),
+                (Some(d), Some(c)) if d == c
+            )
+        })
 }
 
 /// Refuse a new line larger than any posting could carry

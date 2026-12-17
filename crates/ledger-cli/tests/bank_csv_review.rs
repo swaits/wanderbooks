@@ -2296,3 +2296,74 @@ fn masked_statements_keep_the_whole_count_and_the_current_pages_details() {
     }
     assert_eq!(all, (2..=56).collect::<Vec<_>>());
 }
+
+#[test]
+fn continuing_a_review_checks_every_option_and_other_sessions_writes() {
+    let (books, mut reader) = setup("page-session");
+    let mut peer = books.session("peer");
+    let args = standard_csv(&mut reader, big_csv(54).as_bytes());
+    let before = books.journal_raw();
+    let first = page(&mut reader, &args).unwrap();
+    let next = with(&args, json!({"cursor":cursor(&first)}));
+    let warm = page(&mut reader, &next).unwrap();
+    let fresh = page(&mut peer, &next).unwrap();
+    for key in [
+        "summary",
+        "page",
+        "rows",
+        "mapping",
+        "file_flags",
+        "ready_to_import",
+    ] {
+        assert_eq!(warm[key], fresh[key], "{key}");
+    }
+    for change in [
+        json!({"row_decisions":[{"source_row":35,"action":"skip"}]}),
+        json!({"rules":{"vendor":"6010"}}),
+        json!({"positive_purchases":true}),
+        json!({"columns":{"date":"Date","description":"Description","amount":"Amount"}}),
+        json!({"default_offset_code":"6000"}),
+    ] {
+        assert_ne!(with(&next, change.clone()), next);
+        assert_eq!(page(&mut reader, &next).unwrap()["rows"], warm["rows"]);
+        let error = page(&mut reader, &with(&next, change)).unwrap_err();
+        assert!(error.contains("stale_preview"), "{error}");
+    }
+    assert_eq!(books.journal_raw(), before);
+    page(&mut reader, &next).unwrap();
+    draft_entry(
+        &mut peer,
+        "2026-04-02",
+        "Bank import — Vendor 029",
+        "1000",
+        "credit",
+        "6000",
+        "39.00",
+    );
+    let after = books.journal_raw();
+    assert!(
+        page(&mut reader, &next)
+            .unwrap_err()
+            .contains("stale_preview")
+    );
+    let changed = page(&mut reader, &args).unwrap();
+    assert_eq!(changed["summary"]["unresolved_count"], 1);
+    assert_eq!(books.journal_raw(), after);
+}
+
+#[test]
+fn a_saved_page_cannot_outlive_the_upload() {
+    let (books, mut reader) = setup("page-expire");
+    let mut writer = books.session("writer");
+    let args = standard_csv(&mut reader, big_csv(PAGE + 1).as_bytes());
+    let first = page(&mut reader, &args).unwrap();
+    let next = with(&args, json!({"cursor":cursor(&first)}));
+    let last = page(&mut writer, &next).unwrap();
+    let import = with(&args, json!({"preview_digest":last["preview_digest"]}));
+    let result = answer_of(&writer.call("books.import_bank_csv", import)).unwrap();
+    assert_eq!(result["count"], PAGE + 1);
+    let before = books.journal_raw();
+    let message = page(&mut reader, &next).unwrap_err();
+    assert!(message.contains("upload"), "{message}");
+    assert_eq!(books.journal_raw(), before);
+}

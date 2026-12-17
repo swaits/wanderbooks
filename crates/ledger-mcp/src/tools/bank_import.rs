@@ -33,6 +33,10 @@
 //!      on their own dates, so a row can match each. Entries of one reversal
 //!      chain on one date cancel in pairs unless the statement itself
 //!      shows both directions. When it does, compare every movement.
+//!  10. Only the masked output of one unfinished review may be reused in
+//!      this session. Read the upload again and match its contents, all
+//!      options, the book, its head and settings before returning a page.
+//!      Import always rebuilds the plan against the locked store.
 //! ```
 
 use super::*;
@@ -280,6 +284,7 @@ fn date_order_str(order: DateOrder) -> &'static str {
 }
 
 /// Shared planning input for both `books.preview_bank_csv` and `books.import_bank_csv`.
+#[derive(serde::Serialize)]
 struct PlanRequest<'a> {
     bank_account_code: &'a str,
     default_offset_code: &'a str,
@@ -1235,36 +1240,79 @@ fn open_cursor(
     Ok(offset)
 }
 
+/// Only the public view survives a page boundary. No raw CSV, rules,
+/// internal draft plan or upload claim is kept. A miss, including a
+/// different session, costs a replan and cannot make a cursor valid.
+pub(super) struct Review {
+    key: String,
+    header: PreviewBankCsvOut,
+    rows: Vec<BankCsvPreviewRowOut>,
+}
+
+impl Review {
+    fn new(key: String, plan: BankCsvPlan) -> Self {
+        Self {
+            key,
+            header: plan.preview,
+            rows: plan.rows.into_iter().map(|r| r.out).collect(),
+        }
+    }
+
+    // Bound both the row count and serialized output, including large
+    // extra cells and repeated flags. Stop counting when it won't fit.
+    fn fits(&self) -> bool {
+        struct Budget(usize);
+        impl std::io::Write for Budget {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                self.0 = self
+                    .0
+                    .checked_sub(bytes.len())
+                    .ok_or(std::io::ErrorKind::FileTooLarge)?;
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        self.rows.len() <= 10_000
+            && serde_json::to_writer(Budget(8 * 1024 * 1024), &(&self.header, &self.rows)).is_ok()
+    }
+}
+
 /// One page of the plan's review. A preview of no more than a page, unfiltered
 /// and without cursor, is returned whole, as it always was. Summary, flags and
 /// masked notes are always the whole plan's; only the last page of the
 /// unfiltered review carries `preview_digest` and may say `ready_to_import`.
 fn page_preview(
-    plan: BankCsvPlan,
+    review: &Review,
     cursor: Option<&str>,
     only: bool,
 ) -> Result<PreviewBankCsvOut, String> {
-    let mut out = plan.preview;
-    if cursor.is_none() && !only && plan.rows.len() <= PREVIEW_PAGE_ROWS {
-        out.rows = plan.rows.iter().map(|r| r.out.clone()).collect();
+    let mut out = review.header.clone();
+    if cursor.is_none() && !only && review.rows.len() <= PREVIEW_PAGE_ROWS {
+        out.rows = review.rows.clone();
         return Ok(out);
     }
-    let view: Vec<&PlannedRow> = plan
+    let digest = out
+        .preview_digest
+        .as_deref()
+        .expect("full review has a digest");
+    let view: Vec<_> = review
         .rows
         .iter()
-        .filter(|r| !only || r.out.flags.iter().any(|f| f.blocking && !f.resolved))
+        .filter(|r| !only || r.flags.iter().any(|f| f.blocking && !f.resolved))
         .collect();
     let offset = match cursor {
-        Some(c) => open_cursor(c, &plan.preview_digest, only, view.len())?,
+        Some(c) => open_cursor(c, digest, only, view.len())?,
         None => 0,
     };
     let end = view.len().min(offset + PREVIEW_PAGE_ROWS);
-    out.rows = view[offset..end].iter().map(|r| r.out.clone()).collect();
+    out.rows = view[offset..end].iter().copied().cloned().collect();
     // Thousands of masked descriptions otherwise repeat the full
     // statement's row index and its long explanation on every page.
     if out.masked.len() > PREVIEW_PAGE_ROWS {
         let visible: HashSet<_> = out.rows.iter().map(|r| r.source_row).collect();
-        let first = plan.rows.first().map(|r| r.out.source_row);
+        let first = review.rows.first().map(|r| r.source_row);
         out.masked
             .retain(|m| first.is_some_and(|line| m.row < line) || visible.contains(&m.row));
         out.masked_note = Some(format!(
@@ -1276,7 +1324,7 @@ fn page_preview(
         format!(
             "{end}.{}.{}",
             filter_char(only),
-            cursor_seal(&plan.preview_digest, end, only)
+            cursor_seal(digest, end, only)
         )
     });
     let last_of_full_review = !only && next_cursor.is_none();
@@ -1338,8 +1386,30 @@ impl BooksServer {
             row_decisions: &p.row_decisions,
             source_attachment_id: p.source_attachment_id,
         };
-        let plan = plan_bank_csv(&store, &csv, &req)?;
-        page_preview(plan, p.cursor.as_deref(), p.unresolved_only).map(Json)
+        // csv_given above rechecks the token, expiry and file contents.
+        // Serialize the whole request, so future mapping fields participate
+        // without a second list of options to keep in sync.
+        let key = Preview::of(&serde_json::json!([
+            store.books_id(),
+            store.head(),
+            store.ledger().settings().last_seq(),
+            p.upload_id,
+            ledger_store::journal::sha256_hex(csv.as_bytes()),
+            req,
+        ]));
+        let mut slot = self.bank_review.lock().unwrap_or_else(|e| e.into_inner());
+        let cached = slot.take().filter(|review| review.key == key);
+        let reused = cached.is_some();
+        let review = match cached {
+            Some(review) => review,
+            None => Review::new(key, plan_bank_csv(&store, &csv, &req)?),
+        };
+        drop(store);
+        let out = page_preview(&review, p.cursor.as_deref(), p.unresolved_only)?;
+        if out.page.as_ref().is_some_and(|p| p.next_cursor.is_some()) && (reused || review.fits()) {
+            *slot = Some(review);
+        }
+        Ok(Json(out))
     }
 
     #[tool(
@@ -1364,6 +1434,10 @@ impl BooksServer {
 
         let (csv, claim) = self.csv_given(&p.upload_id)?;
         let mut store = self.lock()?;
+        self.bank_review
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
         let req = PlanRequest {
             bank_account_code: &p.bank_account_code,
             default_offset_code: &p.default_offset_code,
@@ -1480,4 +1554,49 @@ impl BooksServer {
             masked_note: plan.masked_note,
         }))
     }
+}
+
+#[cfg(test)]
+#[test]
+fn paged_review_budget_counts_rows_and_encoded_content() {
+    let dir = crate::server::test_support::unit_dir("preview-bounds");
+    let mut store = crate::server::test_support::store(&dir);
+    store
+        .add_account("1000", "Bank", ledger_core::AccountType::Asset, None, false)
+        .unwrap();
+    store
+        .add_account(
+            "6000",
+            "Supplies",
+            ledger_core::AccountType::Expense,
+            None,
+            false,
+        )
+        .unwrap();
+    let req = PlanRequest {
+        bank_account_code: "1000",
+        default_offset_code: "6000",
+        rules: &HashMap::new(),
+        date_order: None,
+        columns: None,
+        positive_purchases: None,
+        row_decisions: &[],
+        source_attachment_id: None,
+    };
+    let plan = plan_bank_csv(
+        &store,
+        "Date,Description,Amount\n2026-02-10,Office,-15.00\n",
+        &req,
+    )
+    .unwrap();
+    let mut review = Review::new("key".to_string(), plan);
+    assert!(review.fits());
+    review.rows.resize(10_001, review.rows[0].clone());
+    assert!(!review.fits());
+    review.rows.truncate(1);
+    review.header.matching_note = "\t".repeat(4 * 1024 * 1024);
+    assert!(
+        !review.fits(),
+        "escaped characters count toward the byte limit"
+    );
 }

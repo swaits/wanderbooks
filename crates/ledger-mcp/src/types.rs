@@ -1511,7 +1511,7 @@ pub struct BankCsvFlagOut {
 }
 
 /// One resolved extra preview column.
-#[derive(Debug, Serialize, JsonSchema)]
+#[derive(Debug, Clone, Serialize, JsonSchema)]
 pub struct BankCsvExtraColumnOut {
     /// 1-based column number in the CSV.
     pub column: usize,
@@ -1520,7 +1520,7 @@ pub struct BankCsvExtraColumnOut {
 }
 
 /// Resolved CSV column mapping, date order, and amount sign settings.
-#[derive(Debug, Serialize, JsonSchema)]
+#[derive(Debug, Clone, Serialize, JsonSchema)]
 pub struct BankCsvResolvedMappingOut {
     /// 1-based column number for the date.
     pub date_column: usize,
@@ -1566,7 +1566,7 @@ pub struct BankCsvResolvedMappingOut {
 }
 
 /// Exact totals and review counts for a bank CSV preview.
-#[derive(Debug, Serialize, JsonSchema)]
+#[derive(Debug, Clone, Serialize, JsonSchema)]
 pub struct BankCsvSummaryOut {
     /// Total non-zero transaction rows parsed from the CSV.
     pub total_rows: usize,
@@ -1645,7 +1645,7 @@ pub struct BankCsvPreviewRowOut {
 
 /// Where a page of rows sits in the review. Summary, file flags and masked
 /// notes always describe the whole file.
-#[derive(Debug, Serialize, JsonSchema)]
+#[derive(Debug, Clone, Serialize, JsonSchema)]
 pub struct BankCsvPageOut {
     /// `"all_rows"` or `"unresolved_only"`.
     pub view: String,
@@ -1661,7 +1661,7 @@ pub struct BankCsvPageOut {
 }
 
 /// Result of `books.preview_bank_csv`.
-#[derive(Debug, Serialize, JsonSchema)]
+#[derive(Debug, Clone, Serialize, JsonSchema)]
 pub struct PreviewBankCsvOut {
     /// Digest of this exact preview against the upload, options, and current
     /// books head; pass to `books.import_bank_csv` as `preview_digest`. Absent
@@ -1767,7 +1767,7 @@ pub struct ImportBankCsvOut {
 }
 
 /// One description of a bank file that was kept masked.
-#[derive(Debug, Serialize, JsonSchema)]
+#[derive(Debug, Clone, Serialize, JsonSchema)]
 pub struct MaskedCellOut {
     /// The file's line (the first line is 1).
     pub row: u64,

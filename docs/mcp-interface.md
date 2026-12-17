@@ -2533,30 +2533,29 @@ posting.
   rows or override categories/descriptions and recompute `preview_digest`.
   Each flag has `explanation`, `how_to_resolve` and, for a match,
   `related_entry_id`.
-  - Pages. One planner plans and digests the whole file; only the rows
-    returned differ. A preview of up to 25 rows, with neither `cursor` nor
-    `unresolved_only`, is returned whole and unchanged, with no `page`.
-    Otherwise `rows` holds at most 25 rows, each keeping its file
-    `source_row`, and `page` is `{ view: "all_rows"|"unresolved_only",
-    matching_rows, returned_rows, next_cursor?, note }`. `summary`, `file_flags`,
-    `masked_count` and `matching_note` always describe the whole file.
-    On a paged review with more than 25 masked cells, `masked` lists
-    headers and the rows shown. The note explains this limit.
-    `unresolved_only: true` keeps every row with an unresolved blocking
-    flag. `next_cursor` goes back as `cursor` with every other argument
-    unchanged; it is stateless, sealed with a hash of the whole plan's digest,
-    its offset and the view, so it never carries the digest, and any change of
-    books, journal, upload, mapping, rules, decisions or view is refused as
-    `stale_preview`, a malformed one as an unknown cursor. Only the last page
-    of the unfiltered review has `preview_digest` and may say
-    `ready_to_import` (the digest stays on it with unresolved flags, as on an
-    unpaged preview). Every earlier page and every unresolved-only view has
-    neither and `ready_to_import: false`; their `next_steps` name the next
-    page or the full review, never the import, and the import's own steps
-    never carry `cursor` or `unresolved_only`. Example: a 60-row file with a
-    match on line 60: page 1 has `source_row` 2-26 and `next_cursor`; page 2
-    27-51; page 3 52-61, with the flagged row 60 and `preview_digest`;
-    `unresolved_only: true` returns line 60 alone, `matching_rows: 1`, no digest.
+  - For up to 25 rows, the full preview comes back without a `page` field.
+    For longer statements, read up to 25 rows at a time. The file's
+    `source_row` stays with each row. `summary`, `file_flags`, `masked_count`
+    and `matching_note` describe the entire statement on every page. When
+    there are more than 25 masked cells, `masked` lists the headers and the
+    cells on the current page.
+  - Send `page.next_cursor` as `cursor` with the same arguments. The cursor
+    binds the offset and view to the full review. Changing the book, journal,
+    file contents, mapping, rules, decisions or view invalidates it. Start
+    again on `stale_preview`. The session can reuse one unfinished masked
+    review of at most 10,000 rows and 8 MiB of serialized output. It checks
+    the upload, options, book and journal on every page. Larger reviews
+    still work. Import always plans again against the current books.
+  - Use `unresolved_only: true` to see every row that still needs a decision.
+    `page` identifies the `view` (`all_rows` or `unresolved_only`), the
+    `matching_rows` and `returned_rows` counts, a `note` and the next cursor
+    if there is one. Only the last page of a full review includes
+    `preview_digest` and can say `ready_to_import: true`. Resolve any
+    remaining flags and review again. Follow `next_steps` to continue.
+    Leave `cursor` and `unresolved_only` out of the import.
+  - A 60-row statement with a header has three pages covering lines 2–26,
+    27–51 and 52–61. If only line 60 has a possible match, the unresolved
+    view shows just that row. The full review gives the digest on page 3.
   - Matches (told in `matching_note`): same account and exact amount, against
     drafts and posted entries. An entry and its reversal on different dates
     each match on their own date. Same-day reversals cancel in pairs

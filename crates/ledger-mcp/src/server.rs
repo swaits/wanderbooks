@@ -70,6 +70,8 @@ pub struct BooksServer {
     access: Arc<ledger_store::access::AccessLog>,
     /// The book's uploads (`books.begin_upload`).
     uploads: ledger_store::uploads::Uploads,
+    /// A single session's last paged, masked CSV review. Never read by a write.
+    bank_review: Arc<Mutex<Option<bank_import::Review>>>,
     /// The files the books made for agents, waiting to be fetched.
     exports: ledger_store::exports::Exports,
     /// The books' backups (backup.rs).
@@ -628,6 +630,7 @@ impl BooksServer {
             settings: served.settings.clone(),
             access: served.access.clone(),
             uploads: served.uploads.clone(),
+            bank_review: Arc::default(),
             exports: served.exports.clone(),
             backups: served.backups.clone(),
             board: served.board.clone(),

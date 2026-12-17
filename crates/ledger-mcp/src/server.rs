@@ -653,6 +653,7 @@ impl BooksServer {
             + Self::sent_router()
             + Self::settlements_router()
             + Self::entries_router()
+            + Self::bank_import_router()
             + Self::reports_router()
             + Self::assets_router()
             + Self::schedules_router()
@@ -1634,6 +1635,8 @@ mod assets;
 mod attachments;
 #[path = "tools/audit.rs"]
 mod audit_tools;
+#[path = "tools/bank_import.rs"]
+mod bank_import;
 #[path = "tools/chart.rs"]
 mod chart;
 #[path = "tools/documents.rs"]

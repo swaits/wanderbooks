@@ -1311,17 +1311,108 @@ pub struct CashFlowOut {
     pub warnings: Vec<CashFlowWarningOut>,
 }
 
+/// Explicit column mapping for a bank or credit-card CSV. Name each column
+/// by its header (matched ignoring case) or by its 1-based column number.
+/// Pass either `amount` (single signed column) or both `money_out` and
+/// `money_in` (separate positive split columns), never both.
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BankCsvColumnsIn {
+    /// Header name or 1-based column number for the transaction date.
+    pub date: String,
+    /// Header name or 1-based column number for the bank description.
+    pub description: String,
+    /// Single signed amount column (mutually exclusive with `money_out` and `money_in`).
+    #[serde(default)]
+    pub amount: Option<String>,
+    /// Split money-out column for purchases or withdrawals (requires `money_in`;
+    /// mutually exclusive with `amount`).
+    #[serde(default)]
+    pub money_out: Option<String>,
+    /// Split money-in column for deposits, refunds, or card payments (requires
+    /// `money_out`; mutually exclusive with `amount`).
+    #[serde(default)]
+    pub money_in: Option<String>,
+    /// Whether the first non-blank row is a header row. Omit to infer.
+    #[serde(default)]
+    pub has_header: Option<bool>,
+    /// Optional extra columns (header name or 1-based number) to show in preview
+    /// rows for review context (masked if any cell looks like a tax id).
+    #[serde(default)]
+    pub extra_columns: Vec<String>,
+}
+
+/// Explicit per-row review decision for a bank CSV transaction, keyed by its
+/// 1-based CSV file line number (`source_row` from `books.preview_bank_csv`).
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BankCsvRowDecisionIn {
+    /// 1-based line number in the CSV file (`source_row` from `books.preview_bank_csv`).
+    pub source_row: u64,
+    /// `"import"` to explicitly keep this row, or `"skip"` to omit it.
+    pub action: String,
+    /// Optional account code overriding the offset account for this row
+    /// (allowed only when `action` is `"import"`).
+    #[serde(default)]
+    pub offset_account_code: Option<String>,
+    /// Optional description overriding the bank's text for this row
+    /// (allowed only when `action` is `"import"`; prefixed with `"Bank import — "`
+    /// and refused if it looks like a tax id).
+    #[serde(default)]
+    pub description: Option<String>,
+}
+
+/// Parameters for `books.preview_bank_csv`. Read-only: never consumes the
+/// upload or creates drafts. No file bytes pass inline (D-46).
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PreviewBankCsvParams {
+    /// The CSV upload id (`books.begin_upload` purpose import and `wanderbooks upload`).
+    /// Preview reads the upload without consuming it.
+    pub upload_id: String,
+    /// Account code for the bank or credit-card account.
+    pub bank_account_code: String,
+    /// Account code for the default offset when no rule matches.
+    pub default_offset_code: String,
+    /// Optional categorization rules: `{ "pattern": "account_code" }`. A
+    /// pattern matches a description containing it (ignoring case); the
+    /// longest matching pattern wins (equal-length ties to different accounts
+    /// are flagged as ambiguous).
+    #[serde(default)]
+    pub rules: std::collections::HashMap<String, String>,
+    /// How to read slash dates the file doesn't settle itself:
+    /// `"month_first"` (mm/dd/yyyy) or `"day_first"` (dd/mm/yyyy).
+    #[serde(default)]
+    pub date_order: Option<String>,
+    /// Optional explicit column mapping (for custom headers, split columns, or
+    /// files with extra columns).
+    #[serde(default)]
+    pub columns: Option<BankCsvColumnsIn>,
+    /// Explicit sign convention for single-amount CSVs: `true` inverts positive
+    /// purchases to money out and negative payments/refunds to money in;
+    /// `false` confirms negative is money out. Refused on split columns.
+    #[serde(default)]
+    pub positive_purchases: Option<bool>,
+    /// Explicit per-row import/skip and category/description override decisions.
+    #[serde(default)]
+    pub row_decisions: Vec<BankCsvRowDecisionIn>,
+    /// Optional filed `import_source` attachment id to validate (preview does
+    /// not link it).
+    #[serde(default)]
+    pub source_attachment_id: Option<u64>,
+}
+
 /// Parameters for `books.import_bank_csv`. No other argument is taken: a
 /// file's text never comes as one (D-46).
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ImportBankCsvParams {
     /// The CSV (QBO bank upload layout: Date,Description,Amount, or
-    /// Date,Description, money out, money in): its upload, made with
-    /// books.begin_upload (purpose import) and `wanderbooks upload`. A
-    /// file never passes through the agent (D-46).
+    /// Date,Description, money out, money in, or an explicit `columns` map):
+    /// its upload, made with books.begin_upload (purpose import) and
+    /// `wanderbooks upload`. A file never passes through the agent (D-46).
     pub upload_id: String,
-    /// Account code for the bank account (the offset side of each entry).
+    /// Account code for the bank or credit-card account (the bank side of each entry).
     pub bank_account_code: String,
     /// Account code for the default offset (e.g. an expense account).
     /// Used when no rule matches.
@@ -1339,7 +1430,237 @@ pub struct ImportBankCsvParams {
     /// any stored attachment): linked to the bank account imported into,
     /// so the import traces to its source. Never linked to the drafts: a
     /// bank export is not a receipt.
+    #[serde(default)]
     pub source_attachment_id: Option<u64>,
+    /// Optional explicit column mapping (requires `preview_digest` from
+    /// `books.preview_bank_csv`).
+    #[serde(default)]
+    pub columns: Option<BankCsvColumnsIn>,
+    /// Explicit positive-purchases inversion for single-amount CSVs
+    /// (requires `preview_digest` from `books.preview_bank_csv`).
+    #[serde(default)]
+    pub positive_purchases: Option<bool>,
+    /// Explicit per-row import/skip and override decisions keyed by `source_row`
+    /// (requires `preview_digest` from `books.preview_bank_csv`).
+    #[serde(default)]
+    pub row_decisions: Vec<BankCsvRowDecisionIn>,
+    /// The `preview_digest` returned by `books.preview_bank_csv`. Required
+    /// whenever `columns`, `positive_purchases`, or `row_decisions` is used;
+    /// recomputed against the live books and upload to reject stale state or
+    /// unresolved overlap/suspicion flags.
+    #[serde(default)]
+    pub preview_digest: Option<String>,
+}
+
+/// One competing rule pattern when two equal-length rules disagree.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct CompetingRuleOut {
+    /// Matching rule pattern (masked if it looks like a tax id).
+    pub pattern: String,
+    /// Account code this rule maps to.
+    pub account_code: String,
+}
+
+/// One overlap, ambiguity, or suspicion flag on a row or file.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct BankCsvFlagOut {
+    /// Machine-readable flag code (e.g. `existing_draft`, `existing_posted`,
+    /// `repeated_source_row`, `opposite_direction_overlap`, `ambiguous_rule`,
+    /// `closed_period`, `self_offset`, `blank_description`,
+    /// `possible_inverted_card_signs`, `possible_swapped_split_headers`).
+    pub code: String,
+    /// Whether this flag blocks a reviewed import until resolved.
+    pub blocking: bool,
+    /// Whether the current decisions or options have resolved this flag.
+    pub resolved: bool,
+    /// Plain-English explanation of what was found and how to resolve it.
+    pub explanation: String,
+    /// Related existing entry id, when overlapping a draft or posted entry.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub related_entry_id: Option<u64>,
+    /// Status of the related existing entry (`"draft"` or `"posted"`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub related_entry_status: Option<String>,
+    /// Date of the related existing entry, YYYY-MM-DD.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub related_entry_date: Option<String>,
+    /// Other 1-based CSV file line numbers involved (for repeated source rows).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub related_source_rows: Vec<u64>,
+}
+
+/// One resolved extra preview column.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct BankCsvExtraColumnOut {
+    /// 1-based column number in the CSV.
+    pub column: usize,
+    /// Label used as the key in each row's `extra` map.
+    pub label: String,
+}
+
+/// Resolved CSV column mapping, date order, and amount sign settings.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct BankCsvResolvedMappingOut {
+    /// 1-based column number for the date.
+    pub date_column: usize,
+    /// Header name of the date column, if the CSV had headers.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub date_header: Option<String>,
+    /// 1-based column number for the description.
+    pub description_column: usize,
+    /// Header name of the description column, if the CSV had headers.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description_header: Option<String>,
+    /// `"signed"` (one amount column) or `"split"` (separate money_out and money_in).
+    pub amount_mode: String,
+    /// 1-based column number of the signed amount column (when `amount_mode` is `"signed"`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub amount_column: Option<usize>,
+    /// Header name of the signed amount column, if present.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub amount_header: Option<String>,
+    /// True when positive values in the signed column were inverted to money out.
+    pub positive_purchases: bool,
+    /// 1-based column number for money out (when `amount_mode` is `"split"`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub money_out_column: Option<usize>,
+    /// Header name for money out, if present.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub money_out_header: Option<String>,
+    /// 1-based column number for money in (when `amount_mode` is `"split"`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub money_in_column: Option<usize>,
+    /// Header name for money in, if present.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub money_in_header: Option<String>,
+    /// Extra columns carried into preview rows.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub extra_columns: Vec<BankCsvExtraColumnOut>,
+    /// Resolved slash date order: `"month_first"` or `"day_first"`.
+    pub date_order: String,
+    /// Whether the first non-blank row was treated as headers.
+    pub has_header: bool,
+    /// Whether explicit `columns` mapping was supplied.
+    pub explicit_columns: bool,
+}
+
+/// Exact totals and review counts for a bank CSV preview.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct BankCsvSummaryOut {
+    /// Total non-zero transaction rows parsed from the CSV.
+    pub total_rows: usize,
+    /// Number of rows planned for draft creation.
+    pub import_count: usize,
+    /// Number of rows explicitly marked `"skip"`.
+    pub skip_count: usize,
+    /// 1-based CSV file line numbers skipped because their amount was zero.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skipped_zero_rows: Vec<u64>,
+    /// Exact total inflows of rows to be imported (decimal string, >= 0).
+    pub money_in_total: String,
+    /// Exact total outflows of rows to be imported (decimal string, >= 0).
+    pub money_out_total: String,
+    /// Exact net (`money_in_total - money_out_total`) of rows to be imported.
+    pub net_total: String,
+    /// Exact total inflows across all parsed CSV rows before skips.
+    pub source_money_in_total: String,
+    /// Exact total outflows across all parsed CSV rows before skips.
+    pub source_money_out_total: String,
+    /// Exact net across all parsed CSV rows before skips.
+    pub source_net_total: String,
+    /// Number of rows carrying an overlap flag (draft, posted, or repeated source row).
+    pub overlap_count: usize,
+    /// Number of rows carrying an ambiguity or suspicion flag.
+    pub ambiguous_count: usize,
+    /// Number of rows to be imported that fell back to `default_offset_code`.
+    pub unmatched_count: usize,
+    /// Number of unresolved blocking flags preventing reviewed draft creation.
+    pub unresolved_count: usize,
+}
+
+/// One planned transaction row returned by `books.preview_bank_csv`.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct BankCsvPreviewRowOut {
+    /// 1-based line number in the CSV file.
+    pub source_row: u64,
+    /// Transaction date, YYYY-MM-DD.
+    pub date: String,
+    /// Effective transaction description (TIN-masked if from CSV).
+    pub description: String,
+    /// Exact draft entry description that will be written (`"Bank import — ..."`).
+    pub entry_description: String,
+    /// Signed amount, decimal string (positive = money in, negative = money out).
+    pub amount: String,
+    /// `"in"` (money in) or `"out"` (money out).
+    pub direction: String,
+    /// Side posted to `bank_account_code`: `"debit"` or `"credit"`.
+    pub bank_side: String,
+    /// Offset account code chosen for this row.
+    pub offset_account: String,
+    /// Side posted to `offset_account`: `"debit"` or `"credit"`.
+    pub offset_side: String,
+    /// How `offset_account` was chosen: `"rule"`, `"default"`, `"ambiguous_rule"`, or `"override"`.
+    pub category_source: String,
+    /// Rule pattern that matched, if `category_source` is `"rule"` (TIN-masked).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub matched_rule: Option<String>,
+    /// Competing equal-length rules when `category_source` is `"ambiguous_rule"`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub competing_rules: Vec<CompetingRuleOut>,
+    /// Planned action: `"import"` or `"skip"`.
+    pub action: String,
+    /// `"default"` or `"explicit"` (from `row_decisions`).
+    pub decision_source: String,
+    /// Extra columns requested for review, TIN-masked.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub extra: std::collections::BTreeMap<String, String>,
+    /// Overlap, ambiguity, or suspicion flags on this row.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub flags: Vec<BankCsvFlagOut>,
+    /// Rehearsal error if creating this draft would fail (e.g. closed period).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rehearsal_error: Option<String>,
+}
+
+/// Result of `books.preview_bank_csv`.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct PreviewBankCsvOut {
+    /// Digest of this exact preview against the upload, options, and current
+    /// books head; pass to `books.import_bank_csv` as `preview_digest`.
+    pub preview_digest: String,
+    /// True when zero unresolved blocking flags or rehearsal errors remain.
+    pub ready_to_import: bool,
+    /// Bank or credit-card account code.
+    pub bank_account_code: String,
+    /// Account type of `bank_account_code` (e.g. `"asset"` or `"liability"`).
+    pub bank_account_type: String,
+    /// Base currency code of the books.
+    pub currency: String,
+    /// TIN-masked CSV headers, if the file had a header row.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub headers: Vec<String>,
+    /// Column count of the CSV.
+    pub column_count: usize,
+    /// Resolved column mapping, date order, and amount sign settings.
+    pub mapping: BankCsvResolvedMappingOut,
+    /// Exact totals and review counts.
+    pub summary: BankCsvSummaryOut,
+    /// File-level flags (e.g. suspected inverted credit-card signs).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub file_flags: Vec<BankCsvFlagOut>,
+    /// Planned rows in file order.
+    pub rows: Vec<BankCsvPreviewRowOut>,
+    /// The source attachment id, if given.
+    pub source_attachment_id: Option<u64>,
+    /// True when importing would newly link `source_attachment_id` to `bank_account_code`.
+    pub source_would_link: bool,
+    /// Count of tax-id-shaped values masked in CSV descriptions/headers/extras.
+    pub masked_count: usize,
+    /// Which CSV cells were masked, by 1-based file line.
+    pub masked: Vec<MaskedCellOut>,
+    /// Plain-English note when `masked_count` > 0.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub masked_note: Option<String>,
 }
 
 /// One imported bank transaction (as a draft entry).
@@ -1347,9 +1668,11 @@ pub struct ImportBankCsvParams {
 pub struct ImportedTxnOut {
     /// Draft entry id.
     pub entry_id: u64,
+    /// 1-based line number in the CSV file.
+    pub source_row: u64,
     /// Transaction date, YYYY-MM-DD.
     pub date: String,
-    /// Bank description.
+    /// Bank description (or override).
     pub description: String,
     /// Signed amount, decimal string.
     pub amount: String,
@@ -1360,10 +1683,23 @@ pub struct ImportedTxnOut {
 /// Result of `books.import_bank_csv`.
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct ImportBankCsvOut {
-    /// Drafts created (one per transaction).
+    /// Drafts created (one per imported transaction).
     pub imported: Vec<ImportedTxnOut>,
     /// Number of transactions imported.
     pub count: usize,
+    /// Number of transactions skipped via `row_decisions`.
+    pub skipped_count: usize,
+    /// 1-based CSV file line numbers skipped via `row_decisions`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skipped_rows: Vec<u64>,
+    /// Exact total inflows of imported drafts (decimal string, >= 0).
+    pub money_in_total: String,
+    /// Exact total outflows of imported drafts (decimal string, >= 0).
+    pub money_out_total: String,
+    /// Exact net (`money_in_total - money_out_total`) of imported drafts.
+    pub net_total: String,
+    /// Digest of the import plan executed.
+    pub preview_digest: String,
     /// The source attachment, if one was given.
     pub source_attachment_id: Option<u64>,
     /// True when this call linked it to the account (false when it already

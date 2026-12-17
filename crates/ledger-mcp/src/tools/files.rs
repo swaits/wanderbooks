@@ -254,7 +254,7 @@ impl BooksServer {
     #[tool(
         name = "books.begin_upload",
         title = "Begin an upload",
-        description = "Send a file of up to 25 MiB without its bytes passing through you: give its sha256 (sha256sum), size, type, name and purpose; run the command returned with the file's path; then name the upload_id in books.attach_receipt, books.file_document, books.set_w9, books.import_bank_csv or books.import_chart_csv. Purpose: receipt or document (those two tools), import (the CSV imports), w9. If a receipt's or document's bytes are stored already, existing_attachment_id names them: link that instead. An upload lasts 15 minutes and is used once.",
+        description = "Send a file of up to 25 MiB without its bytes passing through you: give its sha256 (sha256sum), size, type, name and purpose; run the command returned with the file's path; then name the upload_id in books.attach_receipt, books.file_document, books.set_w9, books.preview_bank_csv, books.import_bank_csv or books.import_chart_csv. Purpose: receipt or document (those two tools), import (the CSV imports), w9. If a receipt's or document's bytes are stored already, existing_attachment_id names them: link that instead. An upload lasts 15 minutes and is used once by an import or filing tool (preview never consumes it).",
         annotations(
             read_only_hint = false,
             destructive_hint = false,
@@ -350,6 +350,7 @@ mod tests {
             "books.attach_receipt",
             "books.file_document",
             "books.set_w9",
+            "books.preview_bank_csv",
             "books.import_bank_csv",
             "books.import_chart_csv",
             "books.draft_entry",

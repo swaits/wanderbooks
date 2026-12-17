@@ -2297,7 +2297,7 @@ pub struct ReceiptOut {
     /// formation, legal, tax, accounting, statement, contract, photo,
     /// warranty, import_source, other.
     pub category: String,
-    /// Original file name.
+    /// File name with printed tax IDs masked.
     pub file_name: String,
     /// MIME type.
     pub mime_type: String,
@@ -2354,7 +2354,7 @@ pub struct GetReceiptOut {
     pub entry_id: Option<u64>,
     /// Category.
     pub category: String,
-    /// Original file name.
+    /// File name with printed tax IDs masked.
     pub file_name: String,
     /// MIME type.
     pub mime_type: String,
@@ -2370,7 +2370,9 @@ pub struct GetReceiptOut {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub file: Option<HandedFile>,
     /// The first 8 KiB of the extracted text (view `meta`), or the whole
-    /// text (view `text`, when it fits in 64 KiB).
+    /// text (view `text`, when it fits in 64 KiB). Printed tax IDs are
+    /// masked here and in text downloads. Original files and page images
+    /// may still show them.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
     /// True when `text` is only the first 8 KiB of a longer extraction.

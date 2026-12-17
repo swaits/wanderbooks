@@ -375,6 +375,24 @@ pub(crate) fn resolve_party(store: &Store, party: &str) -> Result<ledger_core::P
     }
 }
 
+/// Apply the same reading as intake to historical labels, only on the
+/// way out (WB-partner-15). A bare nine-digit file reference is allowed.
+/// Never run a text mask over amounts, receipt numbers, hashes or bytes.
+pub(crate) fn visible_reference(value: &str) -> String {
+    ledger_core::settings::mask_printed_tins_in_reference(value).into_owned()
+}
+
+fn visible_label(value: Option<&str>) -> Option<String> {
+    value.map(|text| ledger_core::settings::mask_printed_tins(text).into_owned())
+}
+
+fn attachment_labels(mut a: ledger_store::Attachment) -> ledger_store::Attachment {
+    a.file_name = visible_reference(&a.file_name);
+    a.description = visible_label(a.description.as_deref());
+    a.withdrawn_reason = visible_label(a.withdrawn_reason.as_deref());
+    a
+}
+
 /// A stored attachment's metadata, by id.
 pub(crate) fn find_attachment(store: &Store, id: u64) -> Result<ledger_store::Attachment, String> {
     store
@@ -382,6 +400,7 @@ pub(crate) fn find_attachment(store: &Store, id: u64) -> Result<ledger_store::At
         .map_err(|e| e.to_string())?
         .into_iter()
         .find(|a| a.id == id)
+        .map(attachment_labels)
         .ok_or_else(|| format!("unknown attachment {id}"))
 }
 
@@ -390,6 +409,7 @@ pub(crate) fn receipt_out(
     store: &Store,
     a: ledger_store::Attachment,
 ) -> Result<ReceiptOut, String> {
+    let a = attachment_labels(a);
     Ok(ReceiptOut {
         links: links_out(store, a.id)?,
         attachment_id: a.id,
@@ -785,14 +805,14 @@ pub(crate) fn last_sent(sends: &[ledger_core::arap::Sent]) -> Option<String> {
 pub(crate) fn annotation_out(a: &ledger_core::Annotation) -> AnnotationOut {
     AnnotationOut {
         receipt_number: a.fields.receipt_number,
-        payee: a.fields.payee.clone(),
+        payee: visible_label(a.fields.payee.as_deref()),
         amount: a.fields.amount.map(money),
         date: a.fields.date.map(|d| d.to_string()),
-        instrument: a.fields.instrument.clone(),
-        category: a.fields.category.clone(),
-        source: a.fields.source.clone(),
-        reimbursable_to: a.fields.reimbursable_to.clone(),
-        note: a.note.clone(),
+        instrument: a.fields.instrument.as_deref().map(visible_reference),
+        category: visible_label(a.fields.category.as_deref()),
+        source: visible_label(a.fields.source.as_deref()),
+        reimbursable_to: visible_label(a.fields.reimbursable_to.as_deref()),
+        note: visible_label(a.note.as_deref()),
     }
 }
 

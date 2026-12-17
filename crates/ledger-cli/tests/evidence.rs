@@ -164,6 +164,167 @@ fn legacy_duplicates(only: &str, withdraw_first: bool) -> (tempfile::TempDir, Pa
     (root, dir)
 }
 
+/// WB-partner-4, WB-partner-15. An old file's labels can predate intake
+/// checks. All the ways an assistant finds it must give the same safe
+/// labels without changing the record, its amount or its evidence.
+#[test]
+fn historical_attachment_labels_are_masked_on_every_read() {
+    let (_root, dir) = legacy_duplicates("old-labels", false);
+    let bytes = b"sample evidence";
+    let (sha, _) = ledger_store::BlobStore::open(&dir.join("blobs"))
+        .unwrap()
+        .put(bytes)
+        .unwrap();
+    let mut journal =
+        ledger_store::JournalWriter::open(&dir.join(ledger_store::JOURNAL_FILE)).unwrap();
+    for (id, name) in [(3, "letter-00-0000000.txt"), (4, "123456789.txt")] {
+        journal
+            .append(
+                "document.filed",
+                json!({
+                    "attachment_id":id,"blob_sha":sha,"entry_id":null,"category":"tax",
+                    "file_name":name,"mime_type":"text/plain","size_bytes":bytes.len(),
+                    "description":"Confirmation 00-0000000, order 1234567890"
+                }),
+            )
+            .unwrap();
+    }
+    journal.append("receipt.attached",json!({
+        "attachment_id":5,"blob_sha":sha,"entry_id":1,"category":"receipts",
+        "file_name":"letter-00-0000000.txt","mime_type":"text/plain","size_bytes":bytes.len(),
+        "description":"Confirmation 00-0000000, order 1234567890"
+    })).unwrap();
+    journal
+        .append(
+            "attachment.annotated",
+            json!({
+                "attachment_id":3,
+                "fields":{"receipt_number":321,"payee":"Office 000-00-0000","amount":"100000000.00",
+                          "source":"Source 000000000","reimbursable_to":"Member 00-0000000"},
+                "note":"See 000-00-0000"
+            }),
+        )
+        .unwrap();
+    journal
+        .append(
+            "attachment.withdrawn",
+            json!({"attachment_id":4,"reason":"Old 000-00-0000"}),
+        )
+        .unwrap();
+    drop(journal);
+    let books = Books::placed("p6-old-labels", &dir);
+    let before = books.journal_raw();
+    assert!(String::from_utf8_lossy(&before).contains("Confirmation 00-0000000"));
+    for round in 0..2 {
+        if round > 0 {
+            books.restart();
+        }
+        let mut w = books.session("reader");
+        for (tool, args) in [
+            ("books.list_receipts", json!({"include_withdrawn":true})),
+            ("books.find_attachment", json!({"sha256":sha})),
+            ("books.find_attachment", json!({"receipt_number":321})),
+            ("books.get_receipt", json!({"attachment_id":3})),
+            (
+                "books.get_receipt",
+                json!({"attachment_id":3,"view":"bytes"}),
+            ),
+            (
+                "books.attachments",
+                json!({"subject":{"kind":"entry","id":1}}),
+            ),
+            ("books.get_entry", json!({"entry_id":1})),
+            ("books.show", json!({"attachment_id":3})),
+            ("books.journal_history", json!({})),
+        ] {
+            let bytes_requested = args["view"] == "bytes";
+            let reply = w.call(tool, args);
+            let out = answer_of(&reply).unwrap();
+            let wire = reply.to_string();
+            for original in ["00-0000000", "000-00-0000", "Source 000000000"] {
+                assert!(
+                    !wire.contains(original),
+                    "{tool} repeated a legacy identifier"
+                );
+            }
+            if tool == "books.journal_history" {
+                continue;
+            }
+            if !matches!(tool, "books.get_entry" | "books.show") {
+                assert!(
+                    wire.contains("Confirmation ••-•••0000, order 1234567890"),
+                    "{tool}"
+                );
+            }
+            assert!(wire.contains("letter-••-•••0000.txt"), "{tool}");
+            if tool == "books.list_receipts" {
+                assert!(wire.contains("123456789.txt") && wire.contains("Old •••-••-0000"));
+            }
+            if tool == "books.get_receipt" {
+                assert_eq!(out["annotation"]["amount"], "100000000.00");
+                assert_eq!(out["annotation"]["source"], "Source •••••0000");
+                assert_eq!(out["sha256"], sha);
+                assert_eq!(out["file"].is_object(), bytes_requested);
+                if bytes_requested {
+                    assert_eq!(w.fetch(&out["file"]), bytes);
+                }
+            }
+        }
+        assert_eq!(before, books.journal_raw());
+    }
+}
+
+/// The company can file its own formation papers (WB-partner-7).
+/// Reading the label also returns a text preview on *every* view.
+#[test]
+fn receipt_text_masks_printed_ids_before_truncating_but_keeps_the_original() {
+    let books = Books::with("p6-own-ein", "USD", Some(SETTINGS));
+    let mut w = books.session("evidence");
+    let entry = a_draft(&mut w);
+    answer_of(&w.call(
+        "books.set_setting",
+        json!({
+            "changes":[{"key":"company.ein","value":"00-0000000"}],
+            "decided_by":"Test Owner"
+        }),
+    ))
+    .unwrap();
+    for pad in [0, 8192 - 8, 65536] {
+        let evidence = format!(
+            "{} EIN 00-0000000. Invoice 123456789. Total 100000000.00.",
+            "x".repeat(pad)
+        );
+        let id = file(&mut w, entry, evidence.as_bytes(), "plan.txt", "text/plain");
+        let before = books.journal_raw();
+        for view in ["meta", "bytes", "text"] {
+            let reply = w.call("books.get_receipt", json!({"attachment_id":id,"view":view}));
+            let out = answer_of(&reply).unwrap();
+            assert!(!reply.to_string().contains("EIN 00-"), "{view}, pad {pad}");
+            if view == "bytes" {
+                assert_eq!(w.fetch(&out["file"]), evidence.as_bytes());
+            }
+            if view == "text" {
+                let text = if let Some(text) = out["text"].as_str() {
+                    text.to_owned()
+                } else {
+                    String::from_utf8(w.fetch(&out["file"])).unwrap()
+                };
+                assert!(
+                    text.ends_with("EIN ••-•••0000. Invoice 123456789. Total 100000000.00."),
+                    "{pad}"
+                );
+            }
+        }
+        let resource = w.rpc(
+            "resources/read",
+            json!({"uri":format!("books://attachments/{id}")}),
+        );
+        let preview = resource["result"]["contents"][0]["text"].as_str().unwrap();
+        assert!(!preview.contains("EIN 00-"));
+        assert_eq!(books.journal_raw(), before);
+    }
+}
+
 /// Plan P6 step 3: the default answer is what the file is, the first 8 KiB
 /// of its text and its pages; never its bytes, and small enough to read.
 #[test]

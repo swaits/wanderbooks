@@ -156,7 +156,7 @@ fn preview_receipts(store: &Store, entry_id: u64) -> Result<Vec<PreviewReceipt>,
         .into_iter()
         .map(|a| PreviewReceipt {
             attachment_id: a.id,
-            file_name: a.file_name,
+            file_name: visible_reference(&a.file_name),
             sha256: a.blob_sha,
         })
         .collect())

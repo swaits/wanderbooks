@@ -465,7 +465,7 @@ impl BooksServer {
     #[tool(
         name = "books.get_receipt",
         title = "Get a receipt",
-        description = "A receipt or document: what it is, what it is linked to, its first 8 KiB of text and its pages. view text gives the whole extracted text (past 64 KiB as a handed-over text file); view page_image with page (1 is the first) gives one page as a PNG, handed over (D-46, D-15: no OCR). view bytes hands over the file itself. Text first; a page picture only when the text is empty or wrong; never read a file's bytes into your context.",
+        description = "A receipt or document: what it is, what it is linked to, its first 8 KiB of text and its pages. view text gives the whole extracted text (past 64 KiB as a handed-over text file); view page_image with page (1 is the first) gives one page as a PNG, handed over (D-46, D-15: no OCR). Names and extracted text mask printed tax IDs. Page images and view bytes show the original. Text first; a page picture only when the text is empty or wrong; never read a file's bytes into your context.",
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     pub(super) async fn get_receipt(
@@ -489,7 +489,14 @@ impl BooksServer {
             .map_or("not_extracted", |x| x.status.key())
             .to_string();
         let annotation = store.ledger().annotation(meta.id).cloned();
-        let full_text = store.extraction_text(meta.id).map_err(|e| e.to_string())?;
+        // WB-partner-7 permits the company's own EIN in a filed document.
+        // Mask printed groups before any preview cut can hide the end of
+        // one. Keep bare reference numbers and the stored evidence intact.
+        let full_text = store
+            .extraction_text(meta.id)
+            .map_err(|e| e.to_string())?
+            .as_deref()
+            .map(visible_reference);
         let book = book_name(&store);
         // Handed over, read hash-verified (D-46): never its bytes here.
         let mut file = None;

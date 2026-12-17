@@ -214,6 +214,11 @@ and gives company records four more homes (`notices`, `correspondence`,
 `plans`, `history`, D-20). Rules.md BS-ledger-12 states it; `docs/testing.md`'s P6
 section lists its tests and the P12 mutation targets.
 
+MCP reads mask tax ID shapes on older attachment labels and printed
+groups in extracted text before truncation (WB-partner-15). The wire
+tests in `ledger-cli/tests/evidence.rs` check the label after restart,
+the numeric fields, the original download, its hash and the journal.
+
 ### P4: drafts, the evidence gate, the preview digest (2026-10-29)
 
 Three new rows, none above changed status, and the floor stands.

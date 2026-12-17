@@ -658,12 +658,7 @@ impl BooksServer {
                 what,
             )
         } else if let Some(id) = p.attachment_id {
-            let a = store
-                .list_attachments(None)
-                .map_err(|e| e.to_string())?
-                .into_iter()
-                .find(|a| a.id == id)
-                .ok_or_else(|| format!("unknown attachment {id}"))?;
+            let a = find_attachment(&store, id)?;
             (
                 ViewerTarget::Document { attachment_id: id },
                 format!("document {id}, {}", a.file_name),

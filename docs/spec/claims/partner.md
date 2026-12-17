@@ -423,7 +423,13 @@ never repeats the number.
 
 Books that already hold such a line are never rewritten and always open;
 `books.audit` names the journal line and the field in a `tax_id_in_journal`
-warning, and never the number.
+warning, and never the number. When a tool returns an attachment it masks
+old descriptions, withdrawal reasons and annotation text as free text.
+It treats file names, instrument references and the document's extracted
+text as references, masking printed groups before cutting any preview.
+A printed company EIN allowed in a filed document by WB-partner-7 can
+still appear in the original file or in a page image. The stored extraction,
+hash, evidence and journal are unchanged.
 
 **Enforced:** `settings::holds_printed_tin`, `settings::mask_printed_tins`,
 `settings::holds_printed_tin_in_reference`,
@@ -438,6 +444,7 @@ warning, and never the number.
 `Ledger::create_period`, `Ledger::annotate_attachment`,
 `Ledger::check_no_party_reason`, `Ledger::renumber_account`,
 `Ledger::set_asset_tag`, `Ledger::set_asset_serial`; `ledger-mcp` `text_fields`,
+`attachment_labels`, `annotation_out`, `visible_reference`, `books.get_receipt`,
 `books.import_bank_csv`, `books.import_chart_csv`; `ledger-import`
 `parse_bank_csv_masked`, `parse_chart_csv`; `ledger-store`
 `integrity_findings`, `Store::attach_receipt`, `Store::file_document`,
@@ -460,6 +467,7 @@ an earlier version took opens and is named by the audit) and
 `tests/free_text_old_books.rs` (an old asset still depreciates and is
 disposed of, the lines hold the masked form, the audit reads a reference as
 one and a phone as a phone); `ledger-cli`
+`tests/evidence.rs` (historical labels and printed IDs before a preview cut),
 `tests/tin_in_text.rs` (through the real server: a refusal writes nothing,
 a reference is kept, a phone is kept, a bank file is masked, a chart file is
 refused).

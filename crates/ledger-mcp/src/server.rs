@@ -339,7 +339,11 @@ impl SharedStore {
             return Ok(None);
         };
         let bytes = store.attachment_bytes(id).map_err(|e| e.to_string())?;
-        Ok(Some((meta.file_name, meta.mime_type, bytes)))
+        Ok(Some((
+            visible_reference(&meta.file_name),
+            meta.mime_type,
+            bytes,
+        )))
     }
 
     /// Whether it stopped taking requests (INVARIANT 2).

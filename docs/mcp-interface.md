@@ -2129,7 +2129,13 @@ and no control or invisible (Unicode format) characters; a MIME type
   (no bytes), each with `withdrawn` / `withdrawn_reason` and `links` (every
   subject it is linked to, its filing entry first). Withdrawn attachments
   are omitted unless `include_withdrawn` is true. `entry_id` lists the
-  files filed on the entry and linked to it.
+  files filed on the entry and linked to it. Even on older books the
+  server masks tax ID shapes in descriptions, withdrawal reasons and
+  annotation notes. File names and extracted text mask printed SSN and
+  EIN groups while keeping bare nine-digit references. This applies to
+  previews, resources and text downloads. **The original file and images
+  of its pages can still show those numbers.** The file hash identifies
+  the original bytes.
 - `books.get_receipt { attachment_id, view?: "meta" | "text" |
   "page_image" | "bytes", page?, max_px? }` → `{ attachment_id, sha256,
   entry_id?, category, file_name, mime_type, size_bytes, description?,

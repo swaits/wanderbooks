@@ -259,73 +259,57 @@ _kani set:
     fi
     if [ "{{set}}" = slow ]; then names=$(picked <(echo "$slow")); else names=$(picked <(comm -23 <(echo "$bare") <(echo "$slow"))); fi
     logs=$(mktemp -d)
-    # What each run must show: every harness asked for verified, and no
-    # cover unsatisfiable (a vacuous proof).
-    checked() { # log, count
-        if ! grep -qE "^Complete - $2 successfully verified harnesses, 0 failures, $2 total" "$1"; then
-            echo "Kani: expected $2 harness(es) verified, see $1" >&2
-            return 1
-        fi
-        if grep -E "\*\* [0-9]+ of [0-9]+ cover properties satisfied" "$1" |
-            awk '{ if ($2 != $4) bad = 1 } END { exit !bad }'; then
-            echo "Kani: an unsatisfiable cover; some proof is vacuous ($1)" >&2
-            return 1
-        fi
-    }
-    cd crates/ledger-core
-    # Capped (timeout 1800, 12 GB each): a harness that blows up should
-    # fail, not eat the machine.
-    ulimit -v 12000000
+    # Compile once per set. Independent cargo processes locked each
+    # other out of the same build directory inside their proof timeouts.
+    jobs=$(nproc)
+    count=$(wc -l <<<"$names")
+    log="$logs/{{set}}.log"
+    args=()
+    for h in $names; do args+=(--harness "$h"); done
     if [ "{{set}}" = fast ]; then
-        args=()
-        for h in $names; do args+=(--harness "$h"); done
-        # Two caps, both in seconds. KANI_HARNESS_CAP is one harness's:
-        # Kani stops that harness and carries on with the rest.
-        # KANI_FAST_CAP is the whole set's: on a machine busy with other
-        # builds the set needs more than its 30 minutes, and until
-        # 2026-11-09 it was cut off there with exit 124 and nothing named.
-        # Either way the harnesses that failed and the ones that never
-        # finished are listed below.
-        status=0
-        timeout "${KANI_FAST_CAP:-1800}" cargo kani -j "$(nproc)" --output-format terse --exact \
-            -Z unstable-options --harness-timeout "${KANI_HARNESS_CAP:-900}s" "${args[@]}" |
-            tee "$logs/fast.log" || status=$?
-        if [ "$status" != 0 ] || ! checked "$logs/fast.log" "$(wc -l <<<"$names")"; then
-            # With -j Kani prints a harness's whole block when it ends:
-            # "Checking harness <name>..." down to its "VERIFICATION:-" line.
-            awk -v cap="${KANI_HARNESS_CAP:-900}" '
-                NR == FNR { asked[$1] = 1; next }
-                match($0, /Checking harness [^ ]+\.\.\./) { h = substr($0, RSTART + 17, RLENGTH - 20); next }
-                /VERIFICATION:- / && h != "" { ended[h] = 1; if ($0 !~ /VERIFICATION:- SUCCESSFUL/) failed[h] = 1; last = h; h = ""; next }
-                /CBMC timed out/ && last != "" { timed[last] = 1 }
-                END {
-                    for (n in asked) {
-                        if (n in timed) print "Kani: ran past its " cap " s (KANI_HARNESS_CAP): " n
-                        else if (n in failed) print "Kani: FAILED: " n
-                        else if (!(n in ended)) print "Kani: not finished: " n
-                    }
-                }' <(printf '%s\n' $names) "$logs/fast.log" | sort >&2
-            if [ "$status" = 124 ]; then
-                echo "Kani: the fast set was cut off at ${KANI_FAST_CAP:-1800} s; on a busy machine give it longer (KANI_FAST_CAP=7200 just prove)" >&2
-            fi
-            echo "Kani (fast): not verified (exit $status), see $logs/fast.log" >&2
-            exit 1
-        fi
+        per_harness=${KANI_HARNESS_CAP:-900}
+        cap=${KANI_FAST_CAP:-1800}
     else
-        cargo kani --only-codegen --output-format terse
-        failed=0
-        for h in $names; do
-            log=${h##*::}
-            while [ "$(jobs -rp | wc -l)" -ge "$(nproc)" ]; do wait -n || failed=1; done
-            ( start=$(date +%s)
-              timeout 1800 cargo kani --output-format terse --exact --harness "$h" > "$logs/$log.log" 2>&1 &&
-                  checked "$logs/$log.log" 1 &&
-                  echo "Kani: $log verified in $(( $(date +%s) - start )) s" ||
-                  { echo "Kani: $log failed or ran past 1800 s ($logs/$log.log)" >&2; exit 1; } ) &
-        done
-        while [ "$(jobs -rp | wc -l)" -gt 0 ]; do wait -n || failed=1; done
-        wait || failed=1
-        [ "$failed" = 0 ] || exit 1
+        # The solver always has a per-harness limit. Bound the whole
+        # invocation too, at 30 minutes per wave on this machine.
+        per_harness=1800
+        cap=$((1800 * ((count + jobs - 1) / jobs)))
+    fi
+    cd crates/ledger-core
+    ulimit -v 12000000
+    status=0
+    timeout "$cap" cargo kani -j "$jobs" --output-format terse --exact \
+        -Z unstable-options --harness-timeout "${per_harness}s" "${args[@]}" |
+        tee "$log" || status=$?
+
+    # A total alone could count a different proof in place of one asked
+    # for. Also check each fully qualified name and every cover.
+    if [ "$status" != 0 ] ||
+        ! grep -qE "^Complete - $count successfully verified harnesses, 0 failures, $count total" "$log" ||
+        ! diff -u <(printf '%s\n' "$names" | sort) <(sed -nE 's/^.*Checking harness ([[:alnum:]_:]+)\.\.\.$/\1/p' "$log" | sort) ||
+        ! awk '/\*\* [0-9]+ of [0-9]+ cover properties satisfied/ && $2 != $4 {
+            print "Kani: unsatisfied cover: " $0 > "/dev/stderr"; bad=1
+        } END { exit bad }' "$log"; then
+        # Kani interleaves the starts of parallel checks. Each result
+        # begins with the thread number of the corresponding start.
+        awk -v cap="$per_harness" '
+            NR == FNR { asked[$1] = 1; next }
+            /^Thread [0-9]+:/ { thread = $2 }
+            match($0, /Checking harness [^ ]+\.\.\./) { running[thread] = substr($0, RSTART + 17, RLENGTH - 20); next }
+            /VERIFICATION:- / { h = running[thread]; ended[h] = 1; if ($0 !~ /VERIFICATION:- SUCCESSFUL/) failed[h] = 1; next }
+            /CBMC timed out/ { timed[running[thread]] = 1 }
+            END {
+                for (n in asked) {
+                    if (n in timed) print "Kani: ran past its " cap " s: " n
+                    else if (n in failed) print "Kani: FAILED: " n
+                    else if (!(n in ended)) print "Kani: not finished: " n
+                }
+            }' <(printf '%s\n' $names) "$log" | sort >&2
+        if [ "$status" = 124 ]; then
+            echo "Kani: the {{set}} set was cut off at $cap s" >&2
+        fi
+        echo "Kani ({{set}}): not verified (exit $status), see $log" >&2
+        exit 1
     fi
     rm -rf "$logs"
     echo "Kani ({{set}}): $(wc -l <<<"$names") harnesses verified"

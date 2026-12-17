@@ -1402,8 +1402,12 @@ depends on anything beyond Lean's standard axioms (`propext`,
 at Bookspec `b808e583f` checked 271 theorems and 98 fast and 10 slow
 Kani harnesses. An occurrence of `sorryAx` fails the audit. `just prove-slow`
 runs the slow harnesses, `$(nproc)` at a time, each under its own
-30-minute timeout. Both fail if a harness they ask for isn't verified (the
-count is checked), if any cover is unsatisfiable (a vacuous proof), or if
+30-minute timeout. The whole slow run also has a 30-minute limit per
+wave of parallel checks. Each set compiles once. Ten concurrent Cargo
+processes used to compete for one build directory, costing the
+deductible-amount check 221 seconds of its timeout before verification.
+Both recipes compare the fully qualified harness names as well as the
+verified count. They fail if any cover is unsatisfiable (a vacuous proof), or if
 `kani_slow` names a harness `src/proofs/` doesn't have; a new harness
 runs in `prove` until it is listed as slow. `just prove-list` prints every
 harness with its module path and the set it runs in, resolving the slow

@@ -2486,12 +2486,28 @@ posting.
   (`repeated_source_row`), opposite-direction overlaps
   (`opposite_direction_overlap`), equal-length competing rule ties
   (`ambiguous_rule`), closed periods (`closed_period`), self-offsets, blank
-  descriptions, suspected inverted credit-card signs, and reversed 4-column
-  split headers, with `source_row`, plain-English explanation, category
+  descriptions, unanswered signs of a signed column into a liability, and
+  reversed 4-column split headers, with `source_row`, plain-English explanation, category
   source, and exact rehearse-checked `entry_description`. Accepts
   `row_decisions: [{ source_row, action: "import"|"skip",
-  offset_account_code?, description? }]` to resolve flagged rows or override
-  categories/descriptions and recompute `preview_digest`.
+  offset_account_code?, description?, accept_entry_ids? }]` to resolve flagged
+  rows or override categories/descriptions and recompute `preview_digest`.
+  Each flag has `explanation`, `how_to_resolve` and, for a match,
+  `related_entry_id`.
+  - Matches (told in `matching_note`): same account and exact amount, against
+    drafts and posted entries not reversed. Same date and side with any
+    description; within 3 days either side with a similar description; within
+    10 days with the same description, unless the entry is exactly another row
+    of the file. Opposite side only on the same date with a similar
+    description. Closest first; identical rows take one entry each and all
+    answer for any left over. Ten unaccepted matches are listed per row, then
+    `more_matches` counts the rest.
+  - A kept row's matches are resolved only by `accept_entry_ids` naming each
+    one. An id that is not a current match blocks
+    (`accepted_entry_not_matched`). `"skip"` takes no ids.
+  - A signed amount column into a liability account always needs
+    `positive_purchases`, true or false (`possible_inverted_card_signs`),
+    however the signs balance, in plain calls too. Split columns don't.
 - `books.import_bank_csv { upload_id, bank_account_code,
   default_offset_code, rules?, date_order?, source_attachment_id?,
   columns?, positive_purchases?, row_decisions?, preview_digest? }` →
@@ -2508,11 +2524,13 @@ posting.
   preview with `stale_preview`. Preview again with `books.preview_bank_csv`.
   Passing `columns`, `positive_purchases`, `row_decisions` or `preview_digest`
   requires a matching recomputed digest. Each occurrence of an identical
-  bank row can match one standing ledger line. Additional source rows
-  are flagged separately and may be kept with explicit `action: "import"`. `rules` maps description
+  bank row is paired with one standing ledger line. Additional source rows
+  are flagged separately and may be kept with explicit `action: "import"`.
+  `rules` maps description
   substrings (ignoring case; the longest match wins) to account codes,
   else `default_offset_code`. `source_attachment_id` (the export as filed,
-  category `import_source`) is checked before any draft and linked to the
+  category `import_source`) is checked before any draft (current, that
+  category, and the upload's own SHA-256) and linked to the
   bank account (`source_linked`; false when it was already), never to the
   drafts: a bank export is not a receipt. A bank's description is not typed
   by a person and often carries a nine-digit reference, so the file is not

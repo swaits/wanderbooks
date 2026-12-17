@@ -1360,6 +1360,12 @@ pub struct BankCsvRowDecisionIn {
     /// and refused if it looks like a tax id).
     #[serde(default)]
     pub description: Option<String>,
+    /// To import a row that matches existing entries: the id of every entry
+    /// flagged on it (`related_entry_id`), each compared and found to be a
+    /// separate transaction. Nothing else on the decision accepts a match.
+    /// Not allowed with `"skip"`.
+    #[serde(default)]
+    pub accept_entry_ids: Vec<u64>,
 }
 
 /// Parameters for `books.preview_bank_csv`. Read-only: never consumes the
@@ -1390,14 +1396,16 @@ pub struct PreviewBankCsvParams {
     pub columns: Option<BankCsvColumnsIn>,
     /// Explicit sign convention for single-amount CSVs: `true` inverts positive
     /// purchases to money out and negative payments/refunds to money in;
-    /// `false` confirms negative is money out. Refused on split columns.
+    /// `false` confirms negative is money out. Required for a signed amount
+    /// column into a liability account. `true` is refused on split columns.
     #[serde(default)]
     pub positive_purchases: Option<bool>,
     /// Explicit per-row import/skip and category/description override decisions.
     #[serde(default)]
     pub row_decisions: Vec<BankCsvRowDecisionIn>,
-    /// Optional filed `import_source` attachment id to validate (preview does
-    /// not link it).
+    /// Optional attachment id of this same file, filed as `import_source`:
+    /// refused when withdrawn, of another category, or of other bytes
+    /// (preview does not link it).
     #[serde(default)]
     pub source_attachment_id: Option<u64>,
 }
@@ -1426,8 +1434,8 @@ pub struct ImportBankCsvParams {
     /// "month_first" (mm/dd/yyyy, US banks) or "day_first" (dd/mm/yyyy).
     #[serde(default)]
     pub date_order: Option<String>,
-    /// The CSV as filed (`books.file_document` category import_source, or
-    /// any stored attachment): linked to the bank account imported into,
+    /// The CSV as filed (`books.file_document` category import_source). It
+    /// must be current and the same bytes as the upload. It is linked to the bank account imported into,
     /// so the import traces to its source. Never linked to the drafts: a
     /// bank export is not a receipt.
     #[serde(default)]
@@ -1436,8 +1444,9 @@ pub struct ImportBankCsvParams {
     /// `books.preview_bank_csv`).
     #[serde(default)]
     pub columns: Option<BankCsvColumnsIn>,
-    /// Explicit positive-purchases inversion for single-amount CSVs
-    /// (requires `preview_digest` from `books.preview_bank_csv`).
+    /// Whether a single amount column writes purchases as positive. Required,
+    /// true or false, when the account is a liability (requires
+    /// `preview_digest` from `books.preview_bank_csv`).
     #[serde(default)]
     pub positive_purchases: Option<bool>,
     /// Explicit per-row import/skip and override decisions keyed by `source_row`
@@ -1453,7 +1462,7 @@ pub struct ImportBankCsvParams {
 }
 
 /// One competing rule pattern when two equal-length rules disagree.
-#[derive(Debug, Serialize, JsonSchema)]
+#[derive(Debug, Clone, Serialize, JsonSchema)]
 pub struct CompetingRuleOut {
     /// Matching rule pattern (masked if it looks like a tax id).
     pub pattern: String,
@@ -1462,19 +1471,22 @@ pub struct CompetingRuleOut {
 }
 
 /// One overlap, ambiguity, or suspicion flag on a row or file.
-#[derive(Debug, Serialize, JsonSchema)]
+#[derive(Debug, Clone, Serialize, JsonSchema)]
 pub struct BankCsvFlagOut {
     /// Machine-readable flag code (e.g. `existing_draft`, `existing_posted`,
     /// `repeated_source_row`, `opposite_direction_overlap`, `ambiguous_rule`,
     /// `closed_period`, `self_offset`, `blank_description`,
+    /// `more_matches`, `accepted_entry_not_matched`,
     /// `possible_inverted_card_signs`, `possible_swapped_split_headers`).
     pub code: String,
     /// Whether this flag blocks a reviewed import until resolved.
     pub blocking: bool,
     /// Whether the current decisions or options have resolved this flag.
     pub resolved: bool,
-    /// Plain-English explanation of what was found and how to resolve it.
+    /// Plain-English explanation of what was found.
     pub explanation: String,
+    /// What to check, and the argument that records each possible answer.
+    pub how_to_resolve: String,
     /// Related existing entry id, when overlapping a draft or posted entry.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub related_entry_id: Option<u64>,
@@ -1579,7 +1591,7 @@ pub struct BankCsvSummaryOut {
 }
 
 /// One planned transaction row returned by `books.preview_bank_csv`.
-#[derive(Debug, Serialize, JsonSchema)]
+#[derive(Debug, Clone, Serialize, JsonSchema)]
 pub struct BankCsvPreviewRowOut {
     /// 1-based line number in the CSV file.
     pub source_row: u64,
@@ -1648,6 +1660,8 @@ pub struct PreviewBankCsvOut {
     /// File-level flags (e.g. suspected inverted credit-card signs).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub file_flags: Vec<BankCsvFlagOut>,
+    /// How rows are matched to existing entries, and what that can miss.
+    pub matching_note: String,
     /// Planned rows in file order.
     pub rows: Vec<BankCsvPreviewRowOut>,
     /// The source attachment id, if given.

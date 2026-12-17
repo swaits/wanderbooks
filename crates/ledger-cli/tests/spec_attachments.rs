@@ -1308,12 +1308,12 @@ fn the_cpa_package_carries_receipts_linked_to_entries() {
 fn a_bank_import_links_its_source_to_the_account_not_the_drafts() {
     let mut m = books("import-source");
     let csv = "Date,Description,Amount\n2026-03-05,Coffee,-4.50\n2026-03-06,Refund,10.00\n";
-    let src = m.doc("import_source", csv.as_bytes(), json!([]));
-    let gone = m.doc("import_source", b"old", json!([]));
+    let gone = m.doc("import_source", csv.as_bytes(), json!([]));
     m.ok(
         "books.withdraw_attachment",
         json!({"attachment_id": gone, "reason": "superseded"}),
     );
+    let src = m.doc("import_source", csv.as_bytes(), json!([]));
     let args = |upload: &str, source: u64| {
         json!({"upload_id": upload, "bank_account_code": "1000", "default_offset_code": "6999",
                "source_attachment_id": source})
@@ -1340,7 +1340,17 @@ fn a_bank_import_links_its_source_to_the_account_not_the_drafts() {
     // Linked already: imported again, not linked twice.
     let up = m.upload(csv.as_bytes(), "bank.csv", "text/csv", "import");
     m.refuse("books.import_bank_csv", args(&up, src));
-    let keep = json!([{"source_row":2,"action":"import"},{"source_row":3,"action":"import"}]);
+    // Kept on purpose: each row names the draft it was compared with.
+    let ids: Vec<u64> = out["imported"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["entry_id"].as_u64().unwrap())
+        .collect();
+    let keep = json!([
+        {"source_row": 2, "action": "import", "accept_entry_ids": [ids[0]]},
+        {"source_row": 3, "action": "import", "accept_entry_ids": [ids[1]]},
+    ]);
     let mut again_args = args(&up, src);
     again_args["row_decisions"] = keep.clone();
     let preview = m.ok("books.preview_bank_csv", again_args.clone());
@@ -1348,7 +1358,13 @@ fn a_bank_import_links_its_source_to_the_account_not_the_drafts() {
     let again = m.ok("books.import_bank_csv", again_args);
     assert_eq!(again["source_linked"], false);
     assert_eq!(m.count("attachment.linked"), 1);
-    // Without a source, as before.
+    // Without a source, as before. The drafts just kept are matches too.
+    let keep = json!([
+        {"source_row": 2, "action": "import",
+         "accept_entry_ids": [ids[0], again["imported"][0]["entry_id"]]},
+        {"source_row": 3, "action": "import",
+         "accept_entry_ids": [ids[1], again["imported"][1]["entry_id"]]},
+    ]);
     let up = m.upload(csv.as_bytes(), "bank.csv", "text/csv", "import");
     let mut plain_args = json!({"upload_id": up, "bank_account_code": "1000", "default_offset_code": "6999", "row_decisions":keep});
     let preview = m.ok("books.preview_bank_csv", plain_args.clone());

@@ -504,9 +504,28 @@ fn a_repeat_of_a_call_whose_answer_was_too_long_is_told_it_was_done() {
         csv.push_str(&format!("2026-01-02,Row {n},-1.{:02}\n", n % 100));
     }
     let up = w.upload(csv.as_bytes(), "bank.csv", "text/csv", "import");
-    let args = json!({"upload_id": up, "bank_account_code": "1000",
-                      "default_offset_code": "6000", "request_key": "key-long-answer1"});
+    let mut args = json!({"upload_id": up, "bank_account_code": "1000",
+                          "default_offset_code": "6000"});
+    // Both workers retry the same reviewed statement. The review itself
+    // never spends the upload or writes a call frame.
     let before = lines(&books).len();
+    let mut query = args.clone();
+    let mut seen = 0;
+    loop {
+        let page = answer_of(&w.call("books.preview_bank_csv", query.clone())).unwrap();
+        seen += page["rows"].as_array().unwrap().len();
+        assert!(seen <= rows);
+        if let Some(cursor) = page["page"]["next_cursor"].as_str() {
+            query["cursor"] = json!(cursor);
+        } else {
+            assert_eq!(page["ready_to_import"], true);
+            args["preview_digest"] = json!(page["preview_digest"].as_str().unwrap());
+            break;
+        }
+    }
+    assert_eq!(seen, rows);
+    assert_eq!(lines(&books).len(), before);
+    args["request_key"] = json!("key-long-answer1");
     let (home, id) = (&books.home, books.id.clone());
     let (first, second) = std::thread::scope(|scope| {
         let original = scope.spawn(|| {

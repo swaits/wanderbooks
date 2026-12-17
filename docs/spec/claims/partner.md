@@ -425,11 +425,14 @@ Books that already hold such a line are never rewritten and always open;
 `books.audit` names the journal line and the field in a `tax_id_in_journal`
 warning, and never the number. When a tool returns an attachment it masks
 old descriptions, withdrawal reasons and annotation text as free text.
-It treats file names, instrument references and the document's extracted
-text as references, masking printed groups before cutting any preview.
-A printed company EIN allowed in a filed document by WB-partner-7 can
-still appear in the original file or in a page image. The stored extraction,
-hash, evidence and journal are unchanged.
+File names (including failed extractions in Needs attention) and
+instrument references keep the reference rule. Document text uses
+the narrower scan from WB-partner-7 and WB-partner-8. It masks SSN
+and EIN groups joined by hyphens or commas before cutting a preview.
+It keeps adjacent dates and amounts in separate columns. The company's
+own EIN is masked in that text too, although the original file and page
+images can still show it. The stored extraction, hash, evidence and
+journal are unchanged.
 
 **Enforced:** `settings::holds_printed_tin`, `settings::mask_printed_tins`,
 `settings::holds_printed_tin_in_reference`,
@@ -444,7 +447,8 @@ hash, evidence and journal are unchanged.
 `Ledger::create_period`, `Ledger::annotate_attachment`,
 `Ledger::check_no_party_reason`, `Ledger::renumber_account`,
 `Ledger::set_asset_tag`, `Ledger::set_asset_serial`; `ledger-mcp` `text_fields`,
-`attachment_labels`, `annotation_out`, `visible_reference`, `books.get_receipt`,
+`attachment_labels`, `annotation_out`, `visible_reference`,
+`tin_files::mask_extracted_text`, `books.get_receipt`,
 `books.import_bank_csv`, `books.import_chart_csv`; `ledger-import`
 `parse_bank_csv_masked`, `parse_chart_csv`; `ledger-store`
 `integrity_findings`, `Store::attach_receipt`, `Store::file_document`,

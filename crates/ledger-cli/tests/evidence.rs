@@ -211,6 +211,25 @@ fn historical_attachment_labels_are_masked_on_every_read() {
             json!({"attachment_id":4,"reason":"Old 000-00-0000"}),
         )
         .unwrap();
+    journal
+        .append(
+            "document.filed",
+            json!({
+                "attachment_id":6,"blob_sha":sha,"entry_id":null,"category":"tax",
+                "file_name":"letter-00-0000000.pdf","mime_type":"application/pdf",
+                "size_bytes":bytes.len(),"description":null
+            }),
+        )
+        .unwrap();
+    journal
+        .append(
+            "attachment.text_extracted",
+            json!({
+                "attachment_id":6,"text_sha256":null,"extractor":"wanderbooks",
+                "version":"0.1.0","pages":0,"status":"failed"
+            }),
+        )
+        .unwrap();
     drop(journal);
     let books = Books::placed("p6-old-labels", &dir);
     let before = books.journal_raw();
@@ -235,6 +254,7 @@ fn historical_attachment_labels_are_masked_on_every_read() {
             ),
             ("books.get_entry", json!({"entry_id":1})),
             ("books.show", json!({"attachment_id":3})),
+            ("books.start", json!({})),
             ("books.journal_history", json!({})),
         ] {
             let bytes_requested = args["view"] == "bytes";
@@ -246,6 +266,10 @@ fn historical_attachment_labels_are_masked_on_every_read() {
                     !wire.contains(original),
                     "{tool} repeated a legacy identifier"
                 );
+            }
+            if tool == "books.start" {
+                assert!(wire.contains("letter-••-•••0000.pdf"));
+                continue;
             }
             if tool == "books.journal_history" {
                 continue;
@@ -289,9 +313,10 @@ fn receipt_text_masks_printed_ids_before_truncating_but_keeps_the_original() {
         }),
     ))
     .unwrap();
+    let figures = "Jan 15 1234567.89\nQty 100 25 1200\nLine 10\n2500000.00\nQty 100\t25\t1200\nInvoice 123456789. Total 100000000.00.";
     for pad in [0, 8192 - 8, 65536] {
         let evidence = format!(
-            "{} EIN 00-0000000. Invoice 123456789. Total 100000000.00.",
+            "{} EIN 00-0000000 or 00,0000000. {figures}",
             "x".repeat(pad)
         );
         let id = file(&mut w, entry, evidence.as_bytes(), "plan.txt", "text/plain");
@@ -300,6 +325,10 @@ fn receipt_text_masks_printed_ids_before_truncating_but_keeps_the_original() {
             let reply = w.call("books.get_receipt", json!({"attachment_id":id,"view":view}));
             let out = answer_of(&reply).unwrap();
             assert!(!reply.to_string().contains("EIN 00-"), "{view}, pad {pad}");
+            if pad == 0 {
+                assert!(out["text"].as_str().unwrap().ends_with(figures), "{view}");
+            }
+            assert!(!reply.to_string().contains("00,0000000"));
             if view == "bytes" {
                 assert_eq!(w.fetch(&out["file"]), evidence.as_bytes());
             }
@@ -310,7 +339,7 @@ fn receipt_text_masks_printed_ids_before_truncating_but_keeps_the_original() {
                     String::from_utf8(w.fetch(&out["file"])).unwrap()
                 };
                 assert!(
-                    text.ends_with("EIN ••-•••0000. Invoice 123456789. Total 100000000.00."),
+                    text.ends_with(&format!("EIN ••-•••0000 or ••,•••0000. {figures}")),
                     "{pad}"
                 );
             }
@@ -320,7 +349,11 @@ fn receipt_text_masks_printed_ids_before_truncating_but_keeps_the_original() {
             json!({"uri":format!("books://attachments/{id}")}),
         );
         let preview = resource["result"]["contents"][0]["text"].as_str().unwrap();
-        assert!(!preview.contains("EIN 00-"));
+        assert!(!preview.contains("EIN 00-") && !preview.contains("00,0000000"));
+        if pad == 0 {
+            let data: serde_json::Value = serde_json::from_str(preview).unwrap();
+            assert!(data["text"].as_str().unwrap().ends_with(figures));
+        }
         assert_eq!(books.journal_raw(), before);
     }
 }

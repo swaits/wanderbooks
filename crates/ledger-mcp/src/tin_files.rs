@@ -181,7 +181,7 @@ pub fn refuse(
     if holds_held_tin(&text, &tins) {
         return Err(TIN_HELD.to_string());
     }
-    if holds_printed_tin(&text, own_ein) {
+    if printed_tins(&text, own_ein).next().is_some() {
         return Err(TIN_PRINTED.to_string());
     }
     Ok(())
@@ -256,26 +256,51 @@ fn holds_held_tin(text: &[char], tins: &[u32]) -> bool {
     tin_shaped(text).any(|v| tins.binary_search(&v).is_ok())
 }
 
-/// Whether `text` holds a number printed as an SSN (3-2-4 digits joined
-/// by hyphens or commas) or an EIN (2-7 joined by a hyphen or a comma)
-/// is, standing alone: no digit beside it, and no hyphen or dot that a
-/// digit follows on; the company's own EIN printed 2-7 aside
-/// (INVARIANT 3b).
-fn holds_printed_tin(text: &[char], own_ein: Option<u32>) -> bool {
-    let digit = |i: usize| text.get(i).is_some_and(|c| c.is_numeric());
-    let joins_on = |join: usize, digit_at: usize| {
+/// Character ranges printed as an SSN (3-2-4) or EIN (2-7) joined by
+/// hyphens or commas, standing alone. At filing, exempt the company's
+/// own EIN. When showing text, mask it too (WB-partner-7, WB-partner-8).
+fn printed_tins(
+    text: &[char],
+    own_ein: Option<u32>,
+) -> impl Iterator<Item = std::ops::Range<usize>> + '_ {
+    let digit = move |i: usize| text.get(i).is_some_and(|c| c.is_numeric());
+    let joins_on = move |join: usize, digit_at: usize| {
         text.get(join).is_some_and(|c| matches!(c, '-' | '.')) && digit(digit_at)
     };
-    (0..text.len()).any(|at| {
-        let alone_before = at == 0 || !(digit(at - 1) || at >= 2 && joins_on(at - 1, at - 2));
-        alone_before
-            && [&[3, 2, 4][..], &[2, 7][..]].iter().any(|groups| {
-                digits_at(text, at, groups, &['-', ',']).is_some_and(|(value, end)| {
-                    let own = groups.len() == 2 && Some(value) == own_ein;
-                    !(own || digit(end) || joins_on(end, end + 1))
-                })
-            })
+    (0..text.len()).filter_map(move |at| {
+        if !text[at].is_ascii_digit()
+            || (at > 0 && digit(at - 1))
+            || (at >= 2 && joins_on(at - 1, at - 2))
+        {
+            return None;
+        }
+        [&[3, 2, 4][..], &[2, 7][..]].iter().find_map(|groups| {
+            let (value, end) = digits_at(text, at, groups, &['-', ','])?;
+            let own = groups.len() == 2 && Some(value) == own_ein;
+            (!own && !digit(end) && !joins_on(end, end + 1)).then_some(at..end)
+        })
     })
+}
+
+/// A document can put a day and an amount in adjacent columns. Use the
+/// same narrow scan as filing so spaces and line breaks never join them.
+/// Positions in the folded text count characters, preserving the original
+/// punctuation and the last four digits even with multibyte input.
+pub(crate) fn mask_extracted_text(text: String) -> String {
+    let folded: Vec<char> = text.chars().map(fold).collect();
+    let mut spans = printed_tins(&folded, None).peekable();
+    if spans.peek().is_none() {
+        return text;
+    }
+    let mut shown: Vec<char> = text.chars().collect();
+    for span in spans {
+        for c in &mut shown[span.start..span.end - 4] {
+            if fold(*c).is_ascii_digit() {
+                *c = '•';
+            }
+        }
+    }
+    shown.into_iter().collect()
 }
 
 #[cfg(test)]
@@ -458,6 +483,29 @@ mod tests {
                 None,
             )
             .is_ok()
+        );
+    }
+
+    #[test]
+    fn extracted_text_keeps_document_columns_and_masks_each_printed_group() {
+        for line in [
+            "Jan 15 1234567.89",
+            "Qty 100 25 1200",
+            "Line 10\n2500000.00",
+            "Qty 100\t25\t1200",
+            "15,1234567.89",
+            "2026-11-21 0001234",
+            "100000000.00",
+            "Invoice 123456789",
+            "1,234,567.89",
+            "2026-12-02,2500000.00",
+        ] {
+            assert_eq!(mask_extracted_text(line.to_owned()), line);
+        }
+        let input = "2026-12-02,123-45-6789,12.50\n社員 ０１–２３４５６７８ 12,3456789 000,00,0000";
+        assert_eq!(
+            mask_extracted_text(input.to_owned()),
+            "2026-12-02,•••-••-6789,12.50\n社員 ••–•••５６７８ ••,•••6789 •••,••,0000"
         );
     }
 

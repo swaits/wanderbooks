@@ -495,8 +495,7 @@ impl BooksServer {
         let full_text = store
             .extraction_text(meta.id)
             .map_err(|e| e.to_string())?
-            .as_deref()
-            .map(visible_reference);
+            .map(tin_files::mask_extracted_text);
         let book = book_name(&store);
         // Handed over, read hash-verified (D-46): never its bytes here.
         let mut file = None;

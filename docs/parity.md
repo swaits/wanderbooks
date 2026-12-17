@@ -217,7 +217,9 @@ section lists its tests and the P12 mutation targets.
 MCP reads mask tax ID shapes on older attachment labels and printed
 groups in extracted text before truncation (WB-partner-15). The wire
 tests in `ledger-cli/tests/evidence.rs` check the label after restart,
-the numeric fields, the original download, its hash and the journal.
+including a failed PDF in `books.start`, adjacent columns of figures,
+the original download, its hash and the journal. Extraction uses the
+filing scan (WB-partner-8) before any text preview is cut.
 
 ### P4: drafts, the evidence gate, the preview digest (2026-10-29)
 

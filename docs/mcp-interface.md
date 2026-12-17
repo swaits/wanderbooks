@@ -2131,9 +2131,11 @@ and no control or invisible (Unicode format) characters; a MIME type
   are omitted unless `include_withdrawn` is true. `entry_id` lists the
   files filed on the entry and linked to it. Even on older books the
   server masks tax ID shapes in descriptions, withdrawal reasons and
-  annotation notes. File names and extracted text mask printed SSN and
-  EIN groups while keeping bare nine-digit references. This applies to
-  previews, resources and text downloads. **The original file and images
+  annotation notes. File names, including those in Needs attention,
+  keep bare nine-digit references. Extracted text masks SSN and EIN
+  groups joined by hyphens or commas. Dates and amounts separated by
+  whitespace stay distinct. This applies to previews, resources and
+  text downloads. **The original file and images
   of its pages can still show those numbers.** The file hash identifies
   the original bytes.
 - `books.get_receipt { attachment_id, view?: "meta" | "text" |

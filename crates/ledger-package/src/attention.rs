@@ -1355,7 +1355,10 @@ pub fn find_with_entries(
         out.push(Attention {
             severity: Severity::Todo,
             kind: "extraction_failed",
-            title: format!("Couldn't read the text: {}", a.file_name),
+            title: format!(
+                "Couldn't read the text: {}",
+                ledger_core::settings::mask_printed_tins_in_reference(&a.file_name)
+            ),
             detail: format!(
                 "Attachment {} ({}): reading its text failed, so its words are not in the books. A human must read its pages.",
                 a.id, a.category

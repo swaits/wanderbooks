@@ -2564,7 +2564,11 @@ fn bank_import_reads_dates_rules_and_files_whole() {
     // Both patterns match "Coffee beans": the longer wins, every time.
     for _ in 0..5 {
         let up = mcp.csv_upload("Date,Description,Amount\n2026-05-01,Coffee beans 2kg,-30.00\n");
-        let out = mcp.call("books.import_bank_csv", base(&up));
+        let mut reviewed = base(&up);
+        reviewed["row_decisions"] = json!([{"source_row":2, "action":"import"}]);
+        let preview = mcp.call("books.preview_bank_csv", reviewed.clone());
+        reviewed["preview_digest"] = preview["preview_digest"].clone();
+        let out = mcp.call("books.import_bank_csv", reviewed);
         assert_eq!(out["imported"][0]["offset_account"], "6200");
     }
     // A transaction dated in a closed period refuses the file: nothing of

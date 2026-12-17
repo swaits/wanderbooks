@@ -18,7 +18,7 @@
 //!      (`"Bank import — {description}"`).
 //!   4. Reviewed imports (those passing `preview_digest`, `columns`,
 //!      `positive_purchases`, or `row_decisions`) require a matching
-//!      recomputed `preview_digest` and zero unresolved blocking flags;
+//!      recomputed `preview_digest`. Every import requires zero unresolved flags;
 //!      unambiguous legacy 3/4-column calls keep working unchanged.
 //!   5. Legitimate duplicates are never silently discarded: repeated rows or
 //!      overlapping rows are flagged and kept when explicitly marked `import`.
@@ -357,49 +357,35 @@ fn plan_bank_csv(store: &Store, csv: &str, req: &PlanRequest<'_>) -> Result<Bank
     // Collect existing active drafts and non-reversed posted entries touching `bank_id`.
     let base = store.ledger().base_currency();
     let ledger = store.ledger();
-    let reversed_ids: HashSet<ledger_core::EntryId> = ledger
-        .posted_entries()
-        .filter_map(|e| e.reversal_of())
-        .collect();
-
     struct LedgerBankLine<'a> {
         entry_id: u64,
         status: &'static str,
         date: chrono::NaiveDate,
         description: &'a str,
         side: Side,
-        amount: Decimal,
     }
 
-    let mut existing_lines: Vec<LedgerBankLine<'_>> = Vec::new();
-    for e in ledger.drafts() {
+    // Restrict candidate searches to this amount and a seven-day window.
+    // A reversal can itself be reversed. Check the full chain as it stands.
+    let mut existing_lines: BTreeMap<_, Vec<LedgerBankLine<'_>>> = BTreeMap::new();
+    let drafts = ledger.drafts().into_iter().map(|e| (e, "draft"));
+    let posted = ledger
+        .posted_entries()
+        .filter(|e| e.reversal_of().is_none() && ledger.stands_on(e.id(), chrono::NaiveDate::MAX))
+        .map(|e| (e, "posted"));
+    for (e, status) in drafts.chain(posted) {
         for line in e.lines() {
             if line.account == bank.0 && line.amount.currency == base {
-                existing_lines.push(LedgerBankLine {
-                    entry_id: e.id(),
-                    status: "draft",
-                    date: e.date(),
-                    description: e.description(),
-                    side: line.side,
-                    amount: line.amount.amount,
-                });
-            }
-        }
-    }
-    for e in ledger.posted_entries() {
-        if e.reversal_of().is_some() || reversed_ids.contains(&e.id()) {
-            continue;
-        }
-        for line in e.lines() {
-            if line.account == bank.0 && line.amount.currency == base {
-                existing_lines.push(LedgerBankLine {
-                    entry_id: e.id(),
-                    status: "posted",
-                    date: e.date(),
-                    description: e.description(),
-                    side: line.side,
-                    amount: line.amount.amount,
-                });
+                existing_lines
+                    .entry((line.amount.amount, e.date()))
+                    .or_default()
+                    .push(LedgerBankLine {
+                        entry_id: e.id(),
+                        status,
+                        date: e.date(),
+                        description: e.description(),
+                        side: line.side,
+                    });
             }
         }
     }
@@ -462,7 +448,7 @@ fn plan_bank_csv(store: &Store, csv: &str, req: &PlanRequest<'_>) -> Result<Bank
     // Plan each row, detect overlaps/suspicions, and rehearse exact entry descriptions.
     let mut scratch = store.ledger().clone();
     let mut planned_rows: Vec<PlannedRow> = Vec::with_capacity(parsed.rows.len());
-    let mut kept_seen: HashMap<(chrono::NaiveDate, Decimal, String), Vec<u64>> = HashMap::new();
+    let mut seen = HashMap::new();
     let mut overlap_count: usize = 0;
     let mut ambiguous_count: usize = 0;
     let mut unmatched_count: usize = 0;
@@ -527,120 +513,140 @@ fn plan_bank_csv(store: &Store, csv: &str, req: &PlanRequest<'_>) -> Result<Bank
         let mut row_has_overlap = false;
         let mut row_has_ambiguity = false;
 
-        // 1. Check probable overlap against existing drafts and active posted entries.
-        for ex in &existing_lines {
-            if ex.amount != abs_amount {
-                continue;
-            }
+        // Pair the nth occurrence of the same bank transaction with at most
+        // one nth ledger line. Repeats in the source get a separate warning,
+        // even when the first occurrence was explicitly skipped.
+        let key = (row.date, row.amount, normalize_desc(&row.description));
+        let (first, count) = seen.entry(key).or_insert((row.source_row, 0usize));
+        let ordinal = *count;
+        *count += 1;
+        let range = chrono::Days::new(3);
+        let start = row
+            .date
+            .checked_sub_days(range)
+            .unwrap_or(chrono::NaiveDate::MIN);
+        let end = row
+            .date
+            .checked_add_days(range)
+            .unwrap_or(chrono::NaiveDate::MAX);
+        let candidates = || {
+            existing_lines
+                .range((abs_amount, start)..=(abs_amount, end))
+                .flat_map(|(_, lines)| lines)
+        };
+        // Prefer the bank's original description and date to a fuzzy match.
+        // Editing the draft description must not hide a source overlap.
+        let exact = |ex: &&LedgerBankLine<'_>| {
+            ex.date == row.date
+                && normalize_desc(ex.description) == normalize_desc(&row.description)
+        };
+        let mut same = candidates()
+            .filter(|ex| ex.side == bank_side && exact(ex))
+            .chain(candidates().filter(|ex| {
+                ex.side == bank_side
+                    && !exact(ex)
+                    && (ex.date == row.date
+                        || descriptions_similar(ex.description, &row.description))
+            }));
+        if let Some(ex) = same.nth(ordinal) {
             let days_apart = (ex.date - row.date).num_days().abs();
-            let same_desc = descriptions_similar(ex.description, &effective_desc);
-            if ex.side == bank_side {
-                if days_apart == 0 || (days_apart <= 3 && same_desc) {
-                    row_has_overlap = true;
-                    let code = if ex.status == "draft" {
-                        "existing_draft"
-                    } else {
-                        "existing_posted"
-                    };
-                    let resolved = explicit;
-                    let timing = if days_apart == 0 {
-                        format!("same date {}", ex.date)
-                    } else {
-                        format!(
-                            "dated {} ({days_apart} day{} apart, matching description)",
-                            ex.date,
-                            if days_apart == 1 { "" } else { "s" }
-                        )
-                    };
-                    let explanation = format!(
-                        "row {} overlaps existing {} entry #{} on account {} ({timing}, same side and amount {}): decide explicitly with row_decisions (skip or import)",
-                        row.source_row,
-                        ex.status,
-                        ex.entry_id,
-                        bank.1,
-                        money(row.amount)
-                    );
-                    if !resolved {
-                        unresolved_count = unresolved_count.saturating_add(1);
-                        unresolved_summary.push(explanation.clone());
-                    }
-                    flags.push(BankCsvFlagOut {
-                        code: code.into(),
-                        blocking: true,
-                        resolved,
-                        explanation,
-                        related_entry_id: Some(ex.entry_id),
-                        related_entry_status: Some(ex.status.into()),
-                        related_entry_date: Some(ex.date.to_string()),
-                        related_source_rows: Vec::new(),
-                    });
-                }
-            } else if days_apart == 0 && same_desc {
-                row_has_ambiguity = true;
-                let resolved = explicit;
-                let explanation = format!(
-                    "row {} matches existing {} entry #{} on {} for {} with the opposite side (possible sign inversion): check positive_purchases/columns or decide explicitly with row_decisions",
-                    row.source_row,
-                    ex.status,
-                    ex.entry_id,
+            row_has_overlap = true;
+            let code = if ex.status == "draft" {
+                "existing_draft"
+            } else {
+                "existing_posted"
+            };
+            let resolved = explicit;
+            let timing = if days_apart == 0 {
+                format!("same date {}", ex.date)
+            } else {
+                format!(
+                    "dated {} ({days_apart} day{} apart, matching description)",
                     ex.date,
-                    money(abs_amount)
-                );
-                if !resolved {
-                    unresolved_count = unresolved_count.saturating_add(1);
-                    unresolved_summary.push(explanation.clone());
-                }
-                flags.push(BankCsvFlagOut {
-                    code: "opposite_direction_overlap".into(),
-                    blocking: true,
-                    resolved,
-                    explanation,
-                    related_entry_id: Some(ex.entry_id),
-                    related_entry_status: Some(ex.status.into()),
-                    related_entry_date: Some(ex.date.to_string()),
-                    related_source_rows: Vec::new(),
-                });
+                    if days_apart == 1 { "" } else { "s" }
+                )
+            };
+            let explanation = format!(
+                "row {} overlaps existing {} entry #{} on account {} ({timing}, same side and amount {}): decide explicitly with row_decisions (skip or import)",
+                row.source_row,
+                ex.status,
+                ex.entry_id,
+                bank.1,
+                money(row.amount)
+            );
+            if !resolved {
+                unresolved_count = unresolved_count.saturating_add(1);
+                unresolved_summary.push(explanation.clone());
             }
+            flags.push(BankCsvFlagOut {
+                code: code.into(),
+                blocking: true,
+                resolved,
+                explanation,
+                related_entry_id: Some(ex.entry_id),
+                related_entry_status: Some(ex.status.into()),
+                related_entry_date: Some(ex.date.to_string()),
+                related_source_rows: Vec::new(),
+            });
+        }
+        if let Some(ex) = candidates()
+            .filter(|ex| {
+                ex.side != bank_side
+                    && ex.date == row.date
+                    && descriptions_similar(ex.description, &row.description)
+            })
+            .nth(ordinal)
+        {
+            row_has_ambiguity = true;
+            let resolved = explicit;
+            let explanation = format!(
+                "row {} matches existing {} entry #{} on {} for {} with the opposite side (possible sign inversion): check positive_purchases/columns or decide explicitly with row_decisions",
+                row.source_row,
+                ex.status,
+                ex.entry_id,
+                ex.date,
+                money(abs_amount)
+            );
+            if !resolved {
+                unresolved_count = unresolved_count.saturating_add(1);
+                unresolved_summary.push(explanation.clone());
+            }
+            flags.push(BankCsvFlagOut {
+                code: "opposite_direction_overlap".into(),
+                blocking: true,
+                resolved,
+                explanation,
+                related_entry_id: Some(ex.entry_id),
+                related_entry_status: Some(ex.status.into()),
+                related_entry_date: Some(ex.date.to_string()),
+                related_source_rows: Vec::new(),
+            });
         }
 
-        // 2. Check repeated source rows within the CSV (among non-skipped rows).
-        let repeat_key = (row.date, row.amount, normalize_desc(&row.description));
-        if action == RowAction::Import {
-            if let Some(earlier) = kept_seen.get(&repeat_key) {
-                row_has_overlap = true;
-                let resolved = explicit;
-                let rows_text = earlier
-                    .iter()
-                    .map(u64::to_string)
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                let explanation = format!(
-                    "row {} repeats CSV row{} {} (same date {}, amount {}, and description): pass row_decisions action=\"skip\" to omit a duplicate or action=\"import\" to keep a legitimate duplicate",
-                    row.source_row,
-                    if earlier.len() == 1 { "" } else { "s" },
-                    rows_text,
-                    row.date,
-                    money(row.amount)
-                );
-                if !resolved {
-                    unresolved_count = unresolved_count.saturating_add(1);
-                    unresolved_summary.push(explanation.clone());
-                }
-                flags.push(BankCsvFlagOut {
-                    code: "repeated_source_row".into(),
-                    blocking: true,
-                    resolved,
-                    explanation,
-                    related_entry_id: None,
-                    related_entry_status: None,
-                    related_entry_date: None,
-                    related_source_rows: earlier.clone(),
-                });
+        // Cite the first occurrence only, keeping the preview linear in size.
+        if ordinal > 0 {
+            row_has_overlap = true;
+            let resolved = explicit;
+            let explanation = format!(
+                "row {} repeats CSV row {first} (same date {}, amount {}, and description): pass row_decisions action=\"skip\" to omit a duplicate or action=\"import\" to keep a legitimate duplicate",
+                row.source_row,
+                row.date,
+                money(row.amount)
+            );
+            if !resolved {
+                unresolved_count = unresolved_count.saturating_add(1);
+                unresolved_summary.push(explanation.clone());
             }
-            kept_seen
-                .entry(repeat_key)
-                .or_default()
-                .push(row.source_row);
+            flags.push(BankCsvFlagOut {
+                code: "repeated_source_row".into(),
+                blocking: true,
+                resolved,
+                explanation,
+                related_entry_id: None,
+                related_entry_status: None,
+                related_entry_date: None,
+                related_source_rows: vec![*first],
+            });
         }
 
         // 3. Ambiguous rule tie (must be resolved by offset_account_code override or skip).
@@ -911,7 +917,8 @@ fn plan_bank_csv(store: &Store, csv: &str, req: &PlanRequest<'_>) -> Result<Bank
     let digest_payload = serde_json::json!({
         "tool": "books.import_bank_csv",
         "upload_sha256": ledger_store::journal::sha256_hex(csv.as_bytes()),
-        "head_seq": store.head().0,
+        "books_id": store.books_id(),
+        "head": store.head(),
         "settings_seq": store.ledger().settings().last_seq(),
         "bank_account_id": bank.0,
         "bank_account_code": bank.1,
@@ -1116,7 +1123,7 @@ impl BooksServer {
     #[tool(
         name = "books.preview_bank_csv",
         title = "Preview a bank or card CSV import",
-        description = "Read-only preview of a bank or credit-card CSV import: reads the upload without consuming it or creating drafts. Supports QuickBooks 3/4-column layouts or explicit columns (header names or 1-based numbers, signed amount or separate money_out/money_in, extra_columns), date_order, and positive_purchases inversion for cards. Shows exact in/out/net totals, category choices, probable overlaps against drafts, posted entries, and repeated source rows, and returns preview_digest for books.import_bank_csv. Details in books.handbook section files-in-out.",
+        description = "Preview a bank or card CSV without consuming the upload or creating drafts. Give upload_id, bank_account_code (use the liability account for a card) and default_offset_code. Use 3/4 columns or map headers or 1-based positions with columns. Set positive_purchases=true if charges are positive, false if negative. Check directions, in/out/net totals, categories, possible duplicates and repeated rows. Resolve flagged rows with row_decisions and preview again. Use preview_digest with books.import_bank_csv. See books.handbook section files-in-out.",
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn preview_bank_csv(
@@ -1146,7 +1153,7 @@ impl BooksServer {
     #[tool(
         name = "books.import_bank_csv",
         title = "Import a bank CSV as drafts",
-        description = "Import a bank or card CSV as one DRAFT entry per kept transaction, all or none: the bank/card account on one side, a categorized offset on the other. Give upload_id (books.begin_upload purpose import). Use books.preview_bank_csv first to inspect mapping, totals, overlaps, and suspicions; passing columns, positive_purchases, row_decisions, or preview_digest checks the recomputed preview_digest and requires zero unresolved overlaps or suspicions. Standard unambiguous 3/4-column calls keep working. Bank descriptions holding tax-id shapes are masked to the last four digits. Details in books.handbook section files-in-out.",
+        description = "Import a bank or card CSV as one DRAFT entry per kept transaction, all or none: the bank/card account on one side, a categorized offset on the other. Give upload_id (books.begin_upload purpose import). First inspect books.preview_bank_csv and resolve every flag. All imports refuse unresolved flags. Send the same arguments and preview_digest, required with columns, positive_purchases or row_decisions. A preview applies only to the same book and unchanged journal. Bank descriptions holding tax-id shapes are masked to the last four digits. Details in books.handbook section files-in-out.",
         annotations(
             read_only_hint = false,
             destructive_hint = false,
@@ -1193,26 +1200,26 @@ impl BooksServer {
                 }
                 Some(_) => {}
             }
-            if plan.unresolved_count > 0 {
-                let sample: Vec<&str> = plan
-                    .unresolved_summary
-                    .iter()
-                    .take(5)
-                    .map(String::as_str)
-                    .collect();
-                let more = plan.unresolved_summary.len().saturating_sub(sample.len());
-                let tail = if more > 0 {
-                    format!(" (+{more} more)")
-                } else {
-                    String::new()
-                };
-                return Err(format!(
-                    "bank CSV import has {} unresolved overlap/suspicion issue{}: {}{tail}. Review with books.preview_bank_csv and resolve with row_decisions, columns, positive_purchases, or rules",
-                    plan.unresolved_count,
-                    if plan.unresolved_count == 1 { "" } else { "s" },
-                    sample.join("; ")
-                ));
-            }
+        }
+        if plan.unresolved_count > 0 {
+            let sample: Vec<&str> = plan
+                .unresolved_summary
+                .iter()
+                .take(5)
+                .map(String::as_str)
+                .collect();
+            let more = plan.unresolved_summary.len().saturating_sub(sample.len());
+            let tail = if more > 0 {
+                format!(" (+{more} more)")
+            } else {
+                String::new()
+            };
+            return Err(format!(
+                "bank CSV import has {} unresolved overlap/suspicion issue{}: {}{tail}. Review with books.preview_bank_csv and resolve with row_decisions, columns, positive_purchases, or rules",
+                plan.unresolved_count,
+                if plan.unresolved_count == 1 { "" } else { "s" },
+                sample.join("; ")
+            ));
         }
 
         // Check exact rehearsal result for every kept row before consuming upload or writing.

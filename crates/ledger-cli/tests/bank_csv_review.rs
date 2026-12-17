@@ -1108,3 +1108,104 @@ fn scenario_22_permissions_scopes_read_vs_write_tokens() {
         "{err}"
     );
 }
+
+fn standard_csv(w: &mut Wire, csv: &[u8]) -> Value {
+    let up = w.upload(csv, "checking.csv", "text/csv", "import");
+    json!({"upload_id":up,"bank_account_code":"1000","default_offset_code":"6010"})
+}
+
+#[test]
+fn guard_against_legacy_import_bypassing_review() {
+    let (books, mut w) = setup("legacy-check");
+    let csv = b"Date,Description,Amount\n2026-04-07,Coffee,-4.50\n";
+    let one = standard_csv(&mut w, csv);
+    answer_of(&w.call("books.import_bank_csv", one)).unwrap();
+    let another = standard_csv(&mut w, csv);
+    let head = books.journal_raw();
+    let refusal = answer_of(&w.call("books.import_bank_csv", another.clone())).unwrap_err();
+    assert!(refusal.contains("books.preview_bank_csv"), "{refusal}");
+    assert_eq!(books.journal_raw(), head);
+    let p = answer_of(&w.call("books.preview_bank_csv", another)).unwrap();
+    assert_eq!(p["ready_to_import"], false);
+}
+
+#[test]
+fn guard_against_a_preview_crossing_books_with_equal_sequences() {
+    let (_a, mut a) = setup("bank-preview-first");
+    let (b_books, mut b) = setup("bank-preview-second");
+    let csv = b"Date,Description,Amount\n2026-04-07,Coffee,-4.50\n";
+    let x = standard_csv(&mut a, csv);
+    let mut y = standard_csv(&mut b, csv);
+    let pa = answer_of(&a.call("books.preview_bank_csv", x)).unwrap();
+    let pb = answer_of(&b.call("books.preview_bank_csv", y.clone())).unwrap();
+    assert_eq!(pa["rows"], pb["rows"]);
+    assert_ne!(pa["preview_digest"], pb["preview_digest"]);
+    y["preview_digest"] = pa["preview_digest"].clone();
+    let head = b_books.journal_raw();
+    assert!(answer_of(&b.call("books.import_bank_csv", y)).is_err());
+    assert_eq!(head, b_books.journal_raw());
+}
+
+#[test]
+fn guard_counts_an_existing_payment_once_and_separates_source_repeats() {
+    let (_books, mut w) = setup("count-coffees");
+    draft_entry(
+        &mut w,
+        "2026-04-07",
+        "Coffee",
+        "1000",
+        "credit",
+        "6010",
+        "4.50",
+    );
+    let rows=standard_csv(&mut w,b"Date,Description,Amount\n2026-04-07,Coffee,-4.50\n2026-04-07,Coffee,-4.50\n2026-04-07,Coffee,-4.50\n");
+    let p = answer_of(&w.call("books.preview_bank_csv", rows)).unwrap();
+    let count = |code: &str| {
+        p["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|r| r["flags"].as_array().into_iter().flatten())
+            .filter(|f| f["code"] == code)
+            .count()
+    };
+    assert_eq!(count("existing_draft"), 1);
+    assert_eq!(count("repeated_source_row"), 2);
+    assert_eq!(p["ready_to_import"], false);
+}
+
+#[test]
+fn guard_reinstated_payment_is_again_an_overlap() {
+    let (_books, mut w) = setup("restored-debit");
+    let original = draft_entry(
+        &mut w,
+        "2026-04-07",
+        "Coffee",
+        "1000",
+        "credit",
+        "6010",
+        "4.50",
+    );
+    post_entry(&mut w, original);
+    let mut target = original;
+    for reason in ["Recorded by mistake", "Confirmed by statement"] {
+        let mut args = json!({"date":"2026-04-08","entry_id":target,"description":reason});
+        let p = answer_of(&w.call("books.reverse_entry", args.clone())).unwrap();
+        args["confirmed"] = json!(true);
+        args["preview"] = p["preview"].clone();
+        let r = answer_of(&w.call("books.reverse_entry", args)).unwrap();
+        target = r["reversal_id"]
+            .as_u64()
+            .or_else(|| r["entry_id"].as_u64())
+            .unwrap_or_else(|| panic!("{r}"));
+    }
+    let rows = standard_csv(
+        &mut w,
+        b"Date,Description,Amount\n2026-04-07,Coffee,-4.50\n",
+    );
+    let p = answer_of(&w.call("books.preview_bank_csv", rows)).unwrap();
+    assert_eq!(
+        p["rows"][0]["flags"][0]["related_entry_id"], original,
+        "{p}"
+    );
+}

@@ -1339,15 +1339,21 @@ fn a_bank_import_links_its_source_to_the_account_not_the_drafts() {
     }
     // Linked already: imported again, not linked twice.
     let up = m.upload(csv.as_bytes(), "bank.csv", "text/csv", "import");
-    let again = m.ok("books.import_bank_csv", args(&up, src));
+    m.refuse("books.import_bank_csv", args(&up, src));
+    let keep = json!([{"source_row":2,"action":"import"},{"source_row":3,"action":"import"}]);
+    let mut again_args = args(&up, src);
+    again_args["row_decisions"] = keep.clone();
+    let preview = m.ok("books.preview_bank_csv", again_args.clone());
+    again_args["preview_digest"] = preview["preview_digest"].clone();
+    let again = m.ok("books.import_bank_csv", again_args);
     assert_eq!(again["source_linked"], false);
     assert_eq!(m.count("attachment.linked"), 1);
     // Without a source, as before.
     let up = m.upload(csv.as_bytes(), "bank.csv", "text/csv", "import");
-    let plain = m.ok(
-        "books.import_bank_csv",
-        json!({"upload_id": up, "bank_account_code": "1000", "default_offset_code": "6999"}),
-    );
+    let mut plain_args = json!({"upload_id": up, "bank_account_code": "1000", "default_offset_code": "6999", "row_decisions":keep});
+    let preview = m.ok("books.preview_bank_csv", plain_args.clone());
+    plain_args["preview_digest"] = preview["preview_digest"].clone();
+    let plain = m.ok("books.import_bank_csv", plain_args);
     assert!(plain["source_attachment_id"].is_null());
     assert_eq!(plain["source_linked"], false);
 }

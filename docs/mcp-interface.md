@@ -2479,13 +2479,13 @@ posting.
   the exact `"Bank import — ..."` descriptions written before consuming the
   upload. Standard unambiguous 3- or 4-column legacy calls (without
   `columns`, `positive_purchases`, `row_decisions`, or `preview_digest`)
-  keep working directly. Passing `columns`, `positive_purchases`,
-  `row_decisions`, or `preview_digest` runs in reviewed mode: it requires a
-  matching recomputed `preview_digest` (rejecting stale books, upload,
-  mapping, rules, or decisions with `stale_preview` and remedy
-  `books.preview_bank_csv`) and zero unresolved overlap/suspicion flags,
-  never silently discarding legitimate duplicates (which are kept when
-  explicitly marked `action: "import"`). `rules` maps description
+  keep working directly. All calls refuse unresolved flags. Changing the
+  book, journal head, upload, mapping, rules or decisions invalidates the
+  preview with `stale_preview`. Preview again with `books.preview_bank_csv`.
+  Passing `columns`, `positive_purchases`, `row_decisions` or `preview_digest`
+  requires a matching recomputed digest. Each occurrence of an identical
+  bank row can match one standing ledger line. Additional source rows
+  are flagged separately and may be kept with explicit `action: "import"`. `rules` maps description
   substrings (ignoring case; the longest match wins) to account codes,
   else `default_offset_code`. `source_attachment_id` (the export as filed,
   category `import_source`) is checked before any draft and linked to the

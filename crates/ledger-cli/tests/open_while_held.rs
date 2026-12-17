@@ -884,21 +884,28 @@ fn closing_during_a_burst_of_posts_through_the_bridge_loses_nothing() {
         let mut a = Agent::start(&home, "acme");
         a.initialize();
         chart(&mut a);
+        // The first post includes uploading a receipt. Under load this
+        // alone can take longer than the old 1.5 s sleep. Wait for its
+        // acknowledgement while the poster carries on until shut out.
+        let (acknowledged, first_post) = mpsc::channel();
         let poster = std::thread::spawn(move || {
             let mut posted = Vec::new();
-            let mut why = String::new();
             for k in 0.. {
-                match post_one(&mut a, k) {
+                let result = post_one(&mut a, k);
+                if k == 0 {
+                    acknowledged.send(result.clone()).unwrap();
+                }
+                match result {
                     Ok(id) => posted.push(id),
-                    Err(e) => {
-                        why = e;
-                        break;
-                    }
+                    Err(why) => return (posted, why),
                 }
             }
-            (posted, why)
+            unreachable!()
         });
-        std::thread::sleep(Duration::from_millis(1500));
+        let first = first_post
+            .recv_timeout(Duration::from_secs(60))
+            .expect("the first post did not finish")
+            .unwrap_or_else(|why| panic!("{how}: first post failed: {why}"));
         match how {
             "close" => assert!(home.cmd("close").output().unwrap().status.success()),
             _ => {
@@ -913,7 +920,7 @@ fn closing_during_a_burst_of_posts_through_the_bridge_loses_nothing() {
             }
         }
         let (mut posted, why) = poster.join().unwrap();
-        assert!(!posted.is_empty(), "{how}: nothing posted");
+        assert_eq!(posted.first(), Some(&first), "{how}: first post lost");
         // The step the close met decides the words. A call through the
         // bridge is told the owner closed them: never "closing, not run",
         // which the bridge sends again, and never "may have run". The
@@ -936,8 +943,8 @@ fn closing_during_a_burst_of_posts_through_the_bridge_loses_nothing() {
             "{how}: a call was cut off: {why}"
         );
         assert!(home.wait_closed(15), "{how}");
-        let mut store = ledger_store::Store::open(&home.root().join("books/acme")).unwrap();
-        store.verify_and_heal().unwrap();
+        let store = ledger_store::Store::open(&home.root().join("books/acme")).unwrap();
+        store.verify().unwrap();
         let mut in_books: Vec<u64> = store.ledger().posted_entries().map(|e| e.id()).collect();
         in_books.sort_unstable();
         posted.sort_unstable();

@@ -906,12 +906,13 @@ pub fn find_with_entries(
     }
     // Review the same day as the balance, with no inferred repayments (IZ-18).
     // Includes both unlinked and partially repaid member-paid expenses.
-    let unlinked = match ledger.unlinked_or_partial_member_expenses(today, settings.cash_accounts) {
-        Ok(u) => u,
+    let reimbursements = ledger.reimbursements_report(today, settings.cash_accounts);
+    let unlinked = match &reimbursements {
+        Ok(report) => report.unlinked_or_partial(),
         Err(e) => {
             out.push(cant_compute(
                 "Member reimbursements".into(),
-                &e,
+                e,
                 Target::Transactions,
             ));
             BTreeMap::new()
@@ -926,10 +927,10 @@ pub fn find_with_entries(
             severity: Severity::Todo,
             kind: "member_paid",
             title: bounded_title(&name, &suffix),
-            detail: "Check for existing reimbursements, distributions or contributions. Some expenses may be partially repaid or already settled.".into(),
+            detail: "Confirm the payer and separate purchases from loans or distributions. Check for earlier repayments before treating a balance as owed.".into(),
             target: Target::Account(account_id),
             prompt: format!(
-                "In wanderbooks, review {expenses} on account {account_id} (balance {bal}). Use books.search_entries with account_id {account_id} and unlinked_member_expenses true, or books.reimbursements for open amounts. Check all pages and compare with payments on the account. A missing link does not mean money is owed. Ask me about uncertain matches. For confirmed matches, read the payment with books.get_entry and keep its existing links when using books.set_entry_settles. Do not create a payment."
+                "In wanderbooks, review {expenses} on account {account_id} (balance {bal}). Use books.search_entries with account_id {account_id} and unlinked_member_expenses true, or books.reimbursements for open amounts. Check all pages and compare with payments on the account. A missing link does not mean money is owed. Ask me about uncertain matches. For confirmed matches, read the payment with books.get_entry and keep its existing links. Use books.set_entry_settles with explicit allocations and expected_allocations, after confirming the amount with me. Do not create a payment."
             ),
             tool: Some((
                 "books.search_entries".into(),
@@ -941,7 +942,20 @@ pub fn find_with_entries(
         });
     }
 
-    if let Ok(reimb) = ledger.reimbursements_report(today, settings.cash_accounts) {
+    if let Ok(reimb) = reimbursements {
+        for acct in &reimb.accounts {
+            if acct.legacy_linked_count > 0 {
+                out.push(Attention {
+                    severity:Severity::Todo,
+                    kind:"reimbursement_amount_missing",
+                    title:bounded_title(&acct.account_name," · Confirm how much was repaid"),
+                    detail:format!("{} linked to payments without recorded amounts. Check the payment records before relying on the balance.",count(acct.legacy_linked_count,"expense is","expenses are")),
+                    target: Target::Account(acct.account_id),
+                    prompt:format!("Review payment links with missing amounts on account {}. Show the original purchases, payments and evidence. Confirm the payer and amount with me before recording any allocation. Preserve every existing link. Do not create a payment.",acct.account_id),
+                    tool:Some(("books.reimbursements".into(),serde_json::json!({"account_id":acct.account_id,"status":"legacy_linked"}))),
+                });
+            }
+        }
         for acct in reimb.accounts.iter().filter(|a| a.overpaid_count > 0) {
             let overpaid = count(
                 acct.overpaid_count,
@@ -986,7 +1000,7 @@ pub fn find_with_entries(
             out.push(Attention {
                 severity: Severity::Info,
                 kind: "due_to_owners",
-                title: format!("{} owed on {}", dollars(bal), a.name),
+                title: format!("{} balance on {}", dollars(bal), a.name),
                 detail: "Review the account for loans, expenses and repayments that make up this balance.".into(),
                 target: Target::Account(a.id),
                 prompt: format!(

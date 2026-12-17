@@ -335,6 +335,10 @@ pub fn detail(pc: &PageCx<'_>, e: &EntryInfo, width: f32, cx: &mut Context<WbApp
                     &p,
                     cx.listener(move |this, _, _, cx| this.go(Route::Account(account), cx)),
                 )
+                .tooltip(super::navigation::text_tooltip(b.account_label(account), p))
+                .max_w_full()
+                .min_w(px(0.0))
+                .truncate()
                 .text_size(px(13.5)),
             );
         if let Some(c) = line.class_id
@@ -347,6 +351,10 @@ pub fn detail(pc: &PageCx<'_>, e: &EntryInfo, width: f32, cx: &mut Context<WbApp
                     &p,
                     cx.listener(move |this, _, _, cx| this.go(Route::Project(c), cx)),
                 )
+                .tooltip(super::navigation::text_tooltip(n.clone(), p))
+                .max_w_full()
+                .min_w(px(0.0))
+                .truncate()
                 .text_size(px(11.5))
                 .text_color(p.muted)
                 .aria_description("Open this project"),
@@ -679,17 +687,23 @@ pub fn detail(pc: &PageCx<'_>, e: &EntryInfo, width: f32, cx: &mut Context<WbApp
                 .child(kit::icon(ev.icon, 14.0, p.muted))
                 .child(
                     div()
+                        .min_w(px(0.0))
+                        .flex_1()
                         .flex()
                         .flex_col()
                         .child(
                             kit::link(
                                 SharedString::from(format!("entry-event-{seq}")),
-                                ev.text,
+                                ev.text.clone(),
                                 &p,
                                 cx.listener(move |this, _, _, cx| {
                                     this.go(Route::JournalEvent(seq), cx)
                                 }),
                             )
+                            .max_w_full()
+                            .min_w(px(0.0))
+                            .truncate()
+                            .tooltip(super::navigation::text_tooltip(ev.text, p))
                             .text_color(p.text),
                         )
                         .child(

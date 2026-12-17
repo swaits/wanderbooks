@@ -114,3 +114,23 @@ pub fn reconciliation_total<T: Amount>(
         .checked_add(without_basis)?
         .checked_sub(distributed)
 }
+
+/// Apply one reimbursement link to the two independent limits on it.
+/// Mirrors `Bookspec.Reimbursement.allocate?`.
+///
+/// ```text
+/// GOAL: record only payments that both the expense and the payment can cover.
+/// SOURCE: WB-ledger-15 (the amount assigned to a member expense).
+/// INVARIANTS:
+///   1. Both remainders are nonnegative and conserve the same positive amount.
+///   2. Any inexact subtraction refuses the allocation.
+/// SCENARIOS:
+///   1. IF the expense has 40 left but the payment has 39.99 left,
+///      SHOULD refuse 40 and allow 39.99.
+/// ```
+pub fn reimbursement_allocation<T: Amount>(open: T, available: T, amount: T) -> Option<(T, T)> {
+    if amount <= T::ZERO || amount > open || amount > available {
+        return None;
+    }
+    Some((open.checked_sub(amount)?, available.checked_sub(amount)?))
+}

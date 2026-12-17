@@ -23,12 +23,7 @@ fn parse_alloc_params(
 ) -> Result<Vec<ledger_core::ReimbursementAllocation>, String> {
     let mut out = Vec::with_capacity(params.len());
     for a in params {
-        let amount = a.amount.trim().parse::<Decimal>().map_err(|_| {
-            format!(
-                "{:?} isn't an amount: give a decimal string like \"40.00\"",
-                a.amount
-            )
-        })?;
+        let amount = parse_amount(a.amount.trim())?;
         out.push(ledger_core::ReimbursementAllocation {
             expense_id: a.expense_id,
             account_id: a.account_id,
@@ -105,6 +100,8 @@ pub(super) fn reimbursements_out_from(
     report: &ledger_core::ReimbursementReport,
 ) -> ReimbursementsOut {
     ReimbursementsOut {
+        excluded_unresolved_count: 0,
+        excluded_unresolved_credits: money(Decimal::ZERO),
         as_of: report.as_of.to_string(),
         currency: report.currency.code().to_string(),
         accounts: report
@@ -124,6 +121,9 @@ pub(super) fn reimbursements_out_from(
                 total_expenses: money(a.total_expenses),
                 known_paid: money(a.known_paid),
                 known_open: money(a.known_open),
+                outstanding: money(a.outstanding),
+                review_credits: money(a.review_credits),
+                review_count: a.review_count,
                 known_excess: money(a.known_excess),
                 unknown_legacy_expense_total: money(a.unknown_legacy_expense_total),
             })
@@ -140,6 +140,8 @@ pub(super) fn reimbursements_out_from(
                 account_name: e.account_name.clone(),
                 payer: payer_out(&e.payer),
                 expense_amount: money(e.expense_amount),
+                known_paid: money(e.known_paid),
+                review_reason: e.review_reason.clone(),
                 paid: e.paid.map(money),
                 open: e.open.map(money),
                 excess: e.excess.map(money),
@@ -188,6 +190,9 @@ pub(super) fn reimbursements_out_from(
         total_expenses: money(report.total_expenses),
         known_paid: money(report.known_paid),
         known_open: money(report.known_open),
+        outstanding: money(report.outstanding),
+        review_credits: money(report.review_credits),
+        review_count: report.review_count,
         known_excess: money(report.known_excess),
         unknown_legacy_expense_total: money(report.unknown_legacy_expense_total),
     }
@@ -424,7 +429,7 @@ impl BooksServer {
         name = "books.reimbursements",
         title = "Member reimbursement report",
         description = described(
-            "Report member-paid expenses, explicit reimbursement allocations, exact paid/open/excess balances (unclamped), legacy ID-only links (paid unknown), and payer resolution from party/creditor accounting. Filter by account_id, status (all, open, unpaid, partial, paid, overpaid, legacy_linked), or payer. Export as CSV/XLSX/JSON with books.export report reimbursements.",
+            "See who paid, what was repaid and what is still owed. Use outstanding for total owed, known_excess for overpayments and known_open for the signed net. Check needs_review and legacy_linked before paying anyone. A payer filter reports excluded unresolved credits. Filter by account_id, payer or status (all, open, unpaid, partial, paid, overpaid, needs_review, legacy_linked). Use books.export with report reimbursements for CSV, XLSX, PDF or JSON.",
             ledger_core::calendar::PeriodKind::AsOf
         ),
         annotations(read_only_hint = true, open_world_hint = false)
@@ -444,11 +449,12 @@ impl BooksServer {
             "paid",
             "overpaid",
             "legacy_linked",
+            "needs_review",
         ]
         .contains(&status_filter.as_str())
         {
             return Err(format!(
-                "bad status {:?}: expected all, open, unpaid, partial, paid, overpaid, or legacy_linked",
+                "bad status {:?}: expected all, open, unpaid, partial, paid, overpaid, needs_review or legacy_linked",
                 p.status.unwrap_or_default()
             ));
         }
@@ -467,58 +473,58 @@ impl BooksServer {
             report.expenses.retain(|e| e.account_id == acct_id);
             report.payments.retain(|pay| pay.account_id == acct_id);
         }
+        let mut excluded = 0;
+        let mut credits = Decimal::ZERO;
         if let Some(pid) = payer_id {
+            for row in report
+                .expenses
+                .iter()
+                .filter(|e| e.payer.known_party_id().is_none())
+            {
+                excluded += 1;
+                credits = ledger_core::money::add_exact(
+                    credits,
+                    row.expense_amount,
+                    "excluded unresolved credits",
+                )
+                .map_err(|e| e.to_string())?;
+            }
             report
                 .expenses
                 .retain(|e| e.payer.known_party_id() == Some(pid));
             report
                 .payments
-                .retain(|pay| pay.payer.known_party_id() == Some(pid));
+                .retain(|p| p.payer.known_party_id() == Some(pid));
         }
         if status_filter != "all" {
             report.expenses.retain(|e| match status_filter.as_str() {
-                "open" => matches!(
-                    e.status,
-                    ledger_core::ReimbursementStatus::Unpaid
-                        | ledger_core::ReimbursementStatus::Partial
-                ),
+                "open" => e.open.is_some_and(|o| o > Decimal::ZERO),
+                "overpaid" => e.excess.is_some_and(|x| x > Decimal::ZERO),
+                "needs_review" => e.review_reason.is_some(),
                 other => e.status.as_str() == other,
             });
+            report.payments.retain(|p| {
+                report.expenses.iter().any(|e| {
+                    e.account_id == p.account_id
+                        && e.payments
+                            .iter()
+                            .any(|link| link.payment_id == p.payment_id)
+                })
+            });
         }
-
-        // Recompute filtered grand totals via proven kernel helpers.
-        let mut total_expenses = Decimal::ZERO;
-        let mut known_paid = Decimal::ZERO;
-        let mut known_open = Decimal::ZERO;
-        let mut known_excess = Decimal::ZERO;
-        let mut unknown_legacy = Decimal::ZERO;
-        for row in &report.expenses {
-            total_expenses =
-                ledger_core::money::add_exact(total_expenses, row.expense_amount, "total expenses")
-                    .map_err(|e| e.to_string())?;
-            if let (Some(paid), Some(open), Some(excess)) = (row.paid, row.open, row.excess) {
-                known_paid = ledger_core::money::add_exact(known_paid, paid, "known paid")
-                    .map_err(|e| e.to_string())?;
-                known_open = ledger_core::money::add_exact(known_open, open, "known open")
-                    .map_err(|e| e.to_string())?;
-                known_excess = ledger_core::money::add_exact(known_excess, excess, "known excess")
-                    .map_err(|e| e.to_string())?;
-            } else {
-                unknown_legacy = ledger_core::money::add_exact(
-                    unknown_legacy,
-                    row.expense_amount,
-                    "unknown legacy expense total",
-                )
-                .map_err(|e| e.to_string())?;
-            }
+        if payer_id.is_some() || status_filter != "all" {
+            report.accounts.retain(|a| {
+                report.expenses.iter().any(|e| e.account_id == a.account_id)
+                    || report.payments.iter().any(|p| p.account_id == a.account_id)
+            });
         }
-        report.total_expenses = total_expenses;
-        report.known_paid = known_paid;
-        report.known_open = known_open;
-        report.known_excess = known_excess;
-        report.unknown_legacy_expense_total = unknown_legacy;
-
-        Ok(Json(reimbursements_out_from(&report)))
+        if p.account_id.is_some() || payer_id.is_some() || status_filter != "all" {
+            report.refresh_totals().map_err(|e| e.to_string())?;
+        }
+        let mut out = reimbursements_out_from(&report);
+        out.excluded_unresolved_count = excluded;
+        out.excluded_unresolved_credits = money(credits);
+        Ok(Json(out))
     }
 
     /// ```text

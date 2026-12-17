@@ -217,14 +217,6 @@ pub struct ReimbursementNote {
     pub to: Option<ledger_core::EntryId>,
 }
 
-/// Whether an expense row needs review. The one place to say so: the
-/// payer isn't known (never guessed) or the payments exceed the expense.
-/// Any status this match doesn't name is left to the report's own words.
-fn needs_review(r: &ledger_core::ReimbursementExpenseRow) -> bool {
-    use ledger_core::{PayerResolution, ReimbursementStatus};
-    !matches!(r.payer, PayerResolution::Known { .. }) || r.status == ReimbursementStatus::Overpaid
-}
-
 /// A payer that isn't known, in words (never guessed): who the books
 /// leave open.
 fn unsettled_payer(p: &ledger_core::PayerResolution) -> String {
@@ -273,9 +265,12 @@ pub fn reimbursement_notes(b: &Books, id: ledger_core::EntryId) -> Vec<Reimburse
         return out;
     }
     for r in b.reimbursements.expenses_of(id) {
-        let known = matches!(r.payer, PayerResolution::Known { .. });
         let account = account_text(&r.account_code, &r.account_name);
         let head = match &r.payer {
+            PayerResolution::Known { .. } if r.review_reason.is_some() => format!(
+                "Unconfirmed credit · {} · {account}",
+                fmt::dollars(r.expense_amount)
+            ),
             PayerResolution::Known { name, .. } => {
                 format!("{name} paid {} · {account}", fmt::dollars(r.expense_amount))
             }
@@ -285,7 +280,23 @@ pub fn reimbursement_notes(b: &Books, id: ledger_core::EntryId) -> Vec<Reimburse
                 fmt::dollars(r.expense_amount)
             ),
         };
-        out.push(note(head, true, needs_review(r), None));
+        out.push(note(
+            head,
+            true,
+            r.review_reason.is_some() || r.status == ReimbursementStatus::Overpaid,
+            None,
+        ));
+        if r.paid.is_none() && !r.known_paid.is_zero() {
+            out.push(note(
+                format!(
+                    "At least {} allocated · remaining amount unknown",
+                    fmt::dollars(r.known_paid)
+                ),
+                false,
+                true,
+                None,
+            ));
+        }
         let status = match (r.status, r.paid, r.open, r.excess) {
             (ReimbursementStatus::LegacyLinked, ..) => Some(
                 "Linked to a payment, but how much it covered was never recorded: \
@@ -319,13 +330,8 @@ pub fn reimbursement_notes(b: &Books, id: ledger_core::EntryId) -> Vec<Reimburse
                 None,
             ));
         }
-        if !known {
-            out.push(note(
-                "Needs review: who is owed this isn't settled".into(),
-                false,
-                true,
-                None,
-            ));
+        if let Some(reason) = &r.review_reason {
+            out.push(note(format!("Needs review · {reason}"), false, true, None));
         }
         for p in &r.payments {
             let amount = p
@@ -347,13 +353,18 @@ pub fn reimbursement_notes(b: &Books, id: ledger_core::EntryId) -> Vec<Reimburse
     for r in b.reimbursements.payments_of(id) {
         let known = matches!(r.payer, PayerResolution::Known { .. });
         let head = match &r.payer {
+            _ if r.allocations.is_empty() && !r.legacy => format!(
+                "Payment on {} · {}",
+                account_text(&r.account_code, &r.account_name),
+                fmt::dollars(r.capacity)
+            ),
             PayerResolution::Known { name, .. } => format!(
-                "Reimbursement to {name} · {} · {}",
+                "Payment to {name} · {} · {}",
                 fmt::dollars(r.capacity),
                 account_text(&r.account_code, &r.account_name)
             ),
             p => format!(
-                "Reimbursement · {} · {} · {}",
+                "Payment · {} · {} · {}",
                 unsettled_payer(p).to_lowercase(),
                 fmt::dollars(r.capacity),
                 account_text(&r.account_code, &r.account_name)

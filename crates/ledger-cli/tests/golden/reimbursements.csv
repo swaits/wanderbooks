@@ -1,0 +1,7 @@
+expense_id,date,description,account_code,account_name,payer,payer_status,expense_amount,paid,net_open,excess,status,payments,known_paid,outstanding,review_credits,review_reason
+1,2026-02-01,Flight,2100,Due to Alice,Alice,known,100.00,140.00,-40.00,40.00,overpaid,#2 (40.00); #3 (60.00); #5 (40.00),140.00,0.00,,
+7,2026-02-09,Split lunch,2100,Due to Alice,Alice,known,30.00,30.00,0.00,0.00,paid,#8 (30.00),30.00,0.00,,
+7,2026-02-09,Split lunch,2160,Due to Bob,Bob,known,20.00,20.00,0.00,0.00,paid,#8 (20.00),20.00,0.00,,
+9,2026-02-09,Legacy cab,2160,Due to Bob,Bob,known,25.00,unknown,unknown,unknown,legacy_linked,#10 (legacy: unknown amount),0.00,unknown,,
+11,2026-02-10,Unpaid supplies,2160,Due to Bob,Bob,known,75.00,0.00,75.00,0.00,unpaid,,0.00,75.00,,
+TOTAL,,,,,,,250.00,190.00,35.00,40.00,legacy_unknown_expenses 25.00,,190.00,75.00,0.00,

@@ -10,7 +10,7 @@ No other statuses. `crates/ledger-cli/tests/parity_floor.rs` enforces the
 statuses and the floor in `cargo test`; `scripts/parity-floor.sh` enforces
 in CI that the floor never falls between commits.
 
-**Floor: 37 done** (2026-12-16 added draft recategorization. 2026-11-07: the members' equity statement, the tax summary, the date-range P&L, the balance sheet and trial balance as of a date, the general ledger, the 1099 worksheet, prepaid and deferred amortization, draft discard, the evidence gate and the audit workpaper got hand-verified golden files, each recomputed independently by a second model, to 36; 2026-10-28; it was 10 on 2026-10-10, when the fixed-asset register was added, and the sections below record each rise; 2026-11-06: P4b S5 added one `done` row and S6 three, to 25, which the line had missed — the four rows' implementations and tests are named below).
+**Floor: 38 done** (2026-12-16 added draft recategorization and reimbursement reporting. 2026-11-07: the members' equity statement, the tax summary, the date-range P&L, the balance sheet and trial balance as of a date, the general ledger, the 1099 worksheet, prepaid and deferred amortization, draft discard, the evidence gate and the audit workpaper got hand-verified golden files, each recomputed independently by a second model, to 36; 2026-10-28; it was 10 on 2026-10-10, when the fixed-asset register was added, and the sections below record each rise; 2026-11-06: P4b S5 added one `done` row and S6 three, to 25, which the line had missed — the four rows' implementations and tests are named below).
 
 | Area | GnuCash counterpart (a cross-check, not the spec) | Status | Notes |
 |---|---|---|---|
@@ -386,20 +386,15 @@ after restarting with both corrected drafts.
 
 ## Exact reimbursement accounting over `entry.settles` (2026-12-16)
 
-No status moved and the floor stands. `entry.settles` extends with explicit
-reimbursement allocations `(payment, expense, owner liability account, amount)`
-behind the versioned journal feature `reimbursement_allocations` (record step,
-rewind-safe replay), preserving legacy ID-only links (`paid` and `open` shown
-as unknown, never inventing a full payment). Allocations enforce posted
-standing originals as of date on the same owner liability account, positive
-exact minor units, capacity and expense conservation, party/creditor payer
-consistency (never guessing in ambiguity), and stale-link replacement guards
-(`expected_allocations` / `replace`). Paid, unclamped open, excess, and status
-derive as of any date respecting reversals and reinstatements. Needs attention
-keeps unlinked and partially repaid expenses in `member_paid` and surfaces
-reinstated overpayments as `reimbursement_overpaid` Problems without mutating
-balances. `books.reimbursements` and `books.export` (`report: "reimbursements"`,
-CSV/XLSX/JSON) expose the full report and readable exports over MCP
-(`docs/spec/claims/ledger.md` WB-ledger-15, `docs/command-steps.md`,
-`docs/mcp-interface.md`, `ledger-core`/`ledger-store`/`ledger-package`/`ledger-cli`
-`tests/reimbursements.rs`).
+| Area | Counterpart (a cross-check, not the spec) | Status | Notes |
+|---|---|---|---|
+| Member reimbursement allocations and report (`books.set_entry_settles`, `books.reimbursements`) | Pay back a member for business purchases | done | Bookspec law 50 and WB-ledger-15. The wire test compares every byte of `ledger-cli/tests/golden/reimbursements.csv` including two members, a partial payment, a reversal, reinstatement, signed excess, a separate debt and an unknown legacy amount. `ledger-core`, `ledger-store` and `ledger-package` each have `tests/reimbursements.rs`. |
+
+The feature `reimbursement_allocations` extends `entry.settles` with
+the liability, exact amount and validation date. The live check covers
+all dates when the entries stand. Replaying the event recovers the
+recipient at the time. A changed creditor needs review. Unassigned
+credits, missing amounts and excesses stay visible. The read-only
+viewer shows the purchase, the payments and the remaining amount
+(`ledger-gui/tests/reimbursement_view.rs`). MCP exports CSV, JSON, XLSX
+and PDF. The CPA package uses the same CSV for books with expense rows.

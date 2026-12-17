@@ -1001,6 +1001,21 @@ has no rule of its own for the journal.
     zero movement and recomputes approval and preview fingerprints.
     The store and wire tests in `tests/draft_line_account.rs` exercise
     those checks, including restart and projection consistency.
+50. **An allocation fits both the purchase and the payment.** In
+    `Bookspec.Reimbursement`, `allocation_exact` checks the two remaining
+    limits. `add_bounded` derives both from the links, including amounts
+    assigned to other expenses from this payment. `conservation` and
+    `link_effect` describe the signed remainder. `reversal_restores`
+    restores precisely the reversed payment's contribution. A later
+    reinstatement can expose an excess. Never clamp a negative remainder.
+    Kani checks `reimbursement_allocation_conserves_both_limits` on
+    signed machine integers. `tests/kernel_bridge/control.rs` compares
+    the decimal instantiation. `just lean-model` exercises 896 cases in
+    `CheckAllocations.lean` against the live Rust command and report,
+    including refusals, another expense, a competing payment and reversals.
+    The report's choice of entries, creditors, dates and legacy links
+    belongs to Rust. The `record` step alone says only that writing
+    allocation evidence moves no ledger balance.
 
 ## What the proofs found
 

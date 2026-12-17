@@ -8777,9 +8777,8 @@ impl Ledger {
         assigned || self.doc_accounts.iter().any(|(a, _)| *a == account)
     }
 
-    /// Whether `account` is an owner liability account (postable liability
-    /// where a `Role::Member` party is `creditor_of` it, or when no creditors
-    /// are configured, its name contains `"due to"` / `"owed to"`).
+    /// A possible owner liability for review. Allocation also requires
+    /// one identified member creditor on the purchase and the payment.
     pub fn is_owner_liability_account(&self, account: AccountId) -> bool {
         crate::reimbursements::is_owner_liability_account(self, account)
     }
@@ -8850,6 +8849,19 @@ impl Ledger {
             if !self.entries.contains_key(s) {
                 return Err(LedgerError::UnknownEntry(*s));
             }
+            // An unquantified link must never obscure a known allocation.
+            // Existing evidence can be retained while other links are edited.
+            if !crate::parties::is_replaying()
+                && !self.entry_settles(entry).contains(s)
+                && self
+                    .entry_settles
+                    .values()
+                    .any(|link| link.allocations.is_some() && link.ids.contains(s))
+            {
+                return Err(LedgerError::InvalidEvidence(format!(
+                    "expense {s} already has explicit allocations. Record the payment amount with allocations instead of adding an ID-only link"
+                )));
+            }
             if !seen.insert(*s) {
                 return Err(LedgerError::InvalidEvidence(format!(
                     "entry {s} is settled twice by entry {entry}"
@@ -8888,14 +8900,7 @@ impl Ledger {
         options: crate::reimbursements::AllocationReplaceOptions,
     ) -> Result<(), LedgerError> {
         crate::reimbursements::check_set_allocations(self, payment, &allocations, as_of, &options)?;
-        if allocations.is_empty() {
-            self.entry_settles.remove(&payment);
-        } else {
-            self.entry_settles.insert(
-                payment,
-                crate::reimbursements::EntrySettlement::explicit(allocations),
-            );
-        }
+        self.apply_allocations(payment, allocations);
         Ok(())
     }
 
@@ -8907,15 +8912,42 @@ impl Ledger {
         allocations: Vec<crate::reimbursements::ReimbursementAllocation>,
     ) -> Result<(), LedgerError> {
         crate::reimbursements::check_replay_allocations(self, payment, &allocations)?;
+        self.apply_allocations(payment, allocations);
+        Ok(())
+    }
+
+    // Rebuild the same recipient index at this point in the journal on
+    // replay. Later directory changes must not rename an old transfer.
+    fn apply_allocations(
+        &mut self,
+        payment: EntryId,
+        allocations: Vec<crate::reimbursements::ReimbursementAllocation>,
+    ) {
         if allocations.is_empty() {
             self.entry_settles.remove(&payment);
         } else {
-            self.entry_settles.insert(
-                payment,
-                crate::reimbursements::EntrySettlement::explicit(allocations),
-            );
+            let record =
+                crate::reimbursements::EntrySettlement::explicit(self, payment, allocations);
+            self.entry_settles.insert(payment, record);
         }
-        Ok(())
+    }
+
+    pub(crate) fn recorded_recipient(
+        &self,
+        payment: EntryId,
+        account: AccountId,
+    ) -> Option<crate::PartyId> {
+        self.entry_settles
+            .get(&payment)?
+            .recipients
+            .get(&account)
+            .copied()
+    }
+
+    pub(crate) fn allocated_accounts(&self) -> impl Iterator<Item = AccountId> + '_ {
+        self.entry_settles
+            .values()
+            .flat_map(|s| s.allocations.iter().flatten().map(|a| a.account_id))
     }
 
     /// Derive the full reimbursement report as of `as_of` (WB-ledger-15).

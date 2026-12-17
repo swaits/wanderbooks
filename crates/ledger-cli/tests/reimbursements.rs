@@ -280,6 +280,20 @@ fn reversals_reinstatement_splits_stale_guard_legacy_and_exports_over_wire() {
     add_account(&mut w, "6100", "Supplies", "expense");
     add_account(&mut w, "6200", "Software", "expense");
 
+    for (name, code) in [("Alice", "2100"), ("Bob", "2160")] {
+        let id = ok(
+            &mut w,
+            "books.add_party",
+            json!({"name":name,"roles":["member"]}),
+        )["party_id"]
+            .as_u64()
+            .unwrap();
+        ok(
+            &mut w,
+            "books.update_party",
+            json!({"party":id.to_string(),"creditor_of":[code]}),
+        );
+    }
     // 1. Reversal reopens + reinstatement causes unclamped overpayment.
     let e_rev = post_entry(
         &mut w,
@@ -444,37 +458,34 @@ fn reversals_reinstatement_splits_stale_guard_legacy_and_exports_over_wire() {
     assert!(leg_rep["expenses"][0]["open"].is_null());
     assert_eq!(leg_rep["unknown_legacy_expense_total"], "25.00");
 
-    // 4. Readable CSV, XLSX, and JSON exports via books.export!
+    // 4. Bob's separate $75 must remain owed despite Alice's $40 excess.
+    post_entry(
+        &mut w,
+        "2026-02-10",
+        "Unpaid supplies",
+        &[("6100", "debit", "75.00"), ("2160", "credit", "75.00")],
+    );
+    // Known net = $75 - $40. The $25 cab is unknown and stays out of both.
     let csv_out = ok(
         &mut w,
         "books.export",
         json!({"format": "csv", "report": "reimbursements", "as_of": "2026-02-10"}),
     );
     let csv = w.fetch_text(&csv_out["file"]);
-    assert!(csv.starts_with("expense_id,date,description,account_code,account_name,payer,payer_status,expense_amount,paid,open,excess,status,payments\n"));
-    assert!(
-        csv.contains(
-            "Flight,2100,Due to Alice,unknown,unknown,100.00,140.00,-40.00,40.00,overpaid"
-        ),
-        "{csv}"
-    );
-    assert!(
-        csv.contains(
-            "Legacy cab,2160,Due to Bob,unknown,unknown,25.00,unknown,unknown,unknown,legacy_linked"
-        ),
-        "{csv}"
-    );
-    assert!(
-        csv.contains("TOTAL,,,,,,,175.00,190.00,-40.00,40.00,legacy_unknown_expenses 25.00,"),
-        "{csv}"
-    );
-
+    assert_eq!(csv, include_str!("golden/reimbursements.csv"));
+    println!("{csv}");
     let xlsx_out = ok(
         &mut w,
         "books.export",
         json!({"format": "xlsx", "report": "reimbursements", "as_of": "2026-02-10"}),
     );
     let xlsx_bytes = w.fetch(&xlsx_out["file"]);
+    let pdf_out = ok(
+        &mut w,
+        "books.export",
+        json!({"format":"pdf","report":"reimbursements","as_of":"2026-02-10"}),
+    );
+    assert!(w.fetch(&pdf_out["file"]).starts_with(b"%PDF-"));
     assert!(xlsx_bytes.starts_with(b"PK\x03\x04"), "valid XLSX zip");
 
     let json_out = ok(
@@ -483,7 +494,176 @@ fn reversals_reinstatement_splits_stale_guard_legacy_and_exports_over_wire() {
         json!({"format": "json", "report": "reimbursements", "as_of": "2026-02-10"}),
     );
     let json_parsed: Value = serde_json::from_str(&w.fetch_text(&json_out["file"])).unwrap();
-    assert_eq!(json_parsed["total_expenses"], "175.00");
+    assert_eq!(json_parsed["total_expenses"], "250.00");
+    assert_eq!(json_parsed["known_paid"], "190.00");
+    assert_eq!(json_parsed["known_open"], "35.00");
+    assert_eq!(json_parsed["known_excess"], "40.00");
+    assert_eq!(json_parsed["outstanding"], "75.00");
     assert_eq!(json_parsed["unknown_legacy_expense_total"], "25.00");
     assert_eq!(ok(&mut w, "books.verify", json!({}))["status"], "ok");
+}
+
+#[test]
+fn allocations_and_expected_values_share_the_exact_input_contract() {
+    let books = Books::with("reimb-exact", "USD", Some(SETTINGS));
+    let mut w = books.session("reimb");
+    add_account(&mut w, "1000", "Checking", "asset");
+    let due = add_account(&mut w, "2100", "Due to Alice", "liability");
+    add_account(&mut w, "6100", "Supplies", "expense");
+    let id = ok(
+        &mut w,
+        "books.add_party",
+        json!({"name":"Alice","roles":["member"]}),
+    )["party_id"]
+        .as_u64()
+        .unwrap();
+    ok(
+        &mut w,
+        "books.update_party",
+        json!({"party":id.to_string(),"creditor_of":["2100"]}),
+    );
+    let exp = post_entry(
+        &mut w,
+        "2026-02-01",
+        "Office",
+        &[("6100", "debit", "100.00"), ("2100", "credit", "100.00")],
+    );
+    let pay = post_entry(
+        &mut w,
+        "2026-03-01",
+        "Repay part",
+        &[("2100", "debit", "60.00"), ("1000", "credit", "60.00")],
+    );
+    let allocation = |amount: &str| json!([{"expense_id":exp,"account_id":due,"amount":amount}]);
+    for expected in [false, true] {
+        if expected {
+            ok(
+                &mut w,
+                "books.set_entry_settles",
+                json!({"entry_id":pay,"allocations":allocation("60.00")}),
+            );
+        }
+        let before = books.journal_raw();
+        for value in [
+            "60.00000000000000000000000000001",
+            "6_0.00",
+            "6e1",
+            "+60.00",
+        ] {
+            let args = if expected {
+                json!({"entry_id":pay,"allocations":[],"expected_allocations":allocation(value)})
+            } else {
+                json!({"entry_id":pay,"allocations":allocation(value)})
+            };
+            assert!(
+                answer_of(&w.call("books.set_entry_settles", args)).is_err(),
+                "{value}, expected={expected}"
+            );
+            assert_eq!(books.journal_raw(), before);
+        }
+    }
+    let report = ok(
+        &mut w,
+        "books.reimbursements",
+        json!({"as_of":"2026-03-01"}),
+    );
+    assert_eq!(report["known_paid"], "60.00");
+    assert_eq!(report["outstanding"], "40.00");
+    // A second, backdated payment may not allocate even one extra cent.
+    let earlier = post_entry(
+        &mut w,
+        "2026-02-10",
+        "Earlier",
+        &[("2100", "debit", "50.00"), ("1000", "credit", "50.00")],
+    );
+    let before = books.journal_raw();
+    for args in [
+        json!({"entry_id":earlier,"allocations":allocation("40.01"),"as_of":"2026-02-10"}),
+        json!({"entry_id":pay,"allocations":[],"as_of":"2026-01-01"}),
+        json!({"entry_id":earlier,"settles":[exp]}),
+    ] {
+        assert!(answer_of(&w.call("books.set_entry_settles", args)).is_err());
+        assert_eq!(books.journal_raw(), before);
+    }
+    ok(
+        &mut w,
+        "books.set_entry_settles",
+        json!({"entry_id":earlier,"allocations":allocation("40.00"),"as_of":"2026-02-10"}),
+    );
+    let report = ok(
+        &mut w,
+        "books.reimbursements",
+        json!({"as_of":"2026-03-01"}),
+    );
+    assert_eq!(report["known_paid"], "100.00");
+    assert_eq!(report["outstanding"], "0.00");
+    println!(
+        "Expense 100.00, paid 60.00, owed 40.00. Extra 40.01 refused. Additional 40.00 accepted, owed 0.00."
+    );
+}
+
+#[test]
+fn payer_and_status_filters_keep_subtotals_and_disclose_unresolved_credits() {
+    let books = Books::with("reimb-filter", "USD", Some(SETTINGS));
+    let mut w = books.session("filter");
+    add_account(&mut w, "1000", "Checking", "asset");
+    add_account(&mut w, "2100", "Due to Alice", "liability");
+    add_account(&mut w, "2170", "Due to members", "liability");
+    add_account(&mut w, "6100", "Purchases", "expense");
+    let alice = ok(
+        &mut w,
+        "books.add_party",
+        json!({"name":"Alice","roles":["member"]}),
+    )["party_id"]
+        .as_u64()
+        .unwrap();
+    let bob = ok(
+        &mut w,
+        "books.add_party",
+        json!({"name":"Bob","roles":["member"]}),
+    )["party_id"]
+        .as_u64()
+        .unwrap();
+    for (id, codes) in [(alice, vec!["2100", "2170"]), (bob, vec!["2170"])] {
+        ok(
+            &mut w,
+            "books.update_party",
+            json!({"party":id.to_string(),"creditor_of":codes}),
+        );
+    }
+    for (description, credit, amount) in [
+        ("Paper", "2100", "40.00"),
+        ("Unconfirmed purchase", "2170", "100.00"),
+    ] {
+        post_entry(
+            &mut w,
+            "2026-01-01",
+            description,
+            &[("6100", "debit", amount), (credit, "credit", amount)],
+        );
+    }
+    let before = books.journal_raw();
+    let filtered = ok(
+        &mut w,
+        "books.reimbursements",
+        json!({"as_of":"2026-01-02","payer":"Alice"}),
+    );
+    assert_eq!(filtered["outstanding"], "40.00");
+    assert_eq!(filtered["accounts"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        filtered["accounts"][0]["total_expenses"],
+        filtered["total_expenses"]
+    );
+    assert_eq!(filtered["excluded_unresolved_count"], 1);
+    assert_eq!(filtered["excluded_unresolved_credits"], "100.00");
+    let review = ok(
+        &mut w,
+        "books.reimbursements",
+        json!({"as_of":"2026-01-02","status":"needs_review"}),
+    );
+    assert_eq!(review["review_count"], 1);
+    assert_eq!(review["review_credits"], "100.00");
+    assert!(review["expenses"][0]["open"].is_null());
+    assert_eq!(review["outstanding"], "0.00");
+    assert_eq!(books.journal_raw(), before);
 }

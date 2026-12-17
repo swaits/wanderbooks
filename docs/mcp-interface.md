@@ -738,7 +738,7 @@ every tool over every book in ledger-store's `tests/fixtures/old-books`.
 
 ## Writes: one transaction, one request key (plan P15 2a, D-88)
 
-Every tool that can change the books (no `readOnlyHint`; 83 of the 140: the
+Every tool that can change the books (no `readOnlyHint`; 84 of the 143: the
 three that read what is sealed and put it in a file, `books.vendor_1099`,
 `books.get_w9` and `books.export_cpa_package`, are annotated so but write
 nothing and may answer with a full TIN, so they are read like any read)
@@ -2193,36 +2193,48 @@ checks the text blob's presence and hash.
   the note is required; an unknown or withdrawn attachment is refused.
 - `books.set_entry_settles { entry_id, settles?, allocations?,
   expected_allocations?, replace?, as_of? }` → `{ ok, entry_id, settles,
-  allocations, settlement_kind }`. Records what a payment pays back,
-  journaled as `entry.settles`. Pass `allocations: [{ expense_id, account_id,
-  amount }]` (recommended; requires journal feature
-  `reimbursement_allocations`) for exact reimbursement accounting on posted
-  standing original entries as of `as_of` (default today): expense net credit
-  and payment net debit must share the same owner liability account, amounts
-  must be strictly positive in base currency minor units, with no duplicate
-  `(expense_id, account_id)`, no payment-capacity or expense over-allocation,
-  no conflicting known payer, no cross-payment mixing with standing legacy
-  ID-only links, and no silent dropping of existing standing links unless
-  `expected_allocations` matches or `replace: true` is passed. Legacy ID-only
-  `settles: [entry_id]` remains supported (mutually exclusive with
-  `allocations`; cannot overwrite explicit allocations) and displays unknown
-  paid amounts without inventing a full payment. Changes no ledger balance.
-  Needs attention keeps both unlinked and partially repaid standing expenses
-  in `member_paid` until paid in full (IZ-18) and flags `reimbursement_overpaid`
-  if a reinstated payment creates excess.
-- `books.reimbursements { as_of?, account_id?, status?, payer? }` → `{ as_of,
-  currency, accounts, expenses, payments, total_expenses, known_paid,
-  known_open, known_excess, unknown_legacy_expense_total }` (`books:read`).
-  Pure report of standing member-paid expenses and reimbursement payments as
-  of `as_of` (default today). Derives exact `paid`, unclamped `open`
-  (`expense_amount - paid`, negative when overpaid), `excess`, and `status`
-  (`unpaid`, `partial`, `paid`, `overpaid`, `legacy_linked`), respecting
-  reversals by `as_of`. Legacy ID-only rows report `paid: null` and
-  `open: null` (unknown, never invented). Payer resolution reads existing
-  party/creditor accounting (`creditor_of` and member `entry_parties`) and
-  reports `ambiguous` or `unknown` without guessing. Filter by `account_id`,
-  `status` (`all`, `open`, `unpaid`, `partial`, `paid`, `overpaid`,
-  `legacy_linked`), or `payer` (party id or name).
+  allocations, settlement_kind }`. Read the payment with `books.get_entry`.
+  Use its id and the complete `allocations` list of
+  `{ expense_id, account_id, amount: "60.00" }`. Send the list you saw
+  in `expected_allocations` (empty for a new payment). It must match,
+  ignoring order. Without it, keep every existing link unless explicitly
+  replacing with `replace: true`. Earlier and reversed links are protected
+  too. Recording evidence changes no ledger balance.
+  - Both entries must be posted originals standing on `as_of` (default
+    today). Select a member liability credited by the purchase and debited
+    by the payment. Both must identify the same member. Name the creditor
+    with `books.update_party`. Separate liabilities let the vendor stay
+    on each purchase without ambiguity.
+  - Use exact positive base-currency minor units and each expense and
+    account pair once per payment. Each link must fit both the payment's
+    debit and the expense's remaining credit on every recorded date when
+    both stand. The validation date is recorded.
+  - The `reimbursement_allocations` journal feature extends `entry.settles`.
+    Earlier `settles: [entry_id]` links have no recorded amount. Convert
+    a legacy payment by replacing its ids with allocations for all those
+    purchases. Confirm multiple old payments one at a time. While a
+    relevant amount remains unknown, do not add a new payment. A new
+    ID-only link cannot hide explicit amounts.
+- `books.reimbursements { as_of?, account_id?, status?, payer? }`
+  (`books:read`) returns expenses, payments and account totals. A reversal
+  takes effect on its date. A reinstatement can expose excess.
+  `outstanding` sums positive amounts still owed. `known_excess` shows
+  overpayments separately. `known_open` is signed and can net them
+  together. `known_paid` sums recorded amounts.
+  - A legacy link leaves `paid` and `open` null. Its purchase appears in
+    `unknown_legacy_expense_total`. An unresolved creditor, a changed
+    payment recipient or a mix of financing and purchases also leaves
+    the remainder unknown. Read `review_reason`, `review_credits` and
+    `review_count` before relying on totals. A liability name can suggest
+    a review and never establishes a member's identity.
+  - `status` accepts `all`, `open`, `unpaid`, `partial`, `paid`, `overpaid`,
+    `legacy_linked` and `needs_review`. `payer` accepts a party id or name.
+    Filtered totals include only selected expenses. Each `ledger_balance`
+    covers the entire account. A payer filter also shows
+    `excluded_unresolved_count` and `excluded_unresolved_credits` for
+    rows that could not be assigned to a payer.
+  - Needs attention lists missing or partial matches, links missing
+    amounts and overpayments. No link initiates a payment.
 - `books.consolidate_duplicates { confirmed?, preview? }` → `{ status: "preview" |
   "consolidated", groups: [{ sha256, keep, withdraw, links }], withdrawn
   }`. For every set of attachments holding the same bytes it keeps the
@@ -2313,26 +2325,24 @@ posting.
     `journal`: each entry posted in the period, line by line; `iif`:
     every posted entry from the first through `as_of`, never a period),
     `tax_summary` (see "Tools — tax categories"), `fixed_asset_register`,
-    `ar_aging`, `ap_aging`, and `reimbursements` (as of `as_of`, default
-    today; `csv`, `xlsx`, `json`, and `pdf`: exact minor-unit amounts,
-    `"unknown"` / blank cells for legacy ID-only paid/open, unclamped
-    negative open on overpayment, and summary totals).
-    (as of a day; see "Tools — fixed assets"), `ar_aging`, `ap_aging`
+    `reimbursements` (exact amounts, separate outstanding and excess,
+    and unknowns where a link has no amount), `ar_aging` and `ap_aging`
     (as of a day: columns `number,party,date,due_date,terms,total,paid,
     discounted,outstanding,bucket,days_overdue`, one row per open
     document, then a tie-out line `TOTAL,,,,,,,,<Σ outstanding>,GL
     <account> <balance>,difference 0.00`; BS-ledger-8, 8.3.10).
   - Formats: `pdf` and `xlsx` for `profit_and_loss`,
     `balance_sheet`, `cash_flow`, `trial_balance`, `members_equity`,
-    `tax_summary` and `fixed_asset_register`; `xlsx`, `csv`, `json` for
+    `tax_summary`, `fixed_asset_register`, `reimbursements`, `ar_aging`
+    and `ap_aging`. Use `xlsx`, `csv` or `json` for
     every report (`general_ledger` and `general_journal` have no pdf);
     `iif` for `general_journal` (alias `journal`), for QuickBooks Desktop.
   - Dates (BS-period-3): the period reports (`profit_and_loss`,
     `cash_flow`, `members_equity`, `tax_summary`, `general_ledger`, and
     `general_journal` as csv, json and xlsx) take `start` and `end`
     (omitted: the fiscal year to date; a start after the end is
-    refused); `balance_sheet`, `trial_balance`, `fixed_asset_register`
-    and `iif` take `as_of` (omitted: today, the company's time zone).
+    refused). `balance_sheet`, `trial_balance`, `fixed_asset_register`,
+    `ar_aging`, `ap_aging`, `reimbursements` and `iif` take `as_of` (omitted: today, the company's time zone).
   - IIF (BS-format-2; plan D-36): plain ASCII text, every
     line ending CR LF (`text/plain`, handed over like every export): every posted entry
     from the first through `as_of`, period-closing entries left out
@@ -2468,7 +2478,7 @@ posting.
   row_decisions?, source_attachment_id? }` →
   `{ preview_digest, ready_to_import, bank_account_code, bank_account_type,
   currency, headers?, column_count, mapping, summary, file_flags?, rows,
-  source_attachment_id, source_would_link, masked_count, masked,
+  matching_note, source_attachment_id, source_would_link, masked_count, masked,
   masked_note? }`: read-only preview using the exact same planning logic as
   `books.import_bank_csv` without consuming the upload, linking any
   attachment, or writing drafts (`books:read`, `readOnlyHint: true`, no
@@ -3077,6 +3087,10 @@ until the owner upgrades them.
 
 ## Tools — CPA handoff
 
+When reimbursement expense rows exist, the CPA package includes
+`reimbursements.csv` with the same figures as the standalone CSV at
+the package date. Check unresolved amounts separately.
+
 - `books.export_cpa_package { as_of?, without_audit_reason?, cash_accounts?, financing_accounts?,
   investing_accounts?, include_receipts?, include_tins?,
   allow_open_drafts?: { reason } }` → `{ file,
@@ -3204,7 +3218,8 @@ state and discard tools wait for the books' format upgrade).
   feature `draft_line_account`; requires `books:write` and `request_key`).
   Preserves entry id, amounts, sides, receipts, class (project), FX
   metadata, draft state, and party tags. Refuses stale `expected_account`,
-  no-op same-account edits, posted entries, closed periods, unknown,
+  same-account edits, changes erasing all net movement, posted entries,
+  closed periods, unknown,
   placeholder, or control accounts, document-tagged/reversal/system
   entries, and changes that make existing party shares inconsistent.
   Invalidates prior approvals and posting/discard previews.

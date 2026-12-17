@@ -402,26 +402,30 @@ INVARIANTS:
   4. An annotation (`attachment.annotated`) records what a human read off
      a file and changes no amount, no file and no posting; its fields are
      a closed list. At least one field or the note is present.
-  5. `entry.settles` records what a payment pays back, either as legacy
-     ID-only links (feature `attachment_text`: every named entry exists,
-     none itself, none twice; paid amount stays unknown and is never
-     invented) or as explicit reimbursement allocations (feature
-     `reimbursement_allocations`: `(payment, expense, owner liability
-     account, amount)` on posted standing originals as of date, same owner
-     liability with positive expense net credit and payment net debit,
-     positive exact minor units, no over-allocation, duplicate pair,
-     conflicting known payer, cross-payment legacy mixing, or stale link
-     replacement). Paid, open (`expense - paid`, unclamped so a reinstated
-     payment surfaces excess without clamping), and status derive as of
-     date respecting reversals (BS-ledger-5, BS-ledger-6). Payer resolves
-     solely from party/creditor accounting (`creditor_of` and member
-     `entry_parties`), never guessing in ambiguity. Needs attention groups
-     standing unlinked and partially repaid member expenses into one
-     `member_paid` item per owner liability account (count plus separate
-     exact current ledger balance, read-only drilldown via
-     `books.search_entries`, no duplicate `due_to_owners` item) and raises
-     `reimbursement_overpaid` when standing allocations exceed an expense;
-     the books never guess or infer repayment (IZ-18).
+  5. `entry.settles` links a payment to purchases without moving a
+     balance (IZ-18, Bookspec law 50). Earlier ID-only links identify
+     entries, never amounts. Each id exists, differs from the payment
+     and appears once. Only accounts debited by the payment match.
+     An old payment can be confirmed while another remains unquantified.
+     The known minimum stays visible and the remainder stays unknown.
+     A new ID-only link cannot conceal an explicit allocation.
+     With `reimbursement_allocations` the payment names each expense,
+     member liability and exact positive amount once. Both entries must
+     be posted originals standing on the stated date. Each needs the
+     same identified member creditor. A name alone, a shared account
+     without a unique member, and a mix of purchase and financing need
+     review. Loans, transfers and distributions alone are excluded.
+     Changing a creditor cannot reassign a recorded payment on replay.
+     All allocations on the payment fit its net debit to that liability.
+     At creation, on every recorded date when payment and expense stand,
+     the allocations fit the purchase's net credit. No earlier `as_of`
+     bypasses this check or the replacement guard on stored links.
+     Reversals and reinstatements change which links count on a report
+     date (BS-ledger-5, BS-ledger-6). Report the signed remainder,
+     positive amounts owed and excess separately. Unconfirmed credits
+     stay out of the amounts owed. Needs attention groups unlinked and
+     partly repaid expenses by account, asks for missing legacy amounts
+     and flags known excess. Never allocate by date order or guess.
   6. Every refusal leaves the journal unchanged; NEVER panics.
 SCENARIOS:
   1. A text PDF filed: one extraction record, its text a blob, `ok`.

@@ -54,6 +54,8 @@ fn needs_attention_keeps_partial_clears_paid_and_flags_reinstated_overpayment() 
     let due = s
         .add_account("2100", "Due to Alice", AccountType::Liability, None, false)
         .unwrap();
+    let member = s.add_party("Alice", &[ledger_core::Role::Member]).unwrap();
+    s.set_party_creditor(member, due, true).unwrap();
     let exp_acct = s
         .add_account("6100", "Supplies", AccountType::Expense, None, false)
         .unwrap();
@@ -207,6 +209,43 @@ fn csv_and_statement_exports_show_exact_amounts_unknown_legacy_and_no_clamping()
 
     let codes = ["1000".to_string()];
     let csv = reimbursements_csv(s.ledger(), d("2026-02-10"), &codes).unwrap();
+    let company = Company::default();
+    let settings = Settings {
+        company: &company,
+        cash_accounts: &codes,
+        financing_accounts: &[],
+        investing_accounts: &[],
+    };
+    let items = find(&s, d("2026-02-10"), &settings);
+    assert!(
+        items
+            .iter()
+            .any(|item| item.kind == "reimbursement_amount_missing"
+                && item.target == Target::Account(due))
+    );
+    let package = ledger_package::build_package(
+        &s,
+        &settings,
+        &ledger_package::PackageRequest {
+            as_of: d("2026-02-10"),
+            prepared_on: d("2026-03-01"),
+            cash_accounts: &[],
+            financing_accounts: &[],
+            investing_accounts: &[],
+            include_receipts: false,
+            tins: None,
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        package
+            .files
+            .iter()
+            .find(|(name, _)| name == "reimbursements.csv")
+            .unwrap()
+            .1,
+        csv.as_bytes()
+    );
     let lines: Vec<&str> = csv.lines().collect();
     assert_eq!(lines[0], REIMBURSEMENTS_CSV_HEADER);
     assert!(
@@ -233,6 +272,7 @@ fn csv_and_statement_exports_show_exact_amounts_unknown_legacy_and_no_clamping()
         lines[3]
     );
 
+    assert!(lines[3].ends_with(",40.00,60.00,0.00,"));
     // Statement for XLSX route preserves None cells for legacy paid/open/excess.
     let stmt = reimbursements_statement(s.ledger(), d("2026-02-10"), &codes).unwrap();
     assert_eq!(stmt.title, "Reimbursements");
@@ -241,7 +281,10 @@ fn csv_and_statement_exports_show_exact_amounts_unknown_legacy_and_no_clamping()
         .iter()
         .find(|r| r.label.contains("Legacy item"))
         .unwrap();
-    assert_eq!(leg_row.amounts, vec![Some(dec("75.00")), None, None, None]);
+    assert_eq!(
+        leg_row.amounts,
+        vec![Some(dec("75.00")), None, None, None, None]
+    );
     // Render through ledger-import XLSX writer to confirm valid spreadsheet bytes!
     let company = Company::default();
     let meta = ledger_package::report_meta(&company, d("2026-02-10"), s.head().0);

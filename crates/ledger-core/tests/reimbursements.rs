@@ -102,7 +102,7 @@ fn fixture() -> Fixture {
 
 #[test]
 fn partial_reimbursement_leaves_exact_open_then_later_payoff_closes_it() {
-    let mut f = fixture();
+    let mut f = named_fixture();
     let exp = post(
         &mut f.l,
         d(2026, 1, 10),
@@ -200,7 +200,7 @@ fn partial_reimbursement_leaves_exact_open_then_later_payoff_closes_it() {
 
 #[test]
 fn reversing_payment_reopens_and_reinstating_creates_unclamped_excess() {
-    let mut f = fixture();
+    let mut f = named_fixture();
     let exp = post(
         &mut f.l,
         d(2026, 1, 10),
@@ -307,7 +307,7 @@ fn reversing_payment_reopens_and_reinstating_creates_unclamped_excess() {
 
 #[test]
 fn wrong_account_non_owner_liability_and_mismatched_accounts_refused() {
-    let mut f = fixture();
+    let mut f = named_fixture();
     let exp_alice = post(
         &mut f.l,
         d(2026, 1, 10),
@@ -388,7 +388,7 @@ fn wrong_account_non_owner_liability_and_mismatched_accounts_refused() {
 
 #[test]
 fn splits_across_expenses_and_accounts_work_and_conserve_capacity() {
-    let mut f = fixture();
+    let mut f = named_fixture();
     // Single expense split across two expense categories and two owner liabilities!
     let split_exp = post(
         &mut f.l,
@@ -449,7 +449,7 @@ fn splits_across_expenses_and_accounts_work_and_conserve_capacity() {
 
 #[test]
 fn duplicate_overpayment_minor_unit_and_non_standing_refusals() {
-    let mut f = fixture();
+    let mut f = named_fixture();
     let exp = post(
         &mut f.l,
         d(2026, 3, 1),
@@ -621,7 +621,7 @@ fn duplicate_overpayment_minor_unit_and_non_standing_refusals() {
 
 #[test]
 fn stale_link_replacement_guarded_and_expected_allocations_checked() {
-    let mut f = fixture();
+    let mut f = named_fixture();
     let e1 = post(
         &mut f.l,
         d(2026, 4, 1),
@@ -733,7 +733,7 @@ fn stale_link_replacement_guarded_and_expected_allocations_checked() {
 
 #[test]
 fn legacy_id_only_link_shows_unknown_paid_and_blocks_cross_payment_double_count() {
-    let mut f = fixture();
+    let mut f = named_fixture();
     let exp = post(
         &mut f.l,
         d(2026, 5, 1),
@@ -919,7 +919,7 @@ fn payer_resolution_uses_party_creditor_accounting_without_guessing() {
 
 #[test]
 fn reversing_expense_removes_it_and_lets_payment_reallocate_cleanly() {
-    let mut f = fixture();
+    let mut f = named_fixture();
     let e1 = post(
         &mut f.l,
         d(2026, 7, 1),
@@ -970,12 +970,25 @@ fn reversing_expense_removes_it_and_lets_payment_reallocate_cleanly() {
     assert_eq!(prow.non_standing_allocated, dec("40.00"));
     assert!(!prow.allocations[0].expense_stands);
 
-    // Reallocating p1 to e2 succeeds cleanly without replace=true because e1 no longer stands.
+    // A reversed expense still has recorded history. Confirm its removal.
+    let replacement = vec![alloc(e2, f.due_alice, "40.00")];
+    assert!(
+        f.l.set_entry_reimbursement_allocations(
+            p1,
+            replacement.clone(),
+            d(2026, 7, 5),
+            Default::default()
+        )
+        .is_err()
+    );
     f.l.set_entry_reimbursement_allocations(
         p1,
-        vec![alloc(e2, f.due_alice, "40.00")],
+        replacement,
         d(2026, 7, 5),
-        AllocationReplaceOptions::default(),
+        AllocationReplaceOptions {
+            replace: true,
+            ..Default::default()
+        },
     )
     .unwrap();
     let rep2 =
@@ -1073,7 +1086,7 @@ fn member_creditor_account_without_due_to_name_and_jpy_minor_units() {
 
 #[test]
 fn future_dated_self_settlement_and_replay_rewind_safety() {
-    let mut f = fixture();
+    let mut f = named_fixture();
     let exp = post(
         &mut f.l,
         d(2026, 9, 10),
@@ -1138,7 +1151,7 @@ fn future_dated_self_settlement_and_replay_rewind_safety() {
 
 #[test]
 fn net_credit_and_net_debit_handle_multiple_and_offsetting_lines() {
-    let mut f = fixture();
+    let mut f = named_fixture();
     // Expense with two credits (70 + 50) and one debit offset (20) on Due to Alice => net credit 100.00.
     let exp = post(
         &mut f.l,
@@ -1192,7 +1205,7 @@ fn net_credit_and_net_debit_handle_multiple_and_offsetting_lines() {
 
 #[test]
 fn single_payment_split_across_three_expenses_tracks_exact_unallocated_capacity() {
-    let mut f = fixture();
+    let mut f = named_fixture();
     let e1 = post(
         &mut f.l,
         d(2026, 10, 10),
@@ -1275,4 +1288,359 @@ fn conflicting_member_tag_on_sole_creditor_account_reports_ambiguous_never_guess
         &rep.expenses[0].payer,
         PayerResolution::Ambiguous { candidates } if candidates.len() == 2
     ));
+}
+
+// Posted facts can affect dates outside the question the caller asked.
+impl Fixture {
+    fn record(&mut self, month: u32, debit: AccountId, credit: AccountId, amount: &str) -> EntryId {
+        post(
+            &mut self.l,
+            d(2026, month, 1),
+            "Example",
+            &[
+                (debit, Side::Debit, usd(amount)),
+                (credit, Side::Credit, usd(amount)),
+            ],
+        )
+    }
+    fn link(
+        &mut self,
+        payment: EntryId,
+        expense: EntryId,
+        account: AccountId,
+        amount: &str,
+        month: u32,
+    ) -> Result<(), LedgerError> {
+        self.l.set_entry_reimbursement_allocations(
+            payment,
+            vec![alloc(expense, account, amount)],
+            d(2026, month, 15),
+            Default::default(),
+        )
+    }
+}
+fn named_fixture() -> Fixture {
+    let mut f = fixture();
+    for (label, account) in [("Alice", f.due_alice), ("Bob", f.due_bob)] {
+        let m = f.l.add_party(label, &[Role::Member]).unwrap();
+        f.l.set_party_creditor(m, account, true).unwrap();
+        f.l.set_party_creditor(m, f.due_joint, true).unwrap();
+    }
+    f
+}
+
+#[test]
+fn as_of_never_hides_an_overlapping_later_payment_even_if_it_has_since_reversed() {
+    for reverse in [false, true] {
+        let mut f = named_fixture();
+        let exp = f.record(1, f.supplies, f.due_alice, "100");
+        let later = f.record(3, f.due_alice, f.cash, "100");
+        f.link(later, exp, f.due_alice, "100", 3).unwrap();
+        if reverse {
+            f.l.reverse_entry(later, d(2026, 4, 1), "returned").unwrap();
+        }
+        let prior = f.record(2, f.due_alice, f.cash, "100");
+        assert!(f.link(prior, exp, f.due_alice, "100", 2).is_err());
+        assert!(f.l.entry_reimbursement_allocations(prior).is_none());
+        let r = f.l.reimbursements_report(d(2026, 3, 15), &[]).unwrap();
+        assert_eq!(r.known_paid, dec("100"));
+        assert_eq!(r.known_open, dec("0"));
+    }
+}
+
+#[test]
+fn a_reinstatement_already_on_file_is_considered_when_a_payment_is_linked() {
+    let mut f = named_fixture();
+    let exp = f.record(1, f.supplies, f.due_alice, "100");
+    let first = f.record(1, f.due_alice, f.cash, "100");
+    f.link(first, exp, f.due_alice, "100", 1).unwrap();
+    let reversal = f.l.reverse_entry(first, d(2026, 2, 1), "returned").unwrap();
+    f.l.reverse_entry(reversal, d(2026, 4, 1), "restored")
+        .unwrap();
+    let next = f.record(3, f.due_alice, f.cash, "100");
+    assert!(f.link(next, exp, f.due_alice, "100", 3).is_err());
+    // The same two payments are legitimate if their effective intervals do not overlap.
+    f.l.reverse_entry(next, d(2026, 4, 1), "unneeded").unwrap();
+    f.link(next, exp, f.due_alice, "100", 3).unwrap();
+    for month in [1, 3, 4] {
+        assert_eq!(
+            f.l.reimbursements_report(d(2026, month, 15), &[])
+                .unwrap()
+                .known_paid,
+            dec("100")
+        );
+    }
+}
+
+#[test]
+fn a_report_date_before_the_expense_does_not_authorize_dropping_any_stored_link() {
+    for legacy in [false, true] {
+        let mut f = named_fixture();
+        let exp = f.record(2, f.supplies, f.due_alice, "100");
+        let pay = f.record(3, f.due_alice, f.cash, "40");
+        if legacy {
+            f.l.set_entry_settles(pay, vec![exp]).unwrap();
+        } else {
+            f.link(pay, exp, f.due_alice, "40", 3).unwrap();
+        }
+        assert!(
+            f.l.set_entry_reimbursement_allocations(pay, vec![], d(2026, 1, 1), Default::default())
+                .is_err()
+        );
+        assert_eq!(f.l.entry_settles(pay), &[exp]);
+    }
+}
+
+#[test]
+fn a_new_unknown_link_cannot_hide_a_known_amount() {
+    let mut f = named_fixture();
+    let exp = f.record(1, f.supplies, f.due_alice, "100");
+    let first = f.record(2, f.due_alice, f.cash, "40");
+    f.link(first, exp, f.due_alice, "40", 2).unwrap();
+    for account in [f.supplies, f.due_alice] {
+        let second = f.record(3, account, f.cash, "5");
+        assert!(f.l.set_entry_settles(second, vec![exp]).is_err());
+        assert!(f.l.entry_settles(second).is_empty());
+    }
+    assert_eq!(
+        f.l.reimbursements_report(d(2026, 3, 3), &[])
+            .unwrap()
+            .known_open,
+        dec("60")
+    );
+}
+
+#[test]
+fn legacy_payments_can_be_confirmed_in_turn_without_discarding_evidence() {
+    let mut f = named_fixture();
+    let exp = f.record(1, f.supplies, f.due_alice, "100");
+    let a = f.record(2, f.due_alice, f.cash, "40");
+    let b = f.record(3, f.due_alice, f.cash, "60");
+    for p in [a, b] {
+        f.l.set_entry_settles(p, vec![exp]).unwrap();
+    }
+    f.link(a, exp, f.due_alice, "40", 3).unwrap();
+    let r = f.l.reimbursements_report(d(2026, 3, 15), &[]).unwrap();
+    assert_eq!(r.expenses[0].payments.len(), 2);
+    assert_eq!(r.expenses[0].open, None);
+    assert_eq!(r.known_paid, dec("40"));
+    assert_eq!(f.l.entry_settles(b), &[exp]);
+    f.link(b, exp, f.due_alice, "60", 3).unwrap();
+    let r = f.l.reimbursements_report(d(2026, 3, 15), &[]).unwrap();
+    assert_eq!(r.expenses[0].open, Some(dec("0")));
+    assert_eq!(r.known_paid, dec("100"));
+}
+
+#[test]
+fn legacy_link_identifies_only_a_liability_that_the_payment_debits() {
+    let mut f = named_fixture();
+    let exp = post(
+        &mut f.l,
+        d(2026, 1, 1),
+        "shared",
+        &[
+            (f.supplies, Side::Debit, usd("200")),
+            (f.due_alice, Side::Credit, usd("100")),
+            (f.due_bob, Side::Credit, usd("100")),
+        ],
+    );
+    let alice = f.record(2, f.due_alice, f.cash, "100");
+    f.l.set_entry_settles(alice, vec![exp]).unwrap();
+    let r = f.l.reimbursements_report(d(2026, 2, 15), &[]).unwrap();
+    assert_eq!(r.expenses[0].status, ReimbursementStatus::LegacyLinked);
+    assert_eq!(r.expenses[1].open, Some(dec("100")));
+    let bob = f.record(3, f.due_bob, f.cash, "100");
+    f.link(bob, exp, f.due_bob, "100", 3).unwrap();
+    let r = f.l.reimbursements_report(d(2026, 3, 15), &[]).unwrap();
+    assert_eq!(r.expenses[1].status, ReimbursementStatus::Paid);
+}
+
+#[test]
+fn distribution_and_cash_loan_do_not_become_reimbursable_expenses() {
+    let mut f = named_fixture();
+    let dist =
+        f.l.add_account("3100", "Distributions", AccountType::Equity, None, false)
+            .unwrap();
+    let state =
+        f.l.add_account(
+            "2200",
+            "Sales Tax Due to State",
+            AccountType::Liability,
+            None,
+            false,
+        )
+        .unwrap();
+    let pure = f.record(1, dist, f.due_alice, "500");
+    let transfer = f.record(1, f.due_bob, f.due_alice, "500");
+    let tax = f.record(1, f.supplies, state, "75");
+    let mixed = post(
+        &mut f.l,
+        d(2026, 1, 5),
+        "loan and fee",
+        &[
+            (f.cash, Side::Debit, usd("900")),
+            (f.supplies, Side::Debit, usd("100")),
+            (f.due_alice, Side::Credit, usd("1000")),
+        ],
+    );
+    let pay = f.record(2, f.due_alice, f.cash, "1000");
+    for e in [pure, transfer, mixed] {
+        assert!(f.link(pay, e, f.due_alice, "500", 2).is_err(), "entry {e}");
+    }
+    let r =
+        f.l.reimbursements_report(d(2026, 2, 15), &["1000".into()])
+            .unwrap();
+    assert!(
+        r.expenses
+            .iter()
+            .all(|r| ![pure, transfer, tax].contains(&r.expense_id))
+    );
+    assert_eq!(
+        r.expenses
+            .iter()
+            .find(|r| r.expense_id == mixed)
+            .unwrap()
+            .open,
+        None
+    );
+    assert_eq!(r.known_open, dec("0"));
+    assert_eq!(r.total_expenses, dec("0"));
+}
+
+#[test]
+fn an_ambiguous_or_unregistered_creditor_cannot_be_paid_by_guessing() {
+    let mut f = named_fixture();
+    let vendor = f.l.add_party("Store", &[Role::Contractor]).unwrap();
+    let bob = f.l.creditors_of(f.due_bob)[0];
+    let e = f.record(1, f.supplies, f.due_joint, "100");
+    let p = f.record(2, f.due_joint, f.cash, "100");
+    f.l.set_entry_party(e, Some(vendor)).unwrap();
+    f.l.set_entry_party(p, Some(bob)).unwrap();
+    assert!(f.link(p, e, f.due_joint, "100", 2).is_err());
+    f.l.set_entry_party(e, Some(bob)).unwrap();
+    f.link(p, e, f.due_joint, "100", 2).unwrap();
+    let mut f = fixture();
+    let exp = f.record(1, f.software, f.due_bob, "50");
+    let pay = f.record(2, f.due_bob, f.cash, "50");
+    assert!(f.link(pay, exp, f.due_bob, "50", 2).is_err());
+    let r = f.l.reimbursements_report(d(2026, 2, 15), &[]).unwrap();
+    assert_eq!(r.known_open, dec("0"));
+    assert_eq!(r.expenses[0].open, None);
+}
+
+#[test]
+fn an_overpayment_to_one_member_never_conceals_money_owed_to_another() {
+    let mut f = named_fixture();
+    let exp = f.record(1, f.supplies, f.due_alice, "100");
+    f.record(1, f.supplies, f.due_bob, "100");
+    let first = f.record(2, f.due_alice, f.cash, "100");
+    f.link(first, exp, f.due_alice, "100", 2).unwrap();
+    let reversal = f.l.reverse_entry(first, d(2026, 3, 1), "returned").unwrap();
+    let replacement = f.record(4, f.due_alice, f.cash, "100");
+    f.link(replacement, exp, f.due_alice, "100", 4).unwrap();
+    f.l.reverse_entry(reversal, d(2026, 5, 1), "restored")
+        .unwrap();
+    let mut r = f.l.reimbursements_report(d(2026, 5, 2), &[]).unwrap();
+    assert_eq!(r.known_open, dec("0"));
+    assert_eq!(r.known_excess, dec("100"));
+    assert_eq!(r.outstanding, dec("100"));
+    assert_eq!(r.accounts[0].outstanding, dec("0"));
+    assert_eq!(r.accounts[1].outstanding, dec("100"));
+    r.expenses
+        .retain(|e| e.status == ReimbursementStatus::Overpaid);
+    r.refresh_totals().unwrap();
+    assert_eq!(r.accounts[1].expense_count, 0);
+    assert_eq!(r.known_open, dec("-100"));
+    assert_eq!(r.outstanding, dec("0"));
+}
+
+/// A comparison with the executable pinned law, including the derivation of
+/// the open amount and unused capacity from the posted lines and their dates.
+#[test]
+#[ignore = "just lean-model runs this against the built Bookspec package"]
+fn allocations_agree_with_bookspec() {
+    let run = std::process::Command::new("lake")
+        .current_dir(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../verify/lean"))
+        .args(["env", "lean", "--run", "CheckAllocations.lean"])
+        .output()
+        .expect("lake required");
+    let cases = String::from_utf8(run.stdout).unwrap();
+    assert!(
+        run.status.success(),
+        "{cases}{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    let mut accepted = 0;
+    let mut refused = 0;
+    let cents = |n| Decimal::new(n, 2);
+    for case in cases.lines() {
+        let [prior, used, debit, reversed, next, owed, free]: [i64; 7] = case
+            .split_whitespace()
+            .map(|s| s.parse().unwrap())
+            .collect::<Vec<_>>()
+            .try_into()
+            .unwrap();
+        let mut f = named_fixture();
+        let due = f.due_alice;
+        let one = f.record(1, f.supplies, due, "100");
+        let two = f.record(1, f.software, due, "100");
+        let earlier = f.record(2, due, f.cash, &cents(prior).to_string());
+        f.link(earlier, one, due, &cents(prior).to_string(), 2)
+            .unwrap();
+        if reversed == 1 {
+            f.l.reverse_entry(earlier, d(2026, 3, 1), "returned")
+                .unwrap();
+        }
+        let later = f.record(4, due, f.cash, &cents(debit).to_string());
+        let assigned = alloc(two, due, &cents(used).to_string());
+        let day = d(2026, 4, 2);
+        f.l.set_entry_reimbursement_allocations(
+            later,
+            vec![assigned.clone()],
+            day,
+            Default::default(),
+        )
+        .unwrap();
+        let before = f.l.reimbursements_report(day, &[]).unwrap();
+        let got = f.l.set_entry_reimbursement_allocations(
+            later,
+            vec![assigned, alloc(one, due, &cents(next).to_string())],
+            day,
+            Default::default(),
+        );
+        let after = f.l.reimbursements_report(day, &[]).unwrap();
+        if owed < 0 {
+            refused += 1;
+            assert!(got.is_err(), "accepted {case}");
+            assert_eq!(before, after, "refusal changed {case}");
+        } else {
+            accepted += 1;
+            got.unwrap_or_else(|e| panic!("{case}: {e}"));
+            assert_eq!(
+                after
+                    .expenses
+                    .iter()
+                    .find(|e| e.expense_id == one)
+                    .unwrap()
+                    .open,
+                Some(cents(owed)),
+                "{case}"
+            );
+            assert_eq!(
+                after
+                    .payments
+                    .iter()
+                    .find(|p| p.payment_id == later)
+                    .unwrap()
+                    .unallocated,
+                Some(cents(free)),
+                "{case}"
+            );
+        }
+    }
+    assert_eq!(accepted + refused, 64 * 2 * 7);
+    assert!(accepted > 0 && refused > 0);
+    println!(
+        "Bookspec reimbursement decisions and both balances agreed on {accepted} accepted cases and {refused} refusals"
+    );
 }

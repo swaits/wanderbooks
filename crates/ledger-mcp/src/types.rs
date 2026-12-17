@@ -6132,7 +6132,7 @@ pub struct ReimbursementsParams {
     #[serde(default)]
     pub account_id: Option<u64>,
     /// Optional filter: "all" (default), "open" (unpaid or partial), "unpaid",
-    /// "partial", "paid", "overpaid", or "legacy_linked".
+    /// "partial", "paid", "overpaid", "needs_review" or "legacy_linked".
     #[serde(default)]
     pub status: Option<String>,
     /// Optional filter to a resolved payer (party id or name).
@@ -6196,7 +6196,11 @@ pub struct ReimbursementExpenseRowOut {
     pub payer: ReimbursementPayerOut,
     /// Exact net credit on the owner liability account.
     pub expense_amount: String,
-    /// Exact standing paid amount, or null for legacy ID-only links (unknown).
+    /// Sum of explicit payments, even when other linked amounts are unknown.
+    pub known_paid: String,
+    /// What must be confirmed before treating the credit as a member expense.
+    pub review_reason: Option<String>,
+    /// Complete repayment amount if known.
     pub paid: Option<String>,
     /// Exact `expense_amount - paid` (negative when overpaid, never clamped),
     /// or null for legacy ID-only links.
@@ -6204,7 +6208,7 @@ pub struct ReimbursementExpenseRowOut {
     /// Exact excess `paid - expense_amount` when overpaid, `"0.00"` otherwise,
     /// or null for legacy ID-only links.
     pub excess: Option<String>,
-    /// `"unpaid"`, `"partial"`, `"paid"`, `"overpaid"`, or `"legacy_linked"`.
+    /// `"unpaid"`, `"partial"`, `"paid"`, `"overpaid"`, `"needs_review"` or `"legacy_linked"`.
     pub status: String,
     /// Standing payments linked to this expense.
     pub payments: Vec<ReimbursementExpensePaymentOut>,
@@ -6283,6 +6287,12 @@ pub struct ReimbursementAccountSummaryOut {
     pub known_paid: String,
     /// Sum of known unclamped open amounts.
     pub known_open: String,
+    /// Sum of positive open balances. Excess on another row never offsets this.
+    pub outstanding: String,
+    /// Total unconfirmed credits excluded from expense and outstanding totals.
+    pub review_credits: String,
+    /// Rows with an unresolved payer or purchase amount.
+    pub review_count: usize,
     /// Sum of known excess amounts.
     pub known_excess: String,
     /// Sum of expense amounts under legacy ID-only links (paid unknown).
@@ -6292,6 +6302,10 @@ pub struct ReimbursementAccountSummaryOut {
 /// Result of `books.reimbursements`.
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct ReimbursementsOut {
+    /// Rows omitted by a payer filter because no unique member was established.
+    pub excluded_unresolved_count: usize,
+    /// Net owner credits on those omitted rows, not an amount owed.
+    pub excluded_unresolved_credits: String,
     /// As-of date, YYYY-MM-DD.
     pub as_of: String,
     /// Base currency code.
@@ -6308,6 +6322,12 @@ pub struct ReimbursementsOut {
     pub known_paid: String,
     /// Grand total of known unclamped open amounts (in filtered rows).
     pub known_open: String,
+    /// Sum of positive open balances. Excess on another row never offsets this.
+    pub outstanding: String,
+    /// Total unconfirmed credits excluded from expense and outstanding totals.
+    pub review_credits: String,
+    /// Rows with an unresolved payer or purchase amount.
+    pub review_count: usize,
     /// Grand total of known excess amounts (in filtered rows).
     pub known_excess: String,
     /// Grand total of expense amounts with legacy ID-only links (paid unknown).

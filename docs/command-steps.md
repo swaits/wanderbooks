@@ -234,7 +234,7 @@ In source order. "door" in a note marks a command that exists for replay.
 | `replay_annotate_attachment` | record |  |
 | `set_entry_settles` | record |  |
 | `replay_set_entry_settles` | record |  |
-| `set_entry_reimbursement_allocations` | record | exact reimbursement allocations (WB-ledger-15) |
+| `set_entry_reimbursement_allocations` | record | keeps balances fixed. Law 50 separately bounds the amount on each payment and expense (WB-ledger-15) |
 | `replay_set_entry_reimbursement_allocations` | record | door: replay of exact reimbursement allocations (BS-entry-4) |
 | `apply_convention` | record |  |
 | `apply_convention_source` | record |  |
@@ -247,7 +247,7 @@ In source order. "door" in a note marks a command that exists for replay.
 | `apply_approval` | record |  |
 | `add_class` | record |  |
 | `set_line_class` | record | a note on a draft: no line moves |
-| `set_draft_line_account` | recategorize | changes the account of one draft line in place |
+| `set_draft_line_account` | recategorize | changes one draft account under law 49. Rust also checks the expected account and refuses erasing all net movement |
 | `replay_set_draft_line_account` | recategorize | door: without live policy/control/closed-period checks; the post still refuses |
 | `replay_class` | record |  |
 | `set_project` | record |  |

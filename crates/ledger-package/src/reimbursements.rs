@@ -6,12 +6,13 @@
 //! paid/open/excess and never invent a full payment.
 
 use chrono::NaiveDate;
-use ledger_core::{Ledger, ReimbursementExpensePayment, ReimbursementStatus};
+use ledger_core::{Ledger, ReimbursementExpensePayment, ReimbursementReport, ReimbursementStatus};
+use rust_decimal::Decimal;
 
 use crate::text::{csv_escape, money};
 
 /// The CSV header for `books.export` (`report: "reimbursements"`, `format: "csv"`).
-pub const REIMBURSEMENTS_CSV_HEADER: &str = "expense_id,date,description,account_code,account_name,payer,payer_status,expense_amount,paid,open,excess,status,payments";
+pub const REIMBURSEMENTS_CSV_HEADER: &str = "expense_id,date,description,account_code,account_name,payer,payer_status,expense_amount,paid,net_open,excess,status,payments,known_paid,outstanding,review_credits,review_reason";
 
 fn format_payments(payments: &[ReimbursementExpensePayment]) -> String {
     let parts: Vec<String> = payments
@@ -35,6 +36,10 @@ pub fn reimbursements_csv(
     let report = ledger
         .reimbursements_report(as_of, cash_codes)
         .map_err(|e| e.to_string())?;
+    Ok(report_csv(&report))
+}
+
+pub(crate) fn report_csv(report: &ReimbursementReport) -> String {
     let mut out = String::from(REIMBURSEMENTS_CSV_HEADER);
     out.push('\n');
     for r in &report.expenses {
@@ -42,7 +47,7 @@ pub fn reimbursements_csv(
         let open = r.open.map(money).unwrap_or_else(|| "unknown".to_string());
         let excess = r.excess.map(money).unwrap_or_else(|| "unknown".to_string());
         out.push_str(&format!(
-            "{},{},{},{},{},{},{},{},{},{},{},{},{}\n",
+            "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}\n",
             r.expense_id,
             r.date,
             csv_escape(&r.description),
@@ -56,6 +61,16 @@ pub fn reimbursements_csv(
             excess,
             r.status.as_str(),
             csv_escape(&format_payments(&r.payments)),
+            money(r.known_paid),
+            r.open
+                .map(|o| money(o.max(Decimal::ZERO)))
+                .unwrap_or_else(|| "unknown".into()),
+            if r.review_reason.is_some() {
+                money(r.expense_amount)
+            } else {
+                String::new()
+            },
+            csv_escape(r.review_reason.as_deref().unwrap_or("")),
         ));
     }
     let legacy_note = if report.unknown_legacy_expense_total.is_zero() {
@@ -67,14 +82,17 @@ pub fn reimbursements_csv(
         )
     };
     out.push_str(&format!(
-        "TOTAL,,,,,,,{},{},{},{},{},\n",
+        "TOTAL,,,,,,,{},{},{},{},{},,{},{},{},\n",
         money(report.total_expenses),
         money(report.known_paid),
         money(report.known_open),
         money(report.known_excess),
         csv_escape(&legacy_note),
+        money(report.known_paid),
+        money(report.outstanding),
+        money(report.review_credits),
     ));
-    Ok(out)
+    out
 }
 
 /// Lay out the reimbursement report as a [`ledger_import::Statement`] for the
@@ -90,7 +108,7 @@ pub fn reimbursements_statement(
         .reimbursements_report(as_of, cash_codes)
         .map_err(|e| e.to_string())?;
 
-    let columns: Vec<String> = ["Expense", "Paid", "Open", "Excess"]
+    let columns: Vec<String> = ["Expense", "Known paid", "Net open", "Excess", "Owed"]
         .into_iter()
         .map(str::to_string)
         .collect();
@@ -117,14 +135,25 @@ pub fn reimbursements_statement(
             rows.push(Row {
                 kind: RowKind::Line,
                 label: format!(
-                    "#{} {} · {} [{} · {}]",
+                    "#{} {} · {} [{} · {}]{}",
                     e.expense_id,
                     e.date,
                     e.description,
                     e.payer.display(),
-                    status_tag
+                    status_tag,
+                    e.review_reason
+                        .as_deref()
+                        .map(|why| format!(" · {why} Credit {}", money(e.expense_amount)))
+                        .unwrap_or_default()
                 ),
-                amounts: vec![Some(e.expense_amount), e.paid, e.open, e.excess],
+                amounts: vec![
+                    e.review_reason.is_none().then_some(e.expense_amount),
+                    e.paid
+                        .or_else(|| (!e.known_paid.is_zero()).then_some(e.known_paid)),
+                    e.open,
+                    e.excess,
+                    e.open.map(|o| o.max(Decimal::ZERO)),
+                ],
                 currency: false,
                 rule_above: false,
             });
@@ -137,6 +166,7 @@ pub fn reimbursements_statement(
                 Some(acct.known_paid),
                 Some(acct.known_open),
                 Some(acct.known_excess),
+                Some(acct.outstanding),
             ],
             currency: false,
             rule_above: true,
@@ -147,7 +177,7 @@ pub fn reimbursements_statement(
                 "GL {} {} balance (as of {})",
                 acct.account_code, acct.account_name, as_of
             ),
-            amounts: vec![None, None, Some(acct.ledger_balance), None],
+            amounts: vec![None, None, Some(acct.ledger_balance), None, None],
             currency: false,
             rule_above: false,
         });
@@ -155,7 +185,13 @@ pub fn reimbursements_statement(
             rows.push(Row {
                 kind: RowKind::Line,
                 label: "Legacy-linked expenses (paid amount unknown)".into(),
-                amounts: vec![Some(acct.unknown_legacy_expense_total), None, None, None],
+                amounts: vec![
+                    Some(acct.unknown_legacy_expense_total),
+                    None,
+                    None,
+                    None,
+                    None,
+                ],
                 currency: false,
                 rule_above: false,
             });
@@ -177,6 +213,7 @@ pub fn reimbursements_statement(
             Some(report.known_paid),
             Some(report.known_open),
             Some(report.known_excess),
+            Some(report.outstanding),
         ],
         currency: true,
         rule_above: true,
@@ -185,12 +222,31 @@ pub fn reimbursements_statement(
         rows.push(Row {
             kind: RowKind::Line,
             label: "Total legacy-linked expenses (paid unknown)".into(),
-            amounts: vec![Some(report.unknown_legacy_expense_total), None, None, None],
+            amounts: vec![
+                Some(report.unknown_legacy_expense_total),
+                None,
+                None,
+                None,
+                None,
+            ],
             currency: true,
             rule_above: false,
         });
     }
 
+    if report.review_count > 0 {
+        rows.push(Row {
+            kind: RowKind::Line,
+            label: format!(
+                "Excluded pending review · {} credits totaling {}",
+                report.review_count,
+                money(report.review_credits)
+            ),
+            amounts: vec![],
+            currency: false,
+            rule_above: false,
+        });
+    }
     Ok(Statement {
         title: "Reimbursements".into(),
         period: format!("As of {}", as_of.format("%B %-d, %Y")),

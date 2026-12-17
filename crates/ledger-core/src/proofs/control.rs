@@ -121,3 +121,34 @@ fn reconciliation_total_identity() {
         assert!(got.is_some());
     }
 }
+
+/// Any i64 amount, including zero, both extremes, credits and deficits.
+/// Use widened arithmetic for the specification independent of the kernel.
+#[kani::proof]
+fn reimbursement_allocation_conserves_both_limits() {
+    let (open, available, amount): (i64, i64, i64) = kani::any();
+    let result = kernel::reimbursement_allocation(open, available, amount);
+    assert_eq!(
+        result.is_some(),
+        amount > 0 && amount <= open && amount <= available
+    );
+    if let Some((owed, unassigned)) = result {
+        assert!(owed >= 0 && unassigned >= 0);
+        assert_eq!(i128::from(owed) + i128::from(amount), i128::from(open));
+        assert_eq!(
+            i128::from(unassigned) + i128::from(amount),
+            i128::from(available)
+        );
+        kani::cover!(owed > 0 && unassigned > 0, "a partial repayment");
+        kani::cover!(owed == 0 && unassigned == 0, "a full payoff");
+    } else {
+        kani::cover!(
+            open >= amount && amount > available && available > 0,
+            "payment too small"
+        );
+        kani::cover!(
+            available >= amount && amount > open && open > 0,
+            "expense too small"
+        );
+    }
+}

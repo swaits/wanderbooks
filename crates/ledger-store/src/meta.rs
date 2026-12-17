@@ -704,6 +704,7 @@ pub fn entry_settles(entry: u64, settles: &[u64]) -> Value {
 pub fn entry_settles_allocations(
     entry: u64,
     allocations: &[ledger_core::ReimbursementAllocation],
+    as_of: NaiveDate,
 ) -> Value {
     let mut settles: Vec<u64> = Vec::new();
     for a in allocations {
@@ -725,6 +726,7 @@ pub fn entry_settles_allocations(
         "entry_id": entry,
         "settles": settles,
         "allocations": allocs,
+        "as_of": as_of.to_string(),
     })
 }
 
@@ -742,6 +744,11 @@ pub fn entry_settles_of(p: &Value) -> Result<EntrySettlesEvent, StoreError> {
     let Some(alloc_val) = p.get("allocations") else {
         return Ok(EntrySettlesEvent::Legacy { entry_id, settles });
     };
+    // Optional in older events. Preserve the date in history, never as
+    // authority to change the result of a replay.
+    if p.get("as_of").is_some() {
+        date_of(&str_of(p, E, "as_of")?, E, "as_of")?;
+    }
     let arr = alloc_val
         .as_array()
         .ok_or_else(|| corrupt(E, "allocations"))?;
@@ -754,9 +761,8 @@ pub fn entry_settles_of(p: &Value) -> Result<EntrySettlesEvent, StoreError> {
             .get("amount")
             .and_then(Value::as_str)
             .ok_or_else(|| corrupt(E, "allocations[].amount"))?;
-        let amount: rust_decimal::Decimal = amount_str
-            .parse()
-            .map_err(|_| corrupt(E, "allocations[].amount"))?;
+        let amount = ledger_core::settings::decimal(amount_str)
+            .ok_or_else(|| corrupt(E, "allocations[].amount"))?;
         if !derived_settles.contains(&expense_id) {
             derived_settles.push(expense_id);
         }
@@ -1150,8 +1156,18 @@ mod tests {
             account_id: 3,
             amount: "40.00".parse().unwrap(),
         }];
+        let mut event =
+            entry_settles_allocations(4, &allocs, NaiveDate::from_ymd_opt(2026, 3, 2).unwrap());
+        assert_eq!(event["as_of"], "2026-03-02");
+        let decoded = entry_settles_of(&event).unwrap();
+        event["as_of"] = json!("not a date");
+        assert!(entry_settles_of(&event).is_err());
+        event.as_object_mut().unwrap().remove("as_of");
+        assert_eq!(decoded, entry_settles_of(&event).unwrap());
+        event["allocations"][0]["amount"] = json!("40.00000000000000000000000000001");
+        assert!(entry_settles_of(&event).is_err());
         assert_eq!(
-            entry_settles_of(&entry_settles_allocations(4, &allocs)).unwrap(),
+            decoded,
             EntrySettlesEvent::Allocations {
                 entry_id: 4,
                 allocations: allocs,

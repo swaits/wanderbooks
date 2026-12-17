@@ -396,7 +396,12 @@ fn zero_one_fifty_one_zero_net_loans_and_settlement_lifecycle() {
     s.set_entry_settles(alice_pay, &[a1, split_and_dup])
         .unwrap();
     // Alice now has 0 unlinked expenses (and $1,000 loan balance remains -> due_to_owners returns).
-    // Bob's split_and_dup was settled by alice_pay too, so Bob has 0 unlinked and $0 balance.
+    // Alice's payment never clears Bob's part of the shared expense.
+    assert_eq!(
+        unlinked_member_entries(s.ledger(), &cash_codes, today),
+        BTreeMap::from([(bob, vec![split_and_dup])])
+    );
+    s.set_entry_settles(bob_pay, &[split_and_dup]).unwrap();
     assert!(unlinked_member_entries(s.ledger(), &cash_codes, today).is_empty());
     let items = find(&s, today, &settings);
     assert!(items.iter().all(|a| a.kind != "member_paid"));
@@ -419,7 +424,7 @@ fn zero_one_fifty_one_zero_net_loans_and_settlement_lifecycle() {
     );
 
     // Clearing the link restores Alice's and Bob's unlinked items immediately.
-    let _ = bob_pay;
+    s.set_entry_settles(bob_pay, &[]).unwrap();
     s.set_entry_settles(alice_pay, &[]).unwrap();
     let restored = unlinked_member_entries(s.ledger(), &cash_codes, today);
     assert_eq!(restored.get(&alice), Some(&vec![a1, split_and_dup]));

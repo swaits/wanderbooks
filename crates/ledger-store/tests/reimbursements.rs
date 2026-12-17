@@ -57,6 +57,8 @@ fn explicit_allocations_persist_across_restart_snapshot_and_verify() {
     let due = s
         .add_account("2100", "Due to Alice", AccountType::Liability, None, false)
         .unwrap();
+    let member = s.add_party("Alice", &[ledger_core::Role::Member]).unwrap();
+    s.set_party_creditor(member, due, true).unwrap();
     let exp_acct = s
         .add_account("6100", "Supplies", AccountType::Expense, None, false)
         .unwrap();
@@ -93,6 +95,12 @@ fn explicit_allocations_persist_across_restart_snapshot_and_verify() {
 
     // Refusal writes nothing to the journal.
     let head = journal_bytes(&book);
+    assert!(String::from_utf8_lossy(&head).contains(r#""as_of":"2026-01-15""#));
+    assert!(
+        s.set_entry_reimbursement_allocations(p1, &[], d(2026, 1, 1), &Default::default())
+            .is_err()
+    );
+    assert_eq!(journal_bytes(&book), head);
     assert!(
         s.set_entry_reimbursement_allocations(
             p2,
@@ -170,6 +178,8 @@ fn feature_gate_blocks_explicit_allocations_until_upgrade_while_preserving_legac
     let due = s
         .add_account("2100", "Due to Alice", AccountType::Liability, None, false)
         .unwrap();
+    let member = s.add_party("Alice", &[ledger_core::Role::Member]).unwrap();
+    s.set_party_creditor(member, due, true).unwrap();
     let exp_acct = s
         .add_account("6100", "Supplies", AccountType::Expense, None, false)
         .unwrap();
@@ -237,6 +247,8 @@ fn rewind_safe_replay_handles_reversal_reinstatement_and_failed_call_frames() {
     let due = s
         .add_account("2100", "Due to Alice", AccountType::Liability, None, false)
         .unwrap();
+    let member = s.add_party("Alice", &[ledger_core::Role::Member]).unwrap();
+    s.set_party_creditor(member, due, true).unwrap();
     let exp_acct = s
         .add_account("6100", "Supplies", AccountType::Expense, None, false)
         .unwrap();
@@ -328,4 +340,70 @@ fn rewind_safe_replay_handles_reversal_reinstatement_and_failed_call_frames() {
         assert_eq!(rep.expenses[0].paid, Some(dec(want_paid)), "{day}");
         assert_eq!(rep.expenses[0].open, Some(dec(want_open)), "{day}");
     }
+}
+
+#[test]
+fn a_changed_creditor_cannot_erase_or_inherit_an_old_allocation() {
+    let dir = tempfile::tempdir().unwrap();
+    let book = dir.path().join("member-history");
+    let mut s = Store::create(&book, Currency::USD).unwrap();
+    let cash = s
+        .add_account("1000", "Cash", AccountType::Asset, None, false)
+        .unwrap();
+    let due = s
+        .add_account("2180", "Advances", AccountType::Liability, None, false)
+        .unwrap();
+    let expense = s
+        .add_account("6100", "Supplies", AccountType::Expense, None, false)
+        .unwrap();
+    let alice = s.add_party("Alice", &[ledger_core::Role::Member]).unwrap();
+    let bob = s.add_party("Bob", &[ledger_core::Role::Member]).unwrap();
+    s.set_party_creditor(alice, due, true).unwrap();
+    let day = d(2026, 1, 5);
+    let purchase = post(
+        &mut s,
+        day,
+        "Monitor",
+        &[(expense, Side::Debit, "100"), (due, Side::Credit, "100")],
+    );
+    let payment = post(
+        &mut s,
+        day,
+        "Part payment",
+        &[(due, Side::Debit, "40"), (cash, Side::Credit, "40")],
+    );
+    s.set_entry_reimbursement_allocations(
+        payment,
+        &[alloc(purchase, due, "40")],
+        day,
+        &Default::default(),
+    )
+    .unwrap();
+    let report = |s: &Store| {
+        s.ledger()
+            .reimbursements_report(day, &["1000".into()])
+            .unwrap()
+    };
+    let before = report(&s);
+    assert_eq!(before.outstanding, dec("60"));
+    s.set_party_creditor(alice, due, false).unwrap();
+    let unresolved = |s: &Store| {
+        let r = report(s);
+        assert_eq!(r.known_paid, dec("40"));
+        assert_eq!(r.review_credits, dec("100"));
+        assert_eq!(r.expenses[0].status, ReimbursementStatus::NeedsReview);
+        assert_eq!(r.expenses[0].open, None);
+        assert_eq!(r.expenses[0].payer.known_party_id(), None);
+        assert_eq!(r.payments[0].payer.known_party_id(), None);
+    };
+    unresolved(&s);
+    s.set_party_creditor(bob, due, true).unwrap();
+    unresolved(&s);
+    drop(s);
+    let mut s = Store::open(&book).unwrap();
+    unresolved(&s);
+    s.set_party_creditor(bob, due, false).unwrap();
+    s.set_party_creditor(alice, due, true).unwrap();
+    assert_eq!(report(&s), before);
+    s.verify().unwrap();
 }

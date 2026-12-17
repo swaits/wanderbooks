@@ -359,6 +359,7 @@ lean-model cases="64":
     WANDERBOOKS_REQUIRE_LEAN=1 WANDERBOOKS_D73_LANDED=1 PROPTEST_CASES={{cases}} cargo test -p ledger-core --test bookspec lean_model -- --nocapture
     cd verify/lean && lake build
     cargo test --locked -p ledger-import --test lean_input -- --ignored --nocapture
+    cargo test --locked -p ledger-core --test reimbursements -- --ignored --nocapture allocations_agree_with_bookspec
 
 # Fuzz one target for some seconds (nightly; corpus in fuzz/corpus/<target>)
 fuzz target="fuzz_op_sequence" seconds="300":

@@ -214,7 +214,7 @@ fn a_partly_repaid_expense_says_paid_repaid_and_still_owed() {
     assert_eq!(
         texts(&pay),
         [
-            "Reimbursement to Alice · $60.00 · 2100 Due to Alice".to_string(),
+            "Payment to Alice · $60.00 · 2100 Due to Alice".to_string(),
             format!("$60.00 of #{} Hosting", i.hosting),
         ]
     );
@@ -338,7 +338,7 @@ fn the_journal_names_each_allocation() {
     assert_eq!(
         event(i.pay_hosting),
         format!(
-            "Entry #{} reimburses $60.00 of #{} Hosting ($100.00) on 2100 Due to Alice",
+            "Entry #{} reimburses $60.00 of #{} Hosting ($100.00) on 2100 Due to Alice · checked as of 2026-03-01",
             i.pay_hosting, i.hosting
         )
     );
@@ -380,6 +380,13 @@ fn the_entry_page_lays_out_at_phone_and_desktop_widths(cx: &mut gpui::TestAppCon
             assert!(
                 tree.has_label_containing("$60.00 reimbursed · $40.00 still owed"),
                 "{width}"
+            );
+            let account = gpui_support::require_bounds(cx, "entry-line-0-account");
+            let line = gpui_support::require_bounds(cx, "entry-line-0");
+            // Both amount columns reserve at least 64px and an 8px gap.
+            assert!(
+                account.right() <= line.right() - px(2.0 * (64.0 + 8.0)),
+                "{width} account {account:?} line {line:?}"
             );
             let r = gpui_support::require_bounds(cx, "entry-reimbursement");
             assert!(r.right() <= px(width), "{width}: {r:?}");

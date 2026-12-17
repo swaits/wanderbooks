@@ -5177,7 +5177,7 @@ impl Store {
         })?;
         let line = self.append_journal(
             "entry.settles",
-            crate::meta::entry_settles_allocations(payment, allocations),
+            crate::meta::entry_settles_allocations(payment, allocations, as_of),
         )?;
         apply_line_to_sqlite(&self.conn, &line)?;
         self.ledger.set_entry_reimbursement_allocations(

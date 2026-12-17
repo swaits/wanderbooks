@@ -353,3 +353,27 @@ proptest! {
         );
     }
 }
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(2000))]
+    #[test]
+    fn reimbursement_allocation_agrees_with_signed_cents(
+        open in any::<i64>(), available in any::<i64>(), amount in any::<i64>()
+    ) {
+        let expected = (amount > 0 && amount <= open && amount <= available)
+            .then(|| (open - amount, available - amount));
+        prop_assert_eq!(kernel::reimbursement_allocation(open, available, amount), expected);
+        prop_assert_eq!(
+            kernel::reimbursement_allocation(dec(open), dec(available), dec(amount)),
+            expected.map(|(owed, unassigned)| (dec(owed), dec(unassigned)))
+        );
+    }
+}
+
+#[test]
+fn reimbursement_never_rounds_an_unrepresentable_remainder() {
+    let unit = Decimal::new(1, 28);
+    for (o, a) in [(Decimal::MAX, unit), (unit, Decimal::MAX)] {
+        assert_eq!(kernel::reimbursement_allocation(o, a, unit), None);
+    }
+}

@@ -15,10 +15,10 @@
 //!      the same owner liability account (expense net credit > 0, payment
 //!      net debit > 0), positive exact minor units, no duplicate
 //!      (expense, account) per payment, no payment capacity or expense
-//!      over-allocation, no conflicting known payer, no cross-payment
-//!      mixing with standing legacy ID-only links, and no stale link
-//!      replacement.
-//!   3. For every non-legacy standing expense row, paid + open == expense_amount
+//!      over-allocation on any recorded date, one matching member creditor,
+//!      no new payment beside an unknown link, and no implicit removal
+//!      of an existing allocation. Old links can be confirmed one at a time.
+//!   3. For every confirmed standing expense row, paid + open == expense_amount
 //!      (exact conservation, no clamping when a reinstated payment creates
 //!      excess). Legacy ID-only rows report unknown paid/open (None).
 //!   4. Payer resolution reads only existing party/creditor accounting
@@ -63,6 +63,8 @@ pub(crate) struct EntrySettlement {
     pub(crate) ids: Vec<EntryId>,
     /// `None` for legacy ID-only links; `Some(allocs)` for explicit allocations.
     pub(crate) allocations: Option<Vec<ReimbursementAllocation>>,
+    /// Recipients derived at the time of this event, including during replay.
+    pub(crate) recipients: BTreeMap<AccountId, PartyId>,
 }
 
 impl EntrySettlement {
@@ -70,12 +72,21 @@ impl EntrySettlement {
         Self {
             ids,
             allocations: None,
+            recipients: BTreeMap::new(),
         }
     }
 
-    pub(crate) fn explicit(allocations: Vec<ReimbursementAllocation>) -> Self {
+    pub(crate) fn explicit(
+        ledger: &Ledger,
+        payment: EntryId,
+        allocations: Vec<ReimbursementAllocation>,
+    ) -> Self {
+        let mut recipients = BTreeMap::new();
         let mut ids = Vec::new();
         for a in &allocations {
+            if let Some(id) = resolve_payer(ledger, payment, a.account_id).known_party_id() {
+                recipients.insert(a.account_id, id);
+            }
             if !ids.contains(&a.expense_id) {
                 ids.push(a.expense_id);
             }
@@ -83,6 +94,7 @@ impl EntrySettlement {
         Self {
             ids,
             allocations: Some(allocations),
+            recipients,
         }
     }
 
@@ -99,7 +111,7 @@ pub struct AllocationReplaceOptions {
     /// exact set (ignoring order), and it must not hold legacy ID-only links,
     /// or the update is refused as stale.
     pub expected_allocations: Option<Vec<ReimbursementAllocation>>,
-    /// Explicitly allow dropping or altering existing standing allocations
+    /// Explicitly allow dropping or altering existing recorded allocations
     /// without supplying `expected_allocations`.
     pub replace: bool,
 }
@@ -181,6 +193,8 @@ pub enum ReimbursementStatus {
     /// Linked by one or more standing legacy ID-only `entry.settles` links;
     /// paid amount is unknown and never invented.
     LegacyLinked,
+    /// The payer or the purchase amount cannot be established.
+    NeedsReview,
 }
 
 impl ReimbursementStatus {
@@ -192,6 +206,7 @@ impl ReimbursementStatus {
             ReimbursementStatus::Paid => "paid",
             ReimbursementStatus::Overpaid => "overpaid",
             ReimbursementStatus::LegacyLinked => "legacy_linked",
+            ReimbursementStatus::NeedsReview => "needs_review",
         }
     }
 }
@@ -230,13 +245,17 @@ pub struct ReimbursementExpenseRow {
     pub payer: PayerResolution,
     /// Exact net credit on `account_id` in this expense entry (> 0).
     pub expense_amount: Decimal,
-    /// Exact standing paid amount, or `None` for legacy ID-only links.
+    /// The known part remains visible even while other links have no amount.
+    pub known_paid: Decimal,
+    /// Why this credit cannot be treated as a confirmed reimbursement.
+    pub review_reason: Option<String>,
+    /// Exact standing paid amount, or `None` while any amount is uncertain.
     pub paid: Option<Decimal>,
     /// Exact `expense_amount - paid` (negative when overpaid, never clamped),
-    /// or `None` for legacy ID-only links.
+    /// or `None` if the amount cannot be determined.
     pub open: Option<Decimal>,
     /// Exact excess `paid - expense_amount` when overpaid, `0` otherwise,
-    /// or `None` for legacy ID-only links.
+    /// or `None` if the amount cannot be determined.
     pub excess: Option<Decimal>,
     /// Derived status as of `as_of`.
     pub status: ReimbursementStatus,
@@ -289,7 +308,7 @@ pub struct ReimbursementPaymentRow {
 }
 
 /// Summary totals for one owner liability account as of `as_of`.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReimbursementAccountSummary {
     /// Owner liability account id.
     pub account_id: AccountId,
@@ -311,12 +330,18 @@ pub struct ReimbursementAccountSummary {
     pub overpaid_count: usize,
     /// Count of `legacy_linked` expense rows (unknown paid amount).
     pub legacy_linked_count: usize,
-    /// Exact sum of `expense_amount` across all standing expense rows.
+    /// Exact sum of confirmed expense credits, including those with unknown repayment.
     pub total_expenses: Decimal,
-    /// Exact sum of `paid` across non-legacy rows.
+    /// Sum of known explicit amounts, even for rows with other unknown payments.
     pub known_paid: Decimal,
     /// Exact sum of `open` across non-legacy rows (unclamped).
     pub known_open: Decimal,
+    /// Amount still owed, summing positive open amounts only.
+    pub outstanding: Decimal,
+    /// Unresolved credits, excluded from expense and outstanding totals.
+    pub review_credits: Decimal,
+    /// Number of rows requiring confirmation of the payer or expense.
+    pub review_count: usize,
     /// Exact sum of `excess` across overpaid rows.
     pub known_excess: Decimal,
     /// Exact sum of `expense_amount` across `legacy_linked` rows.
@@ -336,22 +361,25 @@ pub struct ReimbursementReport {
     pub expenses: Vec<ReimbursementExpenseRow>,
     /// Standing reimbursement payment rows.
     pub payments: Vec<ReimbursementPaymentRow>,
-    /// Grand total of all standing expense amounts.
+    /// Grand total of confirmed expense credits.
     pub total_expenses: Decimal,
     /// Grand total of known explicit paid amounts.
     pub known_paid: Decimal,
     /// Grand total of known unclamped open amounts.
     pub known_open: Decimal,
+    /// Amount still owed, summing positive open amounts only.
+    pub outstanding: Decimal,
+    /// Unresolved credits, excluded from expense and outstanding totals.
+    pub review_credits: Decimal,
+    /// Number of rows requiring confirmation of the payer or expense.
+    pub review_count: usize,
     /// Grand total of known excess amounts.
     pub known_excess: Decimal,
-    /// Grand total of expense amounts linked only by legacy ID-only records.
+    /// Grand total of expense credits with one or more unquantified links.
     pub unknown_legacy_expense_total: Decimal,
 }
 
-/// Whether `account` is an owner liability account: a postable liability
-/// (never AP or payroll withholding control) where either a `Role::Member`
-/// party is a `creditor_of` it, or (when no creditor is configured on the
-/// account) its name contains `"due to"` or `"owed to"`.
+/// Review candidates only. An account name never establishes a creditor.
 pub(crate) fn is_owner_liability_account(ledger: &Ledger, account: AccountId) -> bool {
     let Some(a) = ledger.chart().get(account) else {
         return false;
@@ -362,19 +390,26 @@ pub(crate) fn is_owner_liability_account(ledger: &Ledger, account: AccountId) ->
     if ledger.is_active_ap_or_payroll_withholding(account) {
         return false;
     }
-    let creditors = ledger.creditors_of(account);
-    if !creditors.is_empty() {
-        return creditors.iter().any(|&pid| {
-            ledger
-                .get_party(pid)
-                .is_some_and(|p| p.roles.contains(&Role::Member))
-        });
-    }
-    let n = a.name.to_lowercase();
-    n.contains("due to") || n.contains("owed to")
+    let n = a.name.trim().to_lowercase();
+    n.starts_with("due to ")
+        || n.starts_with("owed to ")
+        || matches!(
+            n.as_str(),
+            "member payable" | "members payable" | "owner payable" | "owners payable"
+        )
+        || ledger
+            .creditors_of(account)
+            .iter()
+            .any(|&id| is_member(ledger, id))
 }
 
-/// Exact net credit (`credits - debits`) on `account_id` in `entry`.
+fn is_member(ledger: &Ledger, id: PartyId) -> bool {
+    ledger
+        .get_party(id)
+        .is_some_and(|p| p.roles.contains(&Role::Member))
+}
+
+/// The net credit to an account from all lines of an entry.
 pub(crate) fn entry_net_credit(
     entry: &JournalEntry,
     account_id: AccountId,
@@ -411,28 +446,22 @@ pub fn resolve_payer(ledger: &Ledger, entry_id: EntryId, account_id: AccountId) 
         })
     };
 
-    let account_member_creditors: Vec<PartyId> = ledger
-        .creditors_of(account_id)
-        .into_iter()
-        .filter(|&pid| {
-            ledger
-                .get_party(pid)
-                .is_some_and(|p| p.roles.contains(&Role::Member))
-        })
+    let creditors = ledger.creditors_of(account_id);
+    let account_member_creditors: Vec<_> = creditors
+        .iter()
+        .copied()
+        .filter(|&id| is_member(ledger, id))
         .collect();
-
-    let entry_members: Vec<PartyId> = ledger
+    let entry_members: Vec<_> = ledger
         .entry_parties(entry_id)
         .iter()
         .map(|ps| ps.party)
-        .filter(|&pid| {
-            ledger
-                .get_party(pid)
-                .is_some_and(|p| p.roles.contains(&Role::Member))
-        })
+        .filter(|&id| is_member(ledger, id))
         .collect();
-
-    if account_member_creditors.len() == 1 {
+    if account_member_creditors.is_empty() {
+        return PayerResolution::Unknown;
+    }
+    if creditors.len() == 1 {
         let sole = account_member_creditors[0];
         // If the entry also explicitly tags a different member, do not guess.
         if entry_members.iter().any(|&m| m != sole) {
@@ -452,45 +481,43 @@ pub fn resolve_payer(ledger: &Ledger, entry_id: EntryId, account_id: AccountId) 
         };
     }
 
-    if account_member_creditors.len() > 1 {
-        let matching: Vec<PartyId> = entry_members
-            .iter()
-            .copied()
-            .filter(|m| account_member_creditors.contains(m))
-            .collect();
-        if matching.len() == 1 && entry_members.len() == 1 {
-            return match candidate(matching[0]) {
-                Some(c) => PayerResolution::Known {
-                    party_id: c.party_id,
-                    name: c.name,
-                },
-                None => PayerResolution::Unknown,
-            };
-        }
-        let mut ids: BTreeSet<PartyId> = account_member_creditors.into_iter().collect();
-        ids.extend(entry_members);
-        return PayerResolution::Ambiguous {
-            candidates: ids.into_iter().filter_map(candidate).collect(),
+    if let [id] = entry_members.as_slice()
+        && account_member_creditors.contains(id)
+        && let Some(c) = candidate(*id)
+    {
+        return PayerResolution::Known {
+            party_id: c.party_id,
+            name: c.name,
         };
     }
+    let mut ids: BTreeSet<_> = creditors.into_iter().collect();
+    ids.extend(entry_members);
+    PayerResolution::Ambiguous {
+        candidates: ids.into_iter().filter_map(candidate).collect(),
+    }
+}
 
-    // No member creditors configured on the account: check entry's member parties only.
-    if entry_members.len() == 1 {
-        return match candidate(entry_members[0]) {
-            Some(c) => PayerResolution::Known {
-                party_id: c.party_id,
-                name: c.name,
-            },
-            None => PayerResolution::Unknown,
-        };
+/// If the current directory would silently move a recorded payment to a
+/// different person, keep both names visible for review.
+fn recipient(ledger: &Ledger, payment: EntryId, account: AccountId) -> PayerResolution {
+    let current = resolve_payer(ledger, payment, account);
+    if let (Some(old), Some(now)) = (
+        ledger.recorded_recipient(payment, account),
+        current.known_party_id(),
+    ) && old != now
+    {
+        let candidates = [old, now]
+            .into_iter()
+            .filter_map(|party_id| {
+                Some(PayerCandidate {
+                    party_id,
+                    name: ledger.get_party(party_id)?.label().to_owned(),
+                })
+            })
+            .collect();
+        return PayerResolution::Ambiguous { candidates };
     }
-    if entry_members.len() > 1 {
-        let ids: BTreeSet<PartyId> = entry_members.into_iter().collect();
-        return PayerResolution::Ambiguous {
-            candidates: ids.into_iter().filter_map(candidate).collect(),
-        };
-    }
-    PayerResolution::Unknown
+    current
 }
 
 fn cash_account_set(ledger: &Ledger, cash_codes: &[String]) -> HashSet<AccountId> {
@@ -513,21 +540,129 @@ fn cash_account_set(ledger: &Ledger, cash_codes: &[String]) -> HashSet<AccountId
     crate::parties::money_accounts(ledger, &[], &[]).cash
 }
 
-fn has_non_cash_debit_in(entry: &JournalEntry, cash: &HashSet<AccountId>) -> bool {
-    entry
-        .lines()
-        .iter()
-        .any(|l| l.side == Side::Debit && !cash.contains(&l.account))
+/// A distribution, transfer or loan is not a purchase. If both kinds of
+/// debit are present we cannot attribute the owner credit to one of them.
+/// Net a repeated account first so offsetting lines cannot create a purchase.
+#[derive(PartialEq, Eq)]
+enum Purchase {
+    None,
+    Clear,
+    Mixed,
 }
 
-fn has_non_cash_debit_ledger(ledger: &Ledger, entry: &JournalEntry) -> bool {
-    entry
+fn purchase(
+    ledger: &Ledger,
+    entry: &JournalEntry,
+    cash: &HashSet<AccountId>,
+) -> Result<Purchase, LedgerError> {
+    let mut bought = false;
+    let mut other = false;
+    let debits: BTreeSet<_> = entry
         .lines()
         .iter()
-        .any(|l| l.side == Side::Debit && !ledger.account_is_cash(l.account))
+        .filter(|l| l.side == Side::Debit)
+        .map(|l| l.account)
+        .collect();
+    for id in debits {
+        if entry_net_debit(entry, id)? <= Decimal::ZERO {
+            continue;
+        }
+        let account = ledger
+            .chart()
+            .get(id)
+            .ok_or(LedgerError::UnknownAccount(id))?;
+        match account.account_type {
+            AccountType::Expense => bought = true,
+            AccountType::Asset if !cash.contains(&id) && ledger.control_role_of(id).is_none() => {
+                bought = true
+            }
+            _ => other = true,
+        }
+    }
+    Ok(match (bought, other) {
+        (false, _) => Purchase::None,
+        (true, false) => Purchase::Clear,
+        (true, true) => Purchase::Mixed,
+    })
 }
 
-/// Validate a live explicit reimbursement allocation update before mutating state.
+/// A link takes effect on every date both entries stand, not just the date
+/// of the request. Standing changes only at original or reversal dates. This
+/// finite set also covers future payments and earlier periods since reversed.
+fn most_already_paid(
+    ledger: &Ledger,
+    payment: EntryId,
+    a: &ReimbursementAllocation,
+    as_of: NaiveDate,
+) -> Result<(Decimal, NaiveDate), LedgerError> {
+    let mut dates = BTreeSet::from([as_of]);
+    let mut add_dates = |id| {
+        for link in ledger.reversal_chain(id) {
+            if let Some(e) = ledger.get_entry(link) {
+                dates.insert(e.date());
+            }
+        }
+    };
+    add_dates(payment);
+    add_dates(a.expense_id);
+    let upgrading = ledger.entry_has_legacy_settles(payment)
+        && ledger.entry_settles(payment).contains(&a.expense_id);
+    let mut related = Vec::new();
+    for e in ledger.posted_entries() {
+        if e.id() == payment
+            || e.reversal_of().is_some()
+            || !ledger.entry_settles(e.id()).contains(&a.expense_id)
+        {
+            continue;
+        }
+        let amount = if let Some(links) = ledger.entry_reimbursement_allocations(e.id()) {
+            let Some(link) = links
+                .iter()
+                .find(|link| link.expense_id == a.expense_id && link.account_id == a.account_id)
+            else {
+                continue;
+            };
+            if recipient(ledger, e.id(), a.account_id) != recipient(ledger, payment, a.account_id) {
+                return Err(LedgerError::InvalidEvidence(format!(
+                    "confirm the recipient of payment {} before adding another allocation to expense {}",
+                    e.id(),
+                    a.expense_id
+                )));
+            }
+            Some(link.amount)
+        } else {
+            // Two old payments of the same expense can be confirmed one at a
+            // time. Their amounts remain unknown until each is confirmed.
+            if upgrading || entry_net_debit(e, a.account_id)? <= Decimal::ZERO {
+                continue;
+            }
+            None
+        };
+        add_dates(e.id());
+        related.push((e.id(), amount));
+    }
+    let mut peak = (Decimal::ZERO, as_of);
+    for day in dates {
+        if !ledger.stands_on(payment, day) || !ledger.stands_on(a.expense_id, day) {
+            continue;
+        }
+        let mut paid = Decimal::ZERO;
+        for &(id, amount) in &related {
+            if ledger.stands_on(id, day) {
+                let amount = amount.ok_or_else(|| LedgerError::InvalidEvidence(format!(
+                    "expense {} has a legacy ID-only link on payment {id} on {day}. Confirm that payment's amount before adding another payment",
+                    a.expense_id)))?;
+                paid = add_exact(paid, amount, "known reimbursement allocations")?;
+            }
+        }
+        if paid > peak.0 {
+            peak = (paid, day);
+        }
+    }
+    Ok(peak)
+}
+
+/// Check one complete replacement against current stored facts and all dated events.
 pub(crate) fn check_set_allocations(
     ledger: &Ledger,
     payment: EntryId,
@@ -540,7 +675,7 @@ pub(crate) fn check_set_allocations(
         .ok_or(LedgerError::UnknownEntry(payment))?;
 
     // Guard against stale link replacement before doing anything else.
-    check_replace_guard(ledger, payment, allocations, as_of, options)?;
+    check_replace_guard(ledger, payment, allocations, options)?;
 
     // Clearing to empty is permitted for any existing entry once the replace guard passes.
     if allocations.is_empty() {
@@ -570,7 +705,8 @@ pub(crate) fn check_set_allocations(
 
     let closings = ledger.closing_entry_ids();
     let mut seen_pairs: BTreeSet<(EntryId, AccountId)> = BTreeSet::new();
-    let mut payment_by_account: BTreeMap<AccountId, Decimal> = BTreeMap::new();
+    let mut available_by_account = BTreeMap::new();
+    let cash = cash_account_set(ledger, &[]);
 
     for a in allocations {
         if a.expense_id == payment {
@@ -634,9 +770,9 @@ pub(crate) fn check_set_allocations(
                 "account {label} is not an owner liability account"
             )));
         }
-        if !has_non_cash_debit_ledger(ledger, exp_entry) {
+        if purchase(ledger, exp_entry, &cash)? != Purchase::Clear {
             return Err(LedgerError::InvalidEvidence(format!(
-                "entry {} has no non-cash debit line (cash loans are not member-paid expenses)",
+                "entry {} must identify a purchase separately from cash loans, transfers and distributions",
                 a.expense_id
             )));
         }
@@ -655,104 +791,35 @@ pub(crate) fn check_set_allocations(
             )));
         }
 
-        // Known payers must agree when both sides resolve cleanly.
         let exp_payer = resolve_payer(ledger, a.expense_id, a.account_id);
-        let pay_payer = resolve_payer(ledger, payment, a.account_id);
-        if let (
-            PayerResolution::Known {
-                party_id: ep,
-                name: ename,
-            },
-            PayerResolution::Known {
-                party_id: pp,
-                name: pname,
-            },
-        ) = (&exp_payer, &pay_payer)
-            && ep != pp
-        {
+        let pay_payer = recipient(ledger, payment, a.account_id);
+        if exp_payer.known_party_id().is_none() || exp_payer != pay_payer {
             return Err(LedgerError::InvalidEvidence(format!(
-                "expense {} payer ({ename}) does not match payment {payment} recipient ({pname})",
-                a.expense_id
+                "expense {} payer ({}) and payment {payment} recipient ({}) must identify the same member. Confirm the account creditor and name the member on both entries when shared",
+                a.expense_id,
+                exp_payer.display(),
+                pay_payer.display()
             )));
         }
 
-        // Accumulate payment capacity usage per account.
-        let acc_used = payment_by_account
-            .get(&a.account_id)
-            .copied()
-            .unwrap_or(Decimal::ZERO);
-        let next_used = add_exact(
-            acc_used,
-            a.amount,
-            &format!("payment {payment} allocations on account {}", a.account_id),
-        )?;
-        payment_by_account.insert(a.account_id, next_used);
-
-        // Check cross-payment legacy links and expense over-allocation on as_of.
-        let mut already_paid = Decimal::ZERO;
-        for other in ledger.posted_entries() {
-            if other.id() == payment || other.reversal_of().is_some() {
-                continue;
-            }
-            if !ledger.stands_on(other.id(), as_of) {
-                continue;
-            }
-            if ledger.entry_has_legacy_settles(other.id())
-                && ledger.entry_settles(other.id()).contains(&a.expense_id)
-            {
-                return Err(LedgerError::InvalidEvidence(format!(
-                    "expense {} is already settled by legacy ID-only payment {} (unknown amount); replace payment {}'s legacy link with explicit allocations first",
-                    a.expense_id,
-                    other.id(),
-                    other.id()
-                )));
-            }
-            if let Some(other_allocs) = ledger.entry_reimbursement_allocations(other.id()) {
-                for oa in other_allocs {
-                    if oa.expense_id == a.expense_id && oa.account_id == a.account_id {
-                        already_paid = add_exact(
-                            already_paid,
-                            oa.amount,
-                            &format!(
-                                "expense {} allocations on account {}",
-                                a.expense_id, a.account_id
-                            ),
-                        )?;
-                    }
-                }
-            }
-        }
-        let proposed_total = add_exact(
-            already_paid,
-            a.amount,
-            &format!(
-                "expense {} allocations on account {}",
-                a.expense_id, a.account_id
-            ),
-        )?;
-        if proposed_total > exp_credit {
-            let remaining = sub_exact(
-                exp_credit,
-                already_paid,
-                &format!("expense {} remaining balance", a.expense_id),
-            )?;
+        // Each (expense, account) occurs once on this payment. The other
+        // payments determine its open amount. All earlier links on this
+        // payment, across expenses, consume the same account capacity.
+        let (peak, day) = most_already_paid(ledger, payment, a, as_of)?;
+        let open = sub_exact(exp_credit, peak, "expense remaining balance")?;
+        let available = available_by_account
+            .entry(a.account_id)
+            .or_insert(pay_debit);
+        let Some((_, remaining)) =
+            crate::kernel::reimbursement_allocation(open, *available, a.amount)
+        else {
             return Err(LedgerError::InvalidEvidence(format!(
-                "allocation of {} to expense {} on account {} exceeds open balance {} (expense {}, already allocated {})",
-                a.amount, a.expense_id, a.account_id, remaining, exp_credit, already_paid
+                "allocation of {} must fit both expense {} open balance {open} on {day} and payment {payment} remaining capacity {available} on account {}",
+                a.amount, a.expense_id, a.account_id
             )));
-        }
+        };
+        *available = remaining;
     }
-
-    // Verify total payment capacity per owner liability account.
-    for (account_id, used) in payment_by_account {
-        let capacity = entry_net_debit(pay_entry, account_id)?;
-        if used > capacity {
-            return Err(LedgerError::InvalidEvidence(format!(
-                "payment {payment} allocates {used} on account {account_id}, exceeding payment capacity {capacity}"
-            )));
-        }
-    }
-
     Ok(())
 }
 
@@ -760,7 +827,6 @@ fn check_replace_guard(
     ledger: &Ledger,
     payment: EntryId,
     new_allocations: &[ReimbursementAllocation],
-    as_of: NaiveDate,
     options: &AllocationReplaceOptions,
 ) -> Result<(), LedgerError> {
     let cur_allocs = ledger.entry_reimbursement_allocations(payment);
@@ -789,28 +855,22 @@ fn check_replace_guard(
         return Ok(());
     }
 
-    // Without expected_allocations or replace=true, existing standing links
+    // Without expected_allocations or replace=true, all recorded links
     // on this payment may not be silently dropped or altered.
     if let Some(existing) = cur_allocs {
         for old in existing {
-            if !ledger.stands_on(old.expense_id, as_of) {
-                continue;
-            }
             if !new_allocations.contains(old) {
                 return Err(LedgerError::InvalidEvidence(format!(
-                    "stale link replacement: payment {payment} already allocates {} to standing expense {} on account {}; retain existing allocations, pass expected_allocations, or set replace=true",
+                    "stale link replacement: payment {payment} already allocates {} to expense {} on account {}; retain existing allocations, pass expected_allocations, or set replace=true",
                     old.amount, old.expense_id, old.account_id
                 )));
             }
         }
     } else if cur_legacy {
         for &old_id in ledger.entry_settles(payment) {
-            if !ledger.stands_on(old_id, as_of) {
-                continue;
-            }
             if !new_allocations.iter().any(|a| a.expense_id == old_id) {
                 return Err(LedgerError::InvalidEvidence(format!(
-                    "stale link replacement: payment {payment} already has a standing legacy link to expense {old_id}; include it or set replace=true"
+                    "stale link replacement: payment {payment} already has a legacy link to expense {old_id}; include it or set replace=true"
                 )));
             }
         }
@@ -863,10 +923,11 @@ pub fn reimbursements_report(
     as_of: NaiveDate,
     cash_codes: &[String],
 ) -> Result<ReimbursementReport, LedgerError> {
+    let recorded: HashSet<_> = ledger.allocated_accounts().collect();
     let owner_accounts: Vec<AccountId> = ledger
         .chart()
         .all()
-        .filter(|a| is_owner_liability_account(ledger, a.id))
+        .filter(|a| recorded.contains(&a.id) || is_owner_liability_account(ledger, a.id))
         .map(|a| a.id)
         .collect();
     let owner_set: HashSet<AccountId> = owner_accounts.iter().copied().collect();
@@ -875,9 +936,8 @@ pub fn reimbursements_report(
 
     // Index standing explicit allocations by (expense_id, account_id) and
     // standing legacy ID-only links by expense_id.
-    let mut explicit_by_exp: BTreeMap<(EntryId, AccountId), Vec<ReimbursementExpensePayment>> =
+    let mut payments_by_exp: BTreeMap<(EntryId, AccountId), Vec<ReimbursementExpensePayment>> =
         BTreeMap::new();
-    let mut legacy_by_exp: BTreeMap<EntryId, Vec<ReimbursementExpensePayment>> = BTreeMap::new();
 
     for e in ledger.posted_entries() {
         if e.reversal_of().is_some()
@@ -888,7 +948,7 @@ pub fn reimbursements_report(
         }
         if let Some(allocs) = ledger.entry_reimbursement_allocations(e.id()) {
             for a in allocs {
-                explicit_by_exp
+                payments_by_exp
                     .entry((a.expense_id, a.account_id))
                     .or_default()
                     .push(ReimbursementExpensePayment {
@@ -900,22 +960,31 @@ pub fn reimbursements_report(
                     });
             }
         } else if ledger.entry_has_legacy_settles(e.id()) {
-            for &exp_id in ledger.entry_settles(e.id()) {
-                legacy_by_exp
-                    .entry(exp_id)
-                    .or_default()
-                    .push(ReimbursementExpensePayment {
-                        payment_id: e.id(),
-                        date: e.date(),
-                        description: e.description().to_string(),
-                        amount: None,
-                        legacy: true,
-                    });
+            let accounts: BTreeSet<_> = e
+                .lines()
+                .iter()
+                .filter(|l| owner_set.contains(&l.account))
+                .map(|l| l.account)
+                .collect();
+            for id in accounts {
+                if entry_net_debit(e, id)? <= Decimal::ZERO {
+                    continue;
+                }
+                for &exp_id in ledger.entry_settles(e.id()) {
+                    payments_by_exp.entry((exp_id, id)).or_default().push(
+                        ReimbursementExpensePayment {
+                            payment_id: e.id(),
+                            date: e.date(),
+                            description: e.description().to_string(),
+                            amount: None,
+                            legacy: true,
+                        },
+                    );
+                }
             }
         }
     }
 
-    // Build standing member-paid expense rows and standing payment rows.
     let mut expenses: Vec<ReimbursementExpenseRow> = Vec::new();
     let mut payments: Vec<ReimbursementPaymentRow> = Vec::new();
 
@@ -936,51 +1005,72 @@ pub fn reimbursements_report(
             continue;
         }
 
-        let is_non_cash = has_non_cash_debit_in(e, &cash);
+        let purchase = purchase(ledger, e, &cash)?;
 
         for account_id in touched_owner_accounts {
             let acct = ledger.chart().get(account_id).expect("account exists");
             let net_cr = entry_net_credit(e, account_id)?;
-            if is_non_cash && net_cr > Decimal::ZERO {
-                let mut linked_payments = Vec::new();
-                let legacy_links = legacy_by_exp.get(&e.id());
-                let explicit_links = explicit_by_exp.get(&(e.id(), account_id));
-
-                if let Some(leg) = legacy_links {
-                    linked_payments.extend(leg.iter().cloned());
-                }
-                if let Some(exp_l) = explicit_links {
-                    linked_payments.extend(exp_l.iter().cloned());
-                }
+            let has_allocation = payments_by_exp
+                .get(&(e.id(), account_id))
+                .is_some_and(|links| links.iter().any(|p| !p.legacy));
+            if net_cr > Decimal::ZERO && (purchase != Purchase::None || has_allocation) {
+                let mut linked_payments = payments_by_exp
+                    .remove(&(e.id(), account_id))
+                    .unwrap_or_default();
                 linked_payments.sort_by_key(|p| (p.date, p.payment_id));
-
-                let has_legacy = legacy_links.is_some_and(|v| !v.is_empty());
-                let (paid, open, excess, status) = if has_legacy {
-                    // Legacy ID-only link: NEVER invent a full payment.
-                    (None, None, None, ReimbursementStatus::LegacyLinked)
+                let has_legacy = linked_payments.iter().any(|p| p.legacy);
+                let mut payer = resolve_payer(ledger, e.id(), account_id);
+                let conflict = linked_payments
+                    .iter()
+                    .filter(|p| !p.legacy)
+                    .map(|p| recipient(ledger, p.payment_id, account_id))
+                    .find(|paid_to| *paid_to != payer);
+                let review_reason = if let Some(other) = conflict {
+                    if payer.known_party_id().is_some() {
+                        payer = match other {
+                            PayerResolution::Ambiguous { .. } => other,
+                            _ => PayerResolution::Unknown,
+                        };
+                    }
+                    Some("The payment recipient and the payer no longer agree. Check both entries.")
+                } else if purchase != Purchase::Clear {
+                    Some("Separate the purchase from the loan, transfer or distribution before allocating a payment.")
+                } else if payer.known_party_id().is_none() {
+                    Some("Confirm the member creditor and identify the payer on a shared account.")
                 } else {
-                    let sum_paid = sum_exact_of(
-                        linked_payments.iter().filter_map(|p| p.amount),
-                        |a| a,
-                        &format!("expense {} paid total", e.id()),
-                    )?;
-                    let diff_open = sub_exact(
-                        net_cr,
-                        sum_paid,
-                        &format!("expense {} open balance", e.id()),
-                    )?;
-                    let (excess_amt, st) = if sum_paid.is_zero() {
-                        (Decimal::ZERO, ReimbursementStatus::Unpaid)
-                    } else if sum_paid < net_cr {
-                        (Decimal::ZERO, ReimbursementStatus::Partial)
-                    } else if sum_paid == net_cr {
-                        (Decimal::ZERO, ReimbursementStatus::Paid)
+                    None
+                }.map(str::to_owned);
+                let known_paid = sum_exact_of(
+                    linked_payments.iter().filter_map(|p| p.amount),
+                    |a| a,
+                    "known reimbursement payments",
+                )?;
+                let diff = sub_exact(net_cr, known_paid, "open reimbursement balance")?;
+                let excess_amount = neg(diff).max(Decimal::ZERO);
+                let (paid, open, excess, status) = if has_legacy || review_reason.is_some() {
+                    // Preserve a known minimum. No inferred repayment or amount owed.
+                    (
+                        None,
+                        None,
+                        (excess_amount > Decimal::ZERO).then_some(excess_amount),
+                        if has_legacy {
+                            ReimbursementStatus::LegacyLinked
+                        } else {
+                            ReimbursementStatus::NeedsReview
+                        },
+                    )
+                } else {
+                    let status = if known_paid.is_zero() {
+                        ReimbursementStatus::Unpaid
+                    } else if diff.is_zero() {
+                        ReimbursementStatus::Paid
+                    } else if diff > Decimal::ZERO {
+                        ReimbursementStatus::Partial
                     } else {
-                        (neg(diff_open), ReimbursementStatus::Overpaid)
+                        ReimbursementStatus::Overpaid
                     };
-                    (Some(sum_paid), Some(diff_open), Some(excess_amt), st)
+                    (Some(known_paid), Some(diff), Some(excess_amount), status)
                 };
-
                 expenses.push(ReimbursementExpenseRow {
                     expense_id: e.id(),
                     date: e.date(),
@@ -988,8 +1078,10 @@ pub fn reimbursements_report(
                     account_id,
                     account_code: acct.code.clone(),
                     account_name: acct.name.clone(),
-                    payer: resolve_payer(ledger, e.id(), account_id),
+                    payer,
                     expense_amount: net_cr,
+                    known_paid,
+                    review_reason,
                     paid,
                     open,
                     excess,
@@ -1000,12 +1092,17 @@ pub fn reimbursements_report(
 
             let net_dr = entry_net_debit(e, account_id)?;
             if net_dr > Decimal::ZERO {
-                let is_legacy = ledger.entry_has_legacy_settles(e.id());
-                let legacy_expense_ids = if is_legacy {
-                    ledger.entry_settles(e.id()).to_vec()
-                } else {
-                    Vec::new()
-                };
+                let mut legacy_expense_ids = Vec::new();
+                if ledger.entry_has_legacy_settles(e.id()) {
+                    for &id in ledger.entry_settles(e.id()) {
+                        if let Some(exp) = ledger.get_entry(id)
+                            && entry_net_credit(exp, account_id)? > Decimal::ZERO
+                        {
+                            legacy_expense_ids.push(id);
+                        }
+                    }
+                }
+                let is_legacy = !legacy_expense_ids.is_empty();
                 let mut alloc_rows = Vec::new();
                 let mut standing_sum = Decimal::ZERO;
                 let mut non_standing_sum = Decimal::ZERO;
@@ -1049,7 +1146,7 @@ pub fn reimbursements_report(
                     account_id,
                     account_code: acct.code.clone(),
                     account_name: acct.name.clone(),
-                    payer: resolve_payer(ledger, e.id(), account_id),
+                    payer: recipient(ledger, e.id(), account_id),
                     capacity: net_dr,
                     allocated,
                     unallocated,
@@ -1071,27 +1168,6 @@ pub fn reimbursements_report(
 
     // Build per-account summaries and grand totals.
     let mut accounts = Vec::new();
-    let mut grand_expenses = Decimal::ZERO;
-    let mut grand_paid = Decimal::ZERO;
-    let mut grand_open = Decimal::ZERO;
-    let mut grand_excess = Decimal::ZERO;
-    let mut grand_legacy = Decimal::ZERO;
-
-    let mut sorted_owner_accounts = owner_accounts;
-    sorted_owner_accounts.sort_by(|a, b| {
-        let ca = ledger
-            .chart()
-            .get(*a)
-            .map(|x| x.code.as_str())
-            .unwrap_or("");
-        let cb = ledger
-            .chart()
-            .get(*b)
-            .map(|x| x.code.as_str())
-            .unwrap_or("");
-        (ca, a).cmp(&(cb, b))
-    });
-
     let mut balances: BTreeMap<AccountId, Decimal> = BTreeMap::new();
     for e in ledger.posted_entries() {
         if e.date() > as_of {
@@ -1108,116 +1184,150 @@ pub fn reimbursements_report(
         }
     }
 
-    for account_id in sorted_owner_accounts {
+    for account_id in owner_accounts {
         let acct = ledger.chart().get(account_id).expect("account exists");
         let ledger_balance = balances.get(&account_id).copied().unwrap_or(Decimal::ZERO);
-        let mut expense_count = 0usize;
-        let mut unpaid_count = 0usize;
-        let mut partial_count = 0usize;
-        let mut paid_count = 0usize;
-        let mut overpaid_count = 0usize;
-        let mut legacy_linked_count = 0usize;
-        let mut total_expenses = Decimal::ZERO;
-        let mut known_paid = Decimal::ZERO;
-        let mut known_open = Decimal::ZERO;
-        let mut known_excess = Decimal::ZERO;
-        let mut unknown_legacy = Decimal::ZERO;
-
-        for row in expenses.iter().filter(|r| r.account_id == account_id) {
-            expense_count += 1;
-            total_expenses =
-                add_exact(total_expenses, row.expense_amount, "account total expenses")?;
-            match row.status {
-                ReimbursementStatus::Unpaid => unpaid_count += 1,
-                ReimbursementStatus::Partial => partial_count += 1,
-                ReimbursementStatus::Paid => paid_count += 1,
-                ReimbursementStatus::Overpaid => overpaid_count += 1,
-                ReimbursementStatus::LegacyLinked => legacy_linked_count += 1,
-            }
-            if let (Some(p), Some(o), Some(x)) = (row.paid, row.open, row.excess) {
-                known_paid = add_exact(known_paid, p, "account known paid")?;
-                known_open = add_exact(known_open, o, "account known open")?;
-                known_excess = add_exact(known_excess, x, "account known excess")?;
-            } else {
-                unknown_legacy = add_exact(
-                    unknown_legacy,
-                    row.expense_amount,
-                    "account unknown legacy expense total",
-                )?;
-            }
-        }
-
-        let has_payments = payments.iter().any(|p| p.account_id == account_id);
-        if expense_count == 0 && !has_payments && ledger_balance.is_zero() {
+        if ledger_balance.is_zero()
+            && !expenses.iter().any(|e| e.account_id == account_id)
+            && !payments.iter().any(|p| p.account_id == account_id)
+        {
             continue;
         }
-
-        grand_expenses = add_exact(grand_expenses, total_expenses, "grand total expenses")?;
-        grand_paid = add_exact(grand_paid, known_paid, "grand known paid")?;
-        grand_open = add_exact(grand_open, known_open, "grand known open")?;
-        grand_excess = add_exact(grand_excess, known_excess, "grand known excess")?;
-        grand_legacy = add_exact(
-            grand_legacy,
-            unknown_legacy,
-            "grand unknown legacy expense total",
-        )?;
-
         accounts.push(ReimbursementAccountSummary {
             account_id,
             account_code: acct.code.clone(),
             account_name: acct.name.clone(),
             ledger_balance,
-            expense_count,
-            unpaid_count,
-            partial_count,
-            paid_count,
-            overpaid_count,
-            legacy_linked_count,
-            total_expenses,
-            known_paid,
-            known_open,
-            known_excess,
-            unknown_legacy_expense_total: unknown_legacy,
+            ..Default::default()
         });
     }
-
-    Ok(ReimbursementReport {
+    accounts.sort_by(|a, b| a.account_code.cmp(&b.account_code));
+    let mut report = ReimbursementReport {
         as_of,
         currency: ledger.base_currency(),
         accounts,
         expenses,
         payments,
-        total_expenses: grand_expenses,
-        known_paid: grand_paid,
-        known_open: grand_open,
-        known_excess: grand_excess,
-        unknown_legacy_expense_total: grand_legacy,
-    })
+        total_expenses: Decimal::ZERO,
+        known_paid: Decimal::ZERO,
+        known_open: Decimal::ZERO,
+        known_excess: Decimal::ZERO,
+        outstanding: Decimal::ZERO,
+        review_count: 0,
+        review_credits: Decimal::ZERO,
+        unknown_legacy_expense_total: Decimal::ZERO,
+    };
+    report.refresh_totals()?;
+    Ok(report)
 }
 
-/// Standing member-paid expenses needing review on `as_of`: either unlinked
-/// (`Unpaid`) or partially repaid (`Partial`), grouped by owner liability
-/// account in ascending `EntryId` order.
+impl ReimbursementReport {
+    /// Summarize precisely the visible rows after a filter. The account ledger
+    /// balance remains the actual, whole-account balance, never a payer estimate.
+    pub fn refresh_totals(&mut self) -> Result<(), LedgerError> {
+        for a in &mut self.accounts {
+            *a = ReimbursementAccountSummary {
+                account_id: a.account_id,
+                account_code: std::mem::take(&mut a.account_code),
+                account_name: std::mem::take(&mut a.account_name),
+                ledger_balance: a.ledger_balance,
+                ..Default::default()
+            };
+            for row in self
+                .expenses
+                .iter()
+                .filter(|r| r.account_id == a.account_id)
+            {
+                a.expense_count += 1;
+                if row.review_reason.is_some() {
+                    a.review_count += 1;
+                    a.review_credits = add_exact(
+                        a.review_credits,
+                        row.expense_amount,
+                        "unconfirmed owner credits",
+                    )?;
+                } else {
+                    a.total_expenses =
+                        add_exact(a.total_expenses, row.expense_amount, "confirmed expenses")?;
+                }
+                match row.status {
+                    ReimbursementStatus::Unpaid => a.unpaid_count += 1,
+                    ReimbursementStatus::Partial => a.partial_count += 1,
+                    ReimbursementStatus::Paid => a.paid_count += 1,
+                    ReimbursementStatus::LegacyLinked => {
+                        a.legacy_linked_count += 1;
+                        a.unknown_legacy_expense_total = add_exact(
+                            a.unknown_legacy_expense_total,
+                            row.expense_amount,
+                            "legacy expense credits",
+                        )?;
+                    }
+                    ReimbursementStatus::NeedsReview | ReimbursementStatus::Overpaid => {}
+                }
+                a.known_paid = add_exact(a.known_paid, row.known_paid, "known allocated amounts")?;
+                if let Some(open) = row.open {
+                    a.known_open = add_exact(a.known_open, open, "net open amount")?;
+                    a.outstanding =
+                        add_exact(a.outstanding, open.max(Decimal::ZERO), "amount owed")?;
+                }
+                if let Some(excess) = row.excess
+                    && excess > Decimal::ZERO
+                {
+                    a.overpaid_count += 1;
+                    a.known_excess = add_exact(a.known_excess, excess, "known overpayments")?;
+                }
+            }
+        }
+        self.total_expenses = sum_exact_of(&self.accounts, |a| a.total_expenses, "total expenses")?;
+        self.known_paid =
+            sum_exact_of(&self.accounts, |a| a.known_paid, "total confirmed payments")?;
+        self.known_open = sum_exact_of(&self.accounts, |a| a.known_open, "net open amount")?;
+        self.known_excess = sum_exact_of(&self.accounts, |a| a.known_excess, "total overpayments")?;
+        self.outstanding = sum_exact_of(&self.accounts, |a| a.outstanding, "total still owed")?;
+        self.unknown_legacy_expense_total = sum_exact_of(
+            &self.accounts,
+            |a| a.unknown_legacy_expense_total,
+            "legacy expense credits",
+        )?;
+        self.review_credits = sum_exact_of(
+            &self.accounts,
+            |a| a.review_credits,
+            "unconfirmed owner credits",
+        )?;
+        self.review_count = self.accounts.iter().map(|a| a.review_count).sum();
+        Ok(())
+    }
+}
+
+/// Entries to check for a missing or incomplete allocation, grouped by owner account.
 pub fn unlinked_or_partial_member_expenses(
     ledger: &Ledger,
     as_of: NaiveDate,
     cash_codes: &[String],
 ) -> Result<BTreeMap<AccountId, Vec<EntryId>>, LedgerError> {
-    let report = reimbursements_report(ledger, as_of, cash_codes)?;
-    let mut grouped: BTreeMap<AccountId, BTreeSet<EntryId>> = BTreeMap::new();
-    for row in report.expenses {
-        if matches!(
-            row.status,
-            ReimbursementStatus::Unpaid | ReimbursementStatus::Partial
-        ) {
-            grouped
-                .entry(row.account_id)
-                .or_default()
-                .insert(row.expense_id);
+    Ok(reimbursements_report(ledger, as_of, cash_codes)?.unlinked_or_partial())
+}
+
+impl ReimbursementReport {
+    /// Entries still needing review, independent of a separate account balance.
+    pub fn unlinked_or_partial(&self) -> BTreeMap<AccountId, Vec<EntryId>> {
+        let mut grouped: BTreeMap<AccountId, BTreeSet<EntryId>> = BTreeMap::new();
+        for row in &self.expenses {
+            if matches!(
+                row.status,
+                ReimbursementStatus::Unpaid
+                    | ReimbursementStatus::Partial
+                    | ReimbursementStatus::NeedsReview
+            ) {
+                grouped
+                    .entry(row.account_id)
+                    .or_default()
+                    .insert(row.expense_id);
+            }
         }
+        grouped
+            .into_iter()
+            .map(|(acct, ids)| (acct, ids.into_iter().collect()))
+            .collect()
     }
-    Ok(grouped
-        .into_iter()
-        .map(|(acct, ids)| (acct, ids.into_iter().collect()))
-        .collect())
 }

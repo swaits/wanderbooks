@@ -35,7 +35,7 @@ fn aliased<'a>(
 /// not `Decimal`'s looser one: no `+5`, `.5`, `1e3`, `1_000`) compares as
 /// text.
 fn same_amount(a: &str, b: &str) -> bool {
-    match (parse_amount(a.trim()), parse_amount(b.trim())) {
+    match (parse_amount(a), parse_amount(b)) {
         (Ok(x), Ok(y)) => x == y,
         _ => a == b,
     }

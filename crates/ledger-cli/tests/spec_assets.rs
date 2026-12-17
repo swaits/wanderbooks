@@ -1019,7 +1019,7 @@ fn an_alias_spelled_loosely_does_not_agree_with_its_name() {
     let mut m = books("alias-loose");
     let (id, t) = m.register_ok(json!({}));
     let journal = m.journal_raw();
-    for loose in ["+900", "900.", ".5e3", "9_00", "9e2"] {
+    for loose in ["+900", "900.", ".5e3", "9_00", "9e2", " 900.00 ", "900.0 "] {
         let why = m.refuse(
             "books.set_asset_tax_basis",
             json!({"asset": t, "rule": "carryover_723", "contributor_adjusted_basis": "900.00",

@@ -8,7 +8,8 @@
 //!         BS-partner-2; WB-partner-15.
 //! INVARIANTS:
 //!   1. Legacy unmapped CSVs follow bank_csv's 3- or 4-column layout; any
-//!      other column count is refused unless explicit columns are given.
+//!      other count or incompatible headings require explicit columns.
+//!      Reversed money-in/out headings are flagged for remapping.
 //!   2. Explicit columns separate signed (`amount`) from split
 //!      (`money_out` and `money_in`), require distinct column indices,
 //!      reject ambiguous duplicate header names, and refuse `positive_purchases`
@@ -311,31 +312,6 @@ fn mask_text(text: &str) -> (String, usize) {
     }
 }
 
-fn looks_like_inflow_header(h: &str) -> bool {
-    let lower = h.trim().to_ascii_lowercase();
-    matches!(
-        lower.as_str(),
-        "deposit" | "deposits" | "money in" | "inflow" | "inflows" | "payments in" | "amount in"
-    )
-}
-
-fn looks_like_outflow_header(h: &str) -> bool {
-    let lower = h.trim().to_ascii_lowercase();
-    matches!(
-        lower.as_str(),
-        "withdrawal"
-            | "withdrawals"
-            | "money out"
-            | "outflow"
-            | "outflows"
-            | "charge"
-            | "charges"
-            | "purchase"
-            | "purchases"
-            | "amount out"
-    )
-}
-
 fn resolve_selector(
     role: &str,
     selector: &str,
@@ -493,10 +469,17 @@ fn parse_legacy(
         ));
     }
 
-    let suspected_swapped_split_headers = col_count == 4
-        && raw_headers
-            .as_ref()
-            .is_some_and(|h| looks_like_inflow_header(&h[2]) && looks_like_outflow_header(&h[3]));
+    let suspected_swapped_split_headers = match raw_headers.as_deref() {
+        Some(h) => match crate::bank_csv::positional_header(h) {
+            Ok(layout) => layout == crate::bank_csv::Header::Swapped,
+            Err(e) => {
+                return Err(BankCsvMapError::Mapping(format!(
+                    "{e} (headers: {masked_headers:?})"
+                )));
+            }
+        },
+        None => false,
+    };
 
     let mut raw_rows: Vec<(u64, String, String, Decimal)> = Vec::new();
     let mut skipped_zero_rows = Vec::new();

@@ -1390,8 +1390,8 @@ pub struct PreviewBankCsvParams {
     /// `"month_first"` (mm/dd/yyyy) or `"day_first"` (dd/mm/yyyy).
     #[serde(default)]
     pub date_order: Option<String>,
-    /// Optional explicit column mapping (for custom headers, split columns, or
-    /// files with extra columns).
+    /// Map custom headings and extra columns. A split with no headings or
+    /// Debit and Credit needs explicit money_out and money_in for import.
     #[serde(default)]
     pub columns: Option<BankCsvColumnsIn>,
     /// Explicit sign convention for single-amount CSVs: `true` inverts positive
@@ -1448,8 +1448,9 @@ pub struct ImportBankCsvParams {
     /// bank export is not a receipt.
     #[serde(default)]
     pub source_attachment_id: Option<u64>,
-    /// Optional explicit column mapping (requires `preview_digest` from
-    /// `books.preview_bank_csv`).
+    /// Required for custom columns and for a split with no headings or
+    /// Debit and Credit in either order. Use the same mapping and
+    /// `preview_digest` from `books.preview_bank_csv`.
     #[serde(default)]
     pub columns: Option<BankCsvColumnsIn>,
     /// Whether a single amount column writes purchases as positive. Required,
@@ -1486,9 +1487,10 @@ pub struct BankCsvFlagOut {
     /// `repeated_source_row`, `opposite_direction_overlap`, `ambiguous_rule`,
     /// `closed_period`, `self_offset`, `blank_description`,
     /// `more_matches`, `accepted_entry_not_matched`,
-    /// `possible_inverted_card_signs`, `possible_swapped_split_headers`).
+    /// `possible_inverted_card_signs`, `possible_swapped_split_headers`,
+    /// `confirm_split_columns`).
     pub code: String,
-    /// Whether this flag blocks a reviewed import until resolved.
+    /// Whether this flag blocks any import until resolved.
     pub blocking: bool,
     /// Whether the current decisions or options have resolved this flag.
     pub resolved: bool,

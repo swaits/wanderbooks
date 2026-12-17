@@ -859,7 +859,9 @@ fn scenario_18_identical_reviewed_retry_is_idempotent_and_key_misuse_refused() {
 #[test]
 fn scenario_19_legacy_unambiguous_import_and_attachment_linking_preserved() {
     let (_books, mut w) = setup("s19-legacy");
-    let csv = b"Date,Description,Credit,Debit\n2026-04-01,Coffee,4.50,\n2026-04-02,Refund,,12.00\n";
+    // Explicit directions keep this a direct, unambiguous import.
+    let csv =
+        b"Date,Description,Money out,Money in\n2026-04-01,Coffee,4.50,\n2026-04-02,Refund,,12.00\n";
     let doc_up = w.upload(csv, "bank.csv", "text/csv", "document");
     let src_id = answer_of(&w.call(
         "books.file_document",
@@ -2366,4 +2368,98 @@ fn a_saved_page_cannot_outlive_the_upload() {
     let message = page(&mut reader, &next).unwrap_err();
     assert!(message.contains("upload"), "{message}");
     assert_eq!(books.journal_raw(), before);
+}
+
+#[test]
+fn nonstandard_headings_never_turn_an_incoming_amount_and_blank_memo_into_a_purchase() {
+    let (books, mut w) = setup("signed-with-extra-column");
+    let file = b"Date,Description,Amount,Memo\n2026-04-01,Sale,75.00,\n";
+    let upload = w.upload(file, "sales.csv", "text/csv", "import");
+    let mut args = json!({
+        "upload_id": upload,
+        "bank_account_code": "1000",
+        "default_offset_code": "4000",
+    });
+    let before = books.journal_raw();
+    for tool in ["books.import_bank_csv", "books.preview_bank_csv"] {
+        let msg = answer_of(&w.call(tool, args.clone())).unwrap_err();
+        assert!(
+            msg.contains("columns")
+                && msg.contains("books.preview_bank_csv")
+                && msg.contains("Memo"),
+            "{msg}"
+        );
+        assert_eq!(books.journal_raw(), before);
+    }
+    args["columns"] = json!({"date":"Date","description":"Description","amount":"Amount"});
+    let preview = answer_of(&w.call("books.preview_bank_csv", args.clone())).unwrap();
+    assert_eq!(preview["rows"][0]["bank_side"], "debit");
+    assert_eq!(preview["summary"]["net_total"], "75.00");
+    assert_eq!(books.journal_raw(), before);
+    args["preview_digest"] = preview["preview_digest"].clone();
+    let imported = answer_of(&w.call("books.import_bank_csv", args)).unwrap();
+    assert_eq!(imported["money_in_total"], "75.00");
+    assert_eq!(imported["count"], 1);
+    let entry = answer_of(&w.call(
+        "books.get_entry",
+        json!({"entry_id":imported["imported"][0]["entry_id"]}),
+    ))
+    .unwrap();
+    assert_eq!(entry["status"], "draft");
+    assert_eq!(entry["lines"][0]["code"], "1000");
+    assert_eq!(entry["lines"][0]["side"], "debit");
+    assert_eq!(entry["lines"][0]["amount"], "75.00");
+    assert_eq!(entry["lines"][1]["code"], "4000");
+    assert_eq!(entry["lines"][1]["side"], "credit");
+    assert_eq!(entry["lines"][1]["amount"], "75.00");
+}
+
+#[test]
+fn a_split_with_two_possible_directions_needs_a_mapping_even_on_a_direct_call() {
+    for (header, out, incoming, net) in [
+        // Intuit's example labels the money-out column Credit.
+        (
+            "Date,Description,Credit,Debit\n",
+            "Credit",
+            "Debit",
+            "-75.00",
+        ),
+        // The same labels in the bank's perspective give the opposite answer.
+        (
+            "Date,Description,Credit,Debit\n",
+            "Debit",
+            "Credit",
+            "75.00",
+        ),
+        (
+            "Date,Description,Debit,Credit\n",
+            "Debit",
+            "Credit",
+            "-75.00",
+        ),
+        ("", "4", "3", "75.00"),
+    ] {
+        let (books, mut w) = setup("ambiguous-split");
+        let csv = format!("{header}2026-04-01,Transfer,75.00,\n");
+        let mut args = standard_csv(&mut w, csv.as_bytes());
+        let before = books.journal_raw();
+        let p = preview(&mut w, &args);
+        assert_eq!(p["ready_to_import"], false, "{header:?}");
+        assert_eq!(p["file_flags"][0]["code"], "confirm_split_columns");
+        for attempt in [
+            args.clone(),
+            with(&args, json!({"preview_digest":p["preview_digest"]})),
+        ] {
+            let msg = refused_whole(&books, &mut w, attempt);
+            assert!(
+                msg.contains("money_out") && msg.contains("money_in"),
+                "{msg}"
+            );
+        }
+        assert_eq!(books.journal_raw(), before);
+        args["columns"] = json!({"has_header":!header.is_empty(), "date":"1","description":"2","money_out":out,"money_in":incoming});
+        let result = reviewed(&mut w, &args).unwrap();
+        assert_eq!(result["net_total"], net);
+        assert_eq!(result["imported"][0]["amount"], net);
+    }
 }

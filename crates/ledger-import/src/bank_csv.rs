@@ -14,6 +14,8 @@
 //!      puts the payment under Credit and the deposit under Debit); bank
 //!      exports often head them "Debit, Credit" in the bank's sense; both
 //!      put money out third, so the columns are read by position.
+//!      Nonstandard headings require a mapping. A signed amount and a
+//!      blank memo must never be mistaken for a money-out column.
 //!   2. Every transaction MUST carry a nonzero amount in whole cents; a zero
 //!      row is skipped (Intuit: leave zero cells blank).
 //!   3. A slash date's order (month or day first) MUST come from the file or
@@ -63,6 +65,11 @@ pub enum BankCsvError {
     /// The CSV has neither 3 nor 4 columns.
     #[error("expected 3 or 4 columns, found {0}")]
     BadColumnCount(usize),
+    /// The headings do not establish a supported positional layout.
+    #[error(
+        "these headings do not identify Date, Description, Amount or Date, Description, Money out, Money in. Pass columns to books.preview_bank_csv to map a signed amount or both directions explicitly"
+    )]
+    MapColumns,
     /// A date did not parse.
     #[error("bad date {0:?}")]
     BadDate(String),
@@ -186,6 +193,69 @@ pub fn parse_bank_csv_with(
         .collect())
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Header {
+    Standard,
+    Swapped,
+}
+
+/// Both readers rely on the same positional contract. The review can
+/// explain reversed directions, while a plain read must refuse them.
+pub(crate) fn positional_header(fields: &[impl AsRef<str>]) -> Result<Header, BankCsvError> {
+    if !matches!(fields.len(), 3 | 4) {
+        return Err(BankCsvError::BadColumnCount(fields.len()));
+    }
+    let description = fields[1].as_ref().to_ascii_lowercase();
+    if !matches!(
+        description.as_str(),
+        "description" | "merchant" | "memo" | "details" | "payee" | "name"
+    ) {
+        return Err(BankCsvError::MapColumns);
+    }
+    let third = fields[2].as_ref().to_ascii_lowercase();
+    let Some(fourth) = fields.get(3) else {
+        return match third.as_str() {
+            "amount" | "amount (usd)" | "transaction amount" => Ok(Header::Standard),
+            _ => Err(BankCsvError::MapColumns),
+        };
+    };
+    let fourth = fourth.as_ref().to_ascii_lowercase();
+    match (third.as_str(), fourth.as_str()) {
+        // The Intuit example and the bank's perspective respectively.
+        ("credit", "debit") | ("debit", "credit") => Ok(Header::Standard),
+        (a, b) if looks_like_outflow_header(a) && looks_like_inflow_header(b) => {
+            Ok(Header::Standard)
+        }
+        (a, b) if looks_like_inflow_header(a) && looks_like_outflow_header(b) => {
+            Ok(Header::Swapped)
+        }
+        _ => Err(BankCsvError::MapColumns),
+    }
+}
+
+fn looks_like_inflow_header(h: &str) -> bool {
+    matches!(
+        h,
+        "deposit" | "deposits" | "money in" | "inflow" | "inflows" | "payments in" | "amount in"
+    )
+}
+
+fn looks_like_outflow_header(h: &str) -> bool {
+    matches!(
+        h,
+        "withdrawal"
+            | "withdrawals"
+            | "money out"
+            | "outflow"
+            | "outflows"
+            | "charge"
+            | "charges"
+            | "purchase"
+            | "purchases"
+            | "amount out"
+    )
+}
+
 /// The transactions with the file line each came from.
 fn parse_rows(
     text: &str,
@@ -207,6 +277,9 @@ fn parse_rows(
         let first = !seen_row;
         seen_row = true;
         if first && fields[0].eq_ignore_ascii_case("date") {
+            if positional_header(&fields)? == Header::Swapped {
+                return Err(BankCsvError::MapColumns);
+            }
             continue; // a header row
         }
         let line = line_of(&record, idx + 1);

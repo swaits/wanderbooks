@@ -2522,7 +2522,16 @@ posting.
   including CSVs with extra columns; signed `amount` and split
   `money_out`/`money_in` are mutually exclusive), `date_order`, and
   `positive_purchases` inversion for single-amount credit-card exports
-  (refused on split columns). Computes exact `money_in_total`,
+  (refused on split columns). Without a mapping, the standard split layout
+  means money out third and money in fourth. QuickBooks calls those
+  columns Credit and Debit. A bank can name them the other way around.
+  A split with these labels in either order or no headings returns
+  `confirm_split_columns`. Confirm a known transaction and map
+  `money_out` and `money_in` explicitly before importing.
+  Nonstandard headers require `columns`. For example, for `Date, Description,
+  Amount, Memo`, map `amount` to `Amount` even when all memos are empty.
+  A blank memo cannot establish a split layout.
+  Computes exact `money_in_total`,
   `money_out_total`, and `net_total` (both source and planned-import) via
   `ledger_core::money` / `kernel`. Flags probable overlap against existing
   drafts (`existing_draft`), posted entries (`existing_posted`), repeated
@@ -2621,10 +2630,12 @@ posting.
   digits, another cell with a tax id's shape; a code may be nine digits, it
   is a reference) refuses the whole file,
   naming its row (the file's line) and column, never the number.
-- Each takes the CSV only as an upload (`books.begin_upload` purpose
-  `import`; UTF-8; D-46). The CSV itself is not filed: file
-  it with `books.file_document` (category `import_source`) for
-  `source_attachment_id`.
+- Each takes a UTF-8 CSV as an upload (`books.begin_upload` with purpose
+  `import`, D-46). To keep the bank export as evidence, file the same
+  bytes first with a separate `document` upload and `books.file_document`
+  (category `import_source`). Use its `attachment_id` as `source_attachment_id`
+  in preview and import. You can reuse an existing current `import_source`
+  with the same SHA-256. Preview and import share the `import` upload ID.
 
 ## Resources (read-only)
 

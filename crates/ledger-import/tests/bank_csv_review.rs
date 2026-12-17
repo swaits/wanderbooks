@@ -438,3 +438,39 @@ fn physical_lines_are_distinct_even_in_cr_only_files() {
         assert!(msg.contains("name cell of row 4"), "{msg}");
     }
 }
+
+#[test]
+fn nonstandard_headings_do_not_establish_the_direction_or_the_amount() {
+    for (head, row) in [
+        ("Description,Amount,Memo", "Sale,75.00,"),
+        ("Description,Amount,Balance", "Sale,75.00,0.00"),
+        ("Description,Amount,Balance", "None,0.00,2000.00"),
+        ("Description,Deposit,Debit", "Sale,75.00,"),
+        ("Description,Amount,Amount", "Sale,75.00,"),
+        ("Description,Balance", "Sale,2000.00"),
+        ("Amount,Description", "75.00,1001"),
+        ("Description,Withdrawal", "Coffee,4.50"),
+        ("Description,In,Out", "Sale,75.00,"),
+    ] {
+        let csv = format!("Date,{head}\n2026-04-01,{row}\n");
+        assert!(ledger_import::parse_bank_csv(&csv).is_err(), "{head}");
+        assert!(
+            ledger_import::parse_bank_csv_masked(&csv, None).is_err(),
+            "{head}"
+        );
+        assert!(
+            parse_bank_csv_mapped(&csv, &BankCsvOptions::default()).is_err(),
+            "{head}"
+        );
+    }
+}
+
+#[test]
+fn a_remapping_request_names_the_columns_but_masks_sensitive_headings() {
+    let raw = "Date,Description,Amount,Ref 123-45-6789\n2026-04-01,Sale,75.00,\n";
+    let why = parse_bank_csv_mapped(raw, &BankCsvOptions::default())
+        .unwrap_err()
+        .to_string();
+    assert!(why.contains("Amount") && why.contains("Ref") && why.contains("6789"));
+    assert!(!why.contains("123-45-6789"));
+}

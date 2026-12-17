@@ -27,6 +27,7 @@
 //!      earlier acceptance, covers an entry that appeared since.
 //!   7. A signed amount column into a liability account always needs an
 //!      explicit `positive_purchases`: no count of signs settles it.
+//!      Unlabelled splits and Debit/Credit pairs require explicit directions.
 //!   8. `source_attachment_id` is a current `import_source` whose recorded
 //!      SHA-256 is the upload's.
 //!   9. A reversal dated after its original hides neither: both moved money
@@ -525,6 +526,25 @@ fn plan_bank_csv(store: &Store, csv: &str, req: &PlanRequest<'_>) -> Result<Bank
 
     // File-level flags.
     let mut file_flags: Vec<BankCsvFlagOut> = Vec::new();
+    // The bank's credit can mean a deposit. QuickBooks labels a
+    // withdrawal Credit. A headerless fourth column could even be
+    // a memo. Keep the positional preview but require a direction.
+    if !parsed.mapping.explicit_columns
+        && !parsed.rows.is_empty()
+        && let ResolvedAmountMode::Split {
+            money_out_header, ..
+        } = &parsed.mapping.amount
+        && money_out_header
+            .as_deref()
+            .is_none_or(|h| h.eq_ignore_ascii_case("credit") || h.eq_ignore_ascii_case("debit"))
+    {
+        file_flags.push(new_flag(
+            "confirm_split_columns",
+            false,
+            "This preview assumes money out in column 3 and money in in column 4. The headings do not settle which is which. Confirm money_out and money_in against a known purchase or deposit.".into(),
+            "Pass columns with date, description, money_out and money_in by name or position. For an amount and a memo map amount instead.",
+        ));
+    }
     if parsed.suspected_swapped_split_headers {
         file_flags.push(new_flag(
             "possible_swapped_split_headers",

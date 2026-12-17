@@ -9397,11 +9397,16 @@ impl Ledger {
             };
             let by_account =
                 r.accounts.is_empty() || r.accounts.iter().any(|a| codes.contains(&a.as_str()));
-            let by_amount = r
-                .amount_over
-                .as_deref()
-                .and_then(crate::settings::decimal)
-                .is_none_or(|over| debits > over);
+            // A threshold already in the journal is read as the version that
+            // wrote it read it (an old, longer figure keeps its value); one
+            // nobody can read covers every entry (fail closed). No
+            // threshold at all is a rule by accounts alone.
+            let by_amount = match r.amount_over.as_deref() {
+                None => true,
+                Some(over) => {
+                    crate::settings::journaled_decimal(over).is_none_or(|over| debits > over)
+                }
+            };
             let covered = by_account && by_amount;
             let now = self.approval_fingerprint(e);
             let approved = approvals
@@ -9485,10 +9490,20 @@ impl Ledger {
         let mut out = Vec::new();
         for side in [Side::Debit, Side::Credit] {
             let lines: Vec<_> = t.lines.iter().filter(|l| l.side == side).collect();
-            let shares: Vec<Decimal> = lines
+            // A share already in the journal keeps the figure the version that
+            // wrote it read; one nobody can read is an error naming it, never
+            // a zero that changes what the split means.
+            let shares = lines
                 .iter()
-                .map(|l| crate::settings::decimal(&l.share).unwrap_or_default())
-                .collect();
+                .map(|l| {
+                    crate::settings::journaled_decimal(&l.share).ok_or_else(|| {
+                        bad(format!(
+                            "template {template_id}: the share {:?} of account {} is not a decimal this version can read",
+                            l.share, l.account
+                        ))
+                    })
+                })
+                .collect::<Result<Vec<Decimal>, _>>()?;
             let parts = crate::conventions::split(amount, &shares, places).ok_or_else(|| {
                 LedgerError::TooLargeToCompute(format!("template {template_id} at {amount}"))
             })?;

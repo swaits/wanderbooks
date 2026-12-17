@@ -1,0 +1,15 @@
+{
+  "as_of": "2026-04-30",
+  "trial_balance": [
+    {"code": "1000", "debit": "0.00", "credit": "128.00"},
+    {"code": "6200", "debit": "128.00", "credit": "0.00"}
+  ],
+  "total_debits": "128.00",
+  "total_credits": "128.00",
+  "revenue": "0.00",
+  "expenses": "128.00",
+  "net_income": "-128.00",
+  "assets": "-128.00",
+  "liabilities": "0.00",
+  "equity": "-128.00"
+}

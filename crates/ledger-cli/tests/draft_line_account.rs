@@ -228,13 +228,34 @@ fn mcp_recategorize_bank_import_and_rich_draft_survives_restart_with_identical_s
     }
 
     // Verify P&L/trial balance, books.verify, and identical Snapshot vs SQLite projection!
-    let tb = answer_of(&w.call("books.trial_balance", json!({}))).unwrap();
-    let rows = tb["lines"].as_array().unwrap();
-    let software_row = rows.iter().find(|r| r["code"] == "6200").unwrap();
-    assert_eq!(software_row["debit"], "128.00");
-    assert!(
-        rows.iter().all(|r| r["code"] != "6999"),
-        "uncategorized should have zero balance: {rows:?}"
+    // Both expenses were paid from cash. The $18 bank row and $110
+    // invoice move only to Software. Net income and cash each fall $128.
+    let end = "2026-04-30";
+    let tb = answer_of(&w.call("books.trial_balance", json!({"as_of":end}))).unwrap();
+    let pl = answer_of(&w.call(
+        "books.profit_and_loss",
+        json!({"start":"2026-04-01","end":end}),
+    ))
+    .unwrap();
+    let bs = answer_of(&w.call("books.balance_sheet", json!({"as_of":end}))).unwrap();
+    assert_eq!(tb["balanced"], true);
+    assert_eq!(bs["balanced"], true);
+    let lines: Vec<_> = tb["lines"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|l| json!({"code":l["code"],"debit":l["debit"],"credit":l["credit"]}))
+        .collect();
+    let statements = json!({
+        "as_of":tb["as_of"],"trial_balance":lines,
+        "total_debits":tb["total_debits"],"total_credits":tb["total_credits"],
+        "revenue":pl["revenue"],"expenses":pl["expenses"],"net_income":pl["net_income"],
+        "assets":bs["assets"],"liabilities":bs["liabilities"],"equity":bs["equity"]
+    });
+    println!("After posting both reviewed drafts\n{statements:#}");
+    assert_eq!(
+        statements,
+        serde_json::from_str::<Value>(include_str!("golden/recategorized.json")).unwrap()
     );
     let verified = answer_of(&w.call("books.verify", json!({}))).unwrap();
     assert_eq!(verified["status"], "ok");

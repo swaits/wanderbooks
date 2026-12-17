@@ -10,7 +10,7 @@ No other statuses. `crates/ledger-cli/tests/parity_floor.rs` enforces the
 statuses and the floor in `cargo test`; `scripts/parity-floor.sh` enforces
 in CI that the floor never falls between commits.
 
-**Floor: 36 done** (2026-11-07: the members' equity statement, the tax summary, the date-range P&L, the balance sheet and trial balance as of a date, the general ledger, the 1099 worksheet, prepaid and deferred amortization, draft discard, the evidence gate and the audit workpaper got hand-verified golden files, each recomputed independently by a second model, to 36; 2026-10-28; it was 10 on 2026-10-10, when the fixed-asset register was added, and the sections below record each rise; 2026-11-06: P4b S5 added one `done` row and S6 three, to 25, which the line had missed — the four rows' implementations and tests are named below).
+**Floor: 37 done** (2026-12-16 added draft recategorization. 2026-11-07: the members' equity statement, the tax summary, the date-range P&L, the balance sheet and trial balance as of a date, the general ledger, the 1099 worksheet, prepaid and deferred amortization, draft discard, the evidence gate and the audit workpaper got hand-verified golden files, each recomputed independently by a second model, to 36; 2026-10-28; it was 10 on 2026-10-10, when the fixed-asset register was added, and the sections below record each rise; 2026-11-06: P4b S5 added one `done` row and S6 three, to 25, which the line had missed — the four rows' implementations and tests are named below).
 
 | Area | GnuCash counterpart (a cross-check, not the spec) | Status | Notes |
 |---|---|---|---|
@@ -376,12 +376,13 @@ The account link and Ask assistant are unchanged
 
 ## Drafts: in-place offset recategorization (2026-12-16)
 
-One new row (`partial` until Bookspec's `Step.recategorize` pin and a
-hand-verified golden land); no existing row moved, so the floor stands.
+Bookspec law 49 covers the transition. The hand-calculated
+`ledger-cli/tests/golden/recategorized.json` checks the posted totals
+after restarting with both corrected drafts.
 
 | Area | Counterpart (a cross-check, not the spec) | Status | Notes |
 |---|---|---|---|
-| In-place draft line recategorization (`books.set_draft_line_account`; `Ledger::set_draft_line_account`; `Step.recategorize`) | Re-categorizing an unposted bank feed / draft line in QBO/Xero | partial | `entry.line_account_set` under journal feature `draft_line_account`; preserves entry id, amounts, sides, receipts, class, FX fields, draft state, and party tags; refuses stale `expected_account`, posted entries, closed periods, placeholder/control/unknown accounts, restricted entries, and inconsistent party shares; invalidates prior approvals and previews; tests in `ledger-core`, `ledger-store`, `ledger-gui`, and `ledger-cli` `tests/draft_line_account.rs` |
+| In-place draft line recategorization (`books.set_draft_line_account`; `Ledger::set_draft_line_account`; `Step.recategorize`) | Re-categorizing an unposted bank feed / draft line in QBO/Xero | done | `entry.line_account_set` under journal feature `draft_line_account`; preserves entry id, amounts, sides, receipts, class, FX fields, draft state, and party tags; refuses stale `expected_account`, posted entries, closed periods, placeholder/control/unknown accounts, restricted entries, a change erasing all movement and inconsistent party shares; invalidates prior approvals and previews; tests in `ledger-core`, `ledger-store`, `ledger-gui`, and `ledger-cli` `tests/draft_line_account.rs` |
 
 ## Exact reimbursement accounting over `entry.settles` (2026-12-16)
 

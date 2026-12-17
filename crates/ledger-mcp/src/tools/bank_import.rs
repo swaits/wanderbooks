@@ -31,7 +31,8 @@
 //!      SHA-256 is the upload's.
 //!   9. A reversal dated after its original hides neither: both moved money
 //!      on their own dates, so a row can match each. Entries of one reversal
-//!      chain on one date cancel in pairs, and an odd one left over matches.
+//!      chain on one date cancel in pairs unless the statement itself
+//!      shows both directions. When it does, compare every movement.
 //! ```
 
 use super::*;
@@ -49,7 +50,7 @@ const SAME_DESCRIPTION_DAYS: i64 = 10;
 const MATCHES_LISTED: usize = 10;
 
 /// How matches are found, told in every preview.
-const MATCHING_NOTE: &str = "A bank row is compared with drafts and posted entries on the same account, for exactly the same amount. Flagged: any entry on the same date and side; one within 3 days whose description is similar (shares a word, or contains the other); one within 10 days whose description is the same. An entry on the opposite side is flagged only on the same date with a similar description. An entry and its reversal on different dates are each compared on their own date, since a payment may be returned later. On the same date they cancel, and neither is compared. A match is a question, not proof of a duplicate, and no flag is not proof there is none: an entry further away, for another amount (a fee, a tip, a split or combined payment), in another account, or reworded and on another date is not found.";
+const MATCHING_NOTE: &str = "We check drafts and posted movements in this account for the same amount. On the same side, we flag any description on the same date, similar descriptions within 3 days, or identical descriptions within 10 days. An opposite direction needs the same date and similar wording. We check payments and later returns separately. Same-day reversals cancel in pairs unless this file shows both directions for that amount and date. Check each possible match. Fees, splits, a different account or changed wording and dates can hide duplicates.";
 
 fn format_entry_description(desc: &str) -> String {
     format!("Bank import — {desc}")
@@ -105,10 +106,22 @@ struct LedgerBankLine {
 }
 
 /// The posted entries whose bank lines a statement may show, whatever was
-/// reversed since. A reversal on its original's date voids it, so a run of a
-/// chain on one date cancels in pairs; an odd one leaves its first entry. A
-/// reversal on a later date (a returned payment) is a movement of its own.
-fn posted_movements(ledger: &Ledger, bank: ledger_core::AccountId) -> Vec<&JournalEntry> {
+/// reversed since. A payment returned later moved money twice. On one
+/// day a pair usually corrects a mistake. When the statement shows both
+/// amounts, keep both for review even if the descriptions are different.
+fn posted_movements<'a>(
+    ledger: &'a Ledger,
+    bank: ledger_core::AccountId,
+    rows: &[ledger_import::MappedBankRow],
+) -> Vec<&'a JournalEntry> {
+    let amounts: HashSet<_> = rows.iter().map(|r| (r.date, r.amount)).collect();
+    let both_sides = |entry: &JournalEntry| {
+        entry.lines().iter().filter(|l| l.account == bank).any(|l| {
+            let v = l.amount.amount;
+            amounts.contains(&(entry.date(), v))
+                && amounts.contains(&(entry.date(), ledger_core::money::neg(v)))
+        })
+    };
     let mut movements = Vec::new();
     for original in ledger
         .posted_entries()
@@ -119,12 +132,13 @@ fn posted_movements(ledger: &Ledger, bank: ledger_core::AccountId) -> Vec<&Journ
             .into_iter()
             .filter_map(|id| ledger.get_entry(id))
             .collect();
-        movements.extend(
-            chain
-                .chunk_by(|a, b| a.date() == b.date())
-                .filter(|run| !run.len().is_multiple_of(2))
-                .map(|run| run[0]),
-        );
+        for run in chain.chunk_by(|a, b| a.date() == b.date()) {
+            if run.len() > 1 && both_sides(run[0]) {
+                movements.extend_from_slice(run);
+            } else if !run.len().is_multiple_of(2) {
+                movements.push(run[0]);
+            }
+        }
     }
     movements
 }
@@ -481,7 +495,7 @@ fn plan_bank_csv(store: &Store, csv: &str, req: &PlanRequest<'_>) -> Result<Bank
     // Searched by amount and date window.
     let mut existing_lines: BTreeMap<_, Vec<LedgerBankLine>> = BTreeMap::new();
     let drafts = ledger.drafts().into_iter().map(|e| (e, "draft"));
-    let posted = posted_movements(ledger, bank.0)
+    let posted = posted_movements(ledger, bank.0, &parsed.rows)
         .into_iter()
         .map(|e| (e, "posted"));
     for (e, status) in drafts.chain(posted) {

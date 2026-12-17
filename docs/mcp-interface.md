@@ -2522,13 +2522,14 @@ posting.
   `related_entry_id`.
   - Matches (told in `matching_note`): same account and exact amount, against
     drafts and posted entries. An entry and its reversal on different dates
-    each match on their own date (a returned payment is two bank movements);
-    on one date a reversal chain's entries cancel in pairs, and only an odd
-    one left over matches. Same date and side with any description; within 3
-    days either side with a similar description; within 10 days with the same
-    description, unless the entry is exactly another row of the file.
-    Opposite side only on the same date with a similar description. Closest first; identical rows take one entry each and all
-    answer for any left over. Ten unaccepted matches are listed per row, then
+    each match on their own date. Same-day reversals cancel in pairs
+    unless the file shows both directions for the same amount and date.
+    Then each recorded movement needs review. Any description matches on
+    the same date and side. A similar description matches within 3 days.
+    An identical one matches within 10 days unless the entry exactly
+    matches a different row in the file. Opposite-side matches need the
+    same date and similar wording. Matches are closest first. Identical
+    rows take one entry each and all answer for any left over. Ten unaccepted matches are listed per row, then
     `more_matches` counts the rest.
   - A kept row's matches are resolved only by `accept_entry_ids` naming each
     one. An id that is not a current match blocks

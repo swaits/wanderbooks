@@ -1293,12 +1293,28 @@ fn guard_a_returned_payment_and_its_return_are_both_already_booked() {
     assert_eq!(books.journal_raw(), journal, "a retry wrote");
 }
 
+#[test]
+fn guard_same_day_void_is_reviewed_if_the_statement_shows_both_sides() {
+    let (books, mut w) = setup("same-day-bank-return");
+    let dates = ["2026-03-03"; 2];
+    let ids = paid_then_reversed(&mut w, "500.00", &dates);
+    let args = standard_csv(
+        &mut w,
+        b"Date,Description,Amount\n2026-03-03,Transfer out,-500.00\n2026-03-03,Rejection,500.00\n",
+    );
+    let p = preview(&mut w, &args);
+    assert_eq!(p["ready_to_import"], false);
+    for (r, id) in ids.iter().enumerate() {
+        assert_eq!(flags(&p, r), [("existing_posted".into(), Some(*id), false)]);
+    }
+    assert!(refused_whole(&books, &mut w, args).contains("books.preview_bank_csv"));
+}
+
 /// Every chain shape: which of its entries the bank's own rows for those
-/// dates must be matched to. Entries of one chain on one date cancel in
-/// pairs, and what is left over moved money on that date.
+/// dates must be matched to. Check the original net effect when the file
+/// shows one side only. With both sides, require review of every entry.
 #[test]
 fn guard_every_dated_movement_of_a_reversal_chain_is_an_overlap() {
-    let (_books, mut w) = setup("reversal-chains");
     const A: &str = "2026-03-03";
     const B: &str = "2026-04-01";
     const C: &str = "2026-05-06";
@@ -1316,34 +1332,55 @@ fn guard_every_dated_movement_of_a_reversal_chain_is_an_overlap() {
         (&[A, B, B, C], &[0, 3]), // a mistaken return, a real one later
         (&[A, B, C, D], &[0, 1, 2, 3]),
     ];
-    for (n, (dates, kept)) in chains.iter().enumerate() {
-        let amount = format!("{}.00", 100 + n);
-        let ids = paid_then_reversed(&mut w, &amount, dates);
-        // One bank row for every date and direction the chain touches.
-        let mut rows: Vec<(&str, bool)> = Vec::new();
-        for (i, date) in dates.iter().enumerate() {
-            if !rows.contains(&(*date, i % 2 == 1)) {
-                rows.push((*date, i % 2 == 1));
+    // Keep each book below the 16 pending uploads per agent. Preview
+    // leaves the upload available, even after we check its matches.
+    for batch in chains.chunks(5) {
+        let (_books, mut w) = setup("reversal-chains");
+        for (n, (dates, kept)) in batch.iter().enumerate() {
+            let amount = format!("{}.00", 100 + n);
+            let ids = paid_then_reversed(&mut w, &amount, dates);
+            // One bank row for every date and direction the chain touches.
+            let mut rows: Vec<(&str, bool)> = Vec::new();
+            for (i, date) in dates.iter().enumerate() {
+                if !rows.contains(&(*date, i % 2 == 1)) {
+                    rows.push((*date, i % 2 == 1));
+                }
+            }
+            // Two files with one sign each, then all rows together. Each
+            // direction separately retains the original same-day void rule.
+            for direction in [Some(false), Some(true), None] {
+                let selected: Vec<_> = rows
+                    .iter()
+                    .copied()
+                    .filter(|(_, inflow)| direction.is_none_or(|d| d == *inflow))
+                    .collect();
+                if selected.is_empty() {
+                    continue;
+                }
+                let mut csv = String::from("Date,Description,Amount\n");
+                for (date, money_in) in &selected {
+                    let sign = if *money_in { "" } else { "-" };
+                    // Dissimilar descriptions. Only date, side and amount match.
+                    csv.push_str(&format!("{date},ACH 77,{sign}{amount}\n"));
+                }
+                let args = standard_csv(&mut w, csv.as_bytes());
+                let p = preview(&mut w, &args);
+                let mut any = false;
+                for (r, (date, money_in)) in selected.iter().enumerate() {
+                    let want: Vec<_> = (0..dates.len())
+                        .filter(|i| direction.is_none() || kept.contains(i))
+                        .filter(|&i| dates[i] == *date && (i % 2 == 1) == *money_in)
+                        .map(|i| ("existing_posted".to_string(), Some(ids[i]), false))
+                        .collect();
+                    if direction.is_some() {
+                        assert!(want.len() <= 1);
+                    }
+                    any |= !want.is_empty();
+                    assert_eq!(flags(&p, r), want, "chain {dates:?}, row {r}: {p}");
+                }
+                assert_eq!(p["ready_to_import"], !any, "chain {dates:?}");
             }
         }
-        let mut csv = String::from("Date,Description,Amount\n");
-        for (date, money_in) in &rows {
-            let sign = if *money_in { "" } else { "-" };
-            // Worded unlike the books, so only date, side and amount match.
-            csv.push_str(&format!("{date},ACH 77,{sign}{amount}\n"));
-        }
-        let args = standard_csv(&mut w, csv.as_bytes());
-        let p = preview(&mut w, &args);
-        for (r, (date, money_in)) in rows.iter().enumerate() {
-            let want: Vec<_> = kept
-                .iter()
-                .filter(|&&i| dates[i] == *date && (i % 2 == 1) == *money_in)
-                .map(|&i| ("existing_posted".to_string(), Some(ids[i]), false))
-                .collect();
-            assert!(want.len() <= 1);
-            assert_eq!(flags(&p, r), want, "chain {dates:?}, row {r}: {p}");
-        }
-        assert_eq!(p["ready_to_import"], kept.is_empty(), "chain {dates:?}");
     }
 }
 

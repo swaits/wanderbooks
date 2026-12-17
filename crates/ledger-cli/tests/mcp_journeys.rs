@@ -2561,15 +2561,20 @@ fn bank_import_reads_dates_rules_and_files_whole() {
     args["date_order"] = json!("day_first");
     let out = mcp.call("books.import_bank_csv", args);
     assert_eq!(out["imported"][0]["date"], "2026-04-03");
-    // Both patterns match "Coffee beans": the longer wins, every time.
+    // Both patterns match "Coffee beans": the longer wins, every time. Each
+    // repeat is kept by naming every draft it matches.
+    let mut kept: Vec<serde_json::Value> = Vec::new();
     for _ in 0..5 {
         let up = mcp.csv_upload("Date,Description,Amount\n2026-05-01,Coffee beans 2kg,-30.00\n");
         let mut reviewed = base(&up);
-        reviewed["row_decisions"] = json!([{"source_row":2, "action":"import"}]);
+        reviewed["row_decisions"] = json!([
+            {"source_row": 2, "action": "import", "accept_entry_ids": kept}
+        ]);
         let preview = mcp.call("books.preview_bank_csv", reviewed.clone());
         reviewed["preview_digest"] = preview["preview_digest"].clone();
         let out = mcp.call("books.import_bank_csv", reviewed);
         assert_eq!(out["imported"][0]["offset_account"], "6200");
+        kept.push(out["imported"][0]["entry_id"].clone());
     }
     // A transaction dated in a closed period refuses the file: nothing of
     // it becomes a draft.

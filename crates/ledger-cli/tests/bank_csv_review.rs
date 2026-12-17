@@ -277,7 +277,7 @@ fn scenario_11_probable_overlap_against_existing_drafts_exact_and_near_date() {
     // Resolve row 2 as skip, row 3 as explicit import (legitimate duplicate!).
     let decisions = json!([
         {"source_row": 2, "action": "skip"},
-        {"source_row": 3, "action": "import", "offset_account_code": "6020"},
+        {"source_row": 3, "action": "import", "offset_account_code": "6020", "accept_entry_ids": [d2]},
     ]);
     let prev2 = answer_of(&call_exactly(
         &mut w,
@@ -1208,4 +1208,392 @@ fn guard_reinstated_payment_is_again_an_overlap() {
         p["rows"][0]["flags"][0]["related_entry_id"], original,
         "{p}"
     );
+}
+
+// ------------------------------------------------- review guards
+
+/// What a refused import must leave alone: the journal, and the upload.
+fn refused_whole(books: &Books, w: &mut Wire, args: Value) -> String {
+    let before = books.journal_raw();
+    let err = answer_of(&w.call("books.import_bank_csv", args)).unwrap_err();
+    assert_eq!(books.journal_raw(), before, "a refused import wrote: {err}");
+    err
+}
+
+fn preview(w: &mut Wire, args: &Value) -> Value {
+    let mut args = args.clone();
+    args.as_object_mut().unwrap().remove("preview_digest");
+    answer_of(&w.call("books.preview_bank_csv", args)).unwrap()
+}
+
+/// Preview `args`, then import with that preview's digest.
+fn reviewed(w: &mut Wire, args: &Value) -> Result<Value, String> {
+    let p = preview(w, args);
+    let mut args = args.clone();
+    args["preview_digest"] = p["preview_digest"].clone();
+    answer_of(&w.call("books.import_bank_csv", args))
+}
+
+fn flags(p: &Value, row: usize) -> Vec<(String, Option<u64>, bool)> {
+    p["rows"][row]["flags"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|f| {
+            assert!(
+                f["how_to_resolve"].as_str().is_some_and(|s| !s.is_empty()),
+                "{f}"
+            );
+            (
+                f["code"].as_str().unwrap().to_string(),
+                f["related_entry_id"].as_u64(),
+                f["resolved"].as_bool().unwrap(),
+            )
+        })
+        .collect()
+}
+
+fn coffee(w: &mut Wire, date: &str, desc: &str) -> u64 {
+    draft_entry(w, date, desc, "1000", "credit", "6010", "4.50")
+}
+
+#[test]
+fn guard_card_signs_are_asked_whatever_their_balance() {
+    let (books, mut w) = setup("card-signs-balance");
+    for (what, csv) in [
+        (
+            "balanced",
+            "Date,Description,Amount\n2026-04-01,AWS,120.00\n2026-04-05,Card payment,-120.00\n",
+        ),
+        (
+            "mostly negative",
+            "Date,Description,Amount\n2026-04-01,AWS,120.00\n2026-04-05,Card payment,-100.00\n2026-04-06,Card payment,-20.00\n",
+        ),
+        (
+            "all negative",
+            "Date,Description,Amount\n2026-04-01,AWS,-120.00\n",
+        ),
+    ] {
+        let mut args = standard_csv(&mut w, csv.as_bytes());
+        args["bank_account_code"] = json!("2100");
+        let p = preview(&mut w, &args);
+        assert_eq!(p["ready_to_import"], false, "{what}: {p}");
+        assert_eq!(
+            p["file_flags"][0]["code"], "possible_inverted_card_signs",
+            "{what}"
+        );
+        // A plain call, and one carrying the unanswered preview's digest.
+        let err = refused_whole(&books, &mut w, args.clone());
+        assert!(err.contains("positive_purchases=true"), "{err}");
+        assert!(err.contains("positive_purchases=false"), "{err}");
+        args["preview_digest"] = p["preview_digest"].clone();
+        refused_whole(&books, &mut w, args);
+    }
+}
+
+#[test]
+fn guard_card_signs_answered_either_way_and_split_files_keep_their_direction() {
+    let (_books, mut w) = setup("card-signs-answered");
+    let csv = b"Date,Description,Amount\n2026-04-01,AWS,120.00\n2026-04-05,Card payment,-120.00\n";
+    let mut args = standard_csv(&mut w, csv);
+    args["bank_account_code"] = json!("2100");
+    for (answer, sides) in [(false, ["debit", "credit"]), (true, ["credit", "debit"])] {
+        args["positive_purchases"] = json!(answer);
+        let p = preview(&mut w, &args);
+        assert_eq!(p["ready_to_import"], true, "{p}");
+        assert_eq!(p["rows"][0]["bank_side"], sides[0]);
+        assert_eq!(p["rows"][1]["bank_side"], sides[1]);
+    }
+    let out = reviewed(&mut w, &args).unwrap();
+    let aws = answer_of(&w.call(
+        "books.get_entry",
+        json!({"entry_id": out["imported"][0]["entry_id"]}),
+    ))
+    .unwrap();
+    let card = aws["lines"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|l| l.to_string().contains("2100"))
+        .unwrap();
+    assert_eq!(card["side"], "credit", "a purchase owes more: {aws}");
+
+    // Split columns say the direction themselves: a plain call still works.
+    let mut split = standard_csv(
+        &mut w,
+        b"Date,Description,Money out,Money in\n2026-05-01,Hosting,30.00,\n2026-05-05,Payment,,30.00\n",
+    );
+    split["bank_account_code"] = json!("2100");
+    let p = preview(&mut w, &split);
+    assert_eq!(p["ready_to_import"], true, "{p}");
+    assert_eq!(p["rows"][0]["bank_side"], "credit");
+    assert_eq!(p["rows"][1]["bank_side"], "debit");
+    assert_eq!(
+        answer_of(&w.call("books.import_bank_csv", split)).unwrap()["count"],
+        2
+    );
+}
+
+#[test]
+fn guard_a_category_choice_does_not_accept_a_match_that_appeared_since() {
+    let (books, mut w) = setup("category-then-match");
+    let mut args = standard_csv(
+        &mut w,
+        b"Date,Description,Amount\n2026-04-07,Coffee,-4.50\n2026-04-20,Paper,-9.00\n",
+    );
+    args["row_decisions"] =
+        json!([{"source_row": 2, "action": "import", "offset_account_code": "6030"}]);
+    assert_eq!(preview(&mut w, &args)["ready_to_import"], true);
+
+    let first = coffee(&mut w, "2026-04-07", "Coffee");
+    let p = preview(&mut w, &args);
+    assert_eq!(p["ready_to_import"], false, "{p}");
+    assert_eq!(
+        flags(&p, 0),
+        [("existing_draft".to_string(), Some(first), false)]
+    );
+    assert!(
+        p["rows"][0]["flags"][0]["how_to_resolve"]
+            .as_str()
+            .unwrap()
+            .contains("accept_entry_ids")
+    );
+    assert!(p["rows"][1].get("flags").is_none(), "{p}");
+    args["preview_digest"] = p["preview_digest"].clone();
+    let err = refused_whole(&books, &mut w, args.clone());
+    assert!(err.contains(&format!("#{first}")), "{err}");
+
+    // Accepted by name, it is kept. Then a second one, less close, appears.
+    args["row_decisions"][0]["accept_entry_ids"] = json!([first]);
+    assert_eq!(preview(&mut w, &args)["ready_to_import"], true);
+    let second = coffee(&mut w, "2026-04-09", "Coffee shop");
+    let p = preview(&mut w, &args);
+    assert_eq!(
+        flags(&p, 0),
+        [
+            ("existing_draft".to_string(), Some(first), true),
+            ("existing_draft".to_string(), Some(second), false),
+        ],
+        "{p}"
+    );
+    args["preview_digest"] = p["preview_digest"].clone();
+    refused_whole(&books, &mut w, args.clone());
+
+    args["row_decisions"][0]["accept_entry_ids"] = json!([second, first, first]);
+    assert_eq!(reviewed(&mut w, &args).unwrap()["count"], 2);
+}
+
+#[test]
+fn guard_accepting_the_wrong_entry_resolves_nothing() {
+    let (books, mut w) = setup("accept-wrong");
+    let match_id = coffee(&mut w, "2026-04-07", "Coffee");
+    let other = coffee(&mut w, "2026-06-07", "Coffee");
+    let mut args = standard_csv(
+        &mut w,
+        b"Date,Description,Amount\n2026-04-07,Coffee,-4.50\n",
+    );
+    for ids in [json!([other]), json!([match_id, 9999])] {
+        args["row_decisions"] =
+            json!([{"source_row": 2, "action": "import", "accept_entry_ids": ids}]);
+        let p = preview(&mut w, &args);
+        assert_eq!(p["ready_to_import"], false, "{p}");
+        assert!(
+            flags(&p, 0)
+                .iter()
+                .any(|f| f.0 == "accepted_entry_not_matched" && !f.2),
+            "{p}"
+        );
+        let mut call = args.clone();
+        call["preview_digest"] = p["preview_digest"].clone();
+        refused_whole(&books, &mut w, call);
+    }
+    // Skip needs no ids, and takes none.
+    args["row_decisions"] =
+        json!([{"source_row": 2, "action": "skip", "accept_entry_ids": [match_id]}]);
+    let err = answer_of(&w.call("books.preview_bank_csv", args.clone())).unwrap_err();
+    assert!(err.contains("accept_entry_ids"), "{err}");
+    args["row_decisions"] = json!([{"source_row": 2, "action": "skip"}]);
+    assert_eq!(preview(&mut w, &args)["ready_to_import"], true);
+}
+
+#[test]
+fn guard_an_opposite_side_match_is_accepted_by_name_too() {
+    let (_books, mut w) = setup("opposite-accept");
+    let refund = draft_entry(
+        &mut w,
+        "2026-04-07",
+        "Coffee",
+        "1000",
+        "debit",
+        "6010",
+        "4.50",
+    );
+    let mut args = standard_csv(
+        &mut w,
+        b"Date,Description,Amount\n2026-04-07,Coffee,-4.50\n",
+    );
+    args["row_decisions"] = json!([{"source_row": 2, "action": "import"}]);
+    let p = preview(&mut w, &args);
+    assert_eq!(
+        flags(&p, 0),
+        [(
+            "opposite_direction_overlap".to_string(),
+            Some(refund),
+            false
+        )]
+    );
+    args["row_decisions"][0]["accept_entry_ids"] = json!([refund]);
+    assert_eq!(reviewed(&mut w, &args).unwrap()["count"], 1);
+}
+
+#[test]
+fn guard_identical_rows_answer_for_every_match_between_them() {
+    let (_books, mut w) = setup("repeat-and-matches");
+    let a = coffee(&mut w, "2026-04-07", "Coffee");
+    let b = coffee(&mut w, "2026-04-07", "Coffee");
+    let mut args = standard_csv(
+        &mut w,
+        b"Date,Description,Amount\n2026-04-07,Coffee,-4.50\n2026-04-07,Coffee,-4.50\n",
+    );
+    args["row_decisions"] = json!([
+        {"source_row": 2, "action": "import", "accept_entry_ids": [a]},
+        {"source_row": 3, "action": "skip"},
+    ]);
+    let p = preview(&mut w, &args);
+    assert_eq!(p["ready_to_import"], true, "{p}");
+    assert_eq!(flags(&p, 1)[0], ("existing_draft".into(), Some(b), true));
+
+    // A third one shows on the kept row, not only on the skipped one.
+    let c = coffee(&mut w, "2026-04-07", "Coffee");
+    let p = preview(&mut w, &args);
+    assert_eq!(p["ready_to_import"], false, "{p}");
+    assert!(flags(&p, 0).contains(&("existing_draft".into(), Some(c), false)));
+}
+
+#[test]
+fn guard_the_match_window_is_three_days_or_ten_for_the_same_description() {
+    let (_books, mut w) = setup("match-window");
+    let mut args = standard_csv(
+        &mut w,
+        b"Date,Description,Amount\n2026-04-15,Coffee,-4.50\n",
+    );
+    for (date, desc) in [
+        ("2026-04-04", "Coffee"),      // 11 days: too far
+        ("2026-04-11", "Coffee shop"), // 4 days, only similar
+        ("2026-04-14", "Stationery"),  // 1 day, unlike
+    ] {
+        coffee(&mut w, date, desc);
+    }
+    draft_entry(
+        &mut w,
+        "2026-04-10",
+        "Coffee",
+        "1000",
+        "credit",
+        "6010",
+        "4.51",
+    );
+    let p = preview(&mut w, &args);
+    assert_eq!(p["ready_to_import"], true, "{p}");
+    let note = p["matching_note"].as_str().unwrap();
+    assert!(note.contains("within 3 days") && note.contains("within 10 days"));
+
+    let early = coffee(&mut w, "2026-04-05", "Bank import — COFFEE");
+    let late = coffee(&mut w, "2026-04-25", "Coffee");
+    let near = coffee(&mut w, "2026-04-18", "Corner coffee");
+    let p = preview(&mut w, &args);
+    let ids: Vec<_> = flags(&p, 0).into_iter().map(|f| f.1.unwrap()).collect();
+    assert_eq!(ids, [near, early, late], "closest first, all shown: {p}");
+    args["row_decisions"] =
+        json!([{"source_row": 2, "action": "import", "accept_entry_ids": [near]}]);
+    assert_eq!(preview(&mut w, &args)["ready_to_import"], false);
+}
+
+#[test]
+fn guard_last_weeks_charge_in_the_same_file_is_not_this_weeks_match() {
+    let (_books, mut w) = setup("weekly-charge");
+    let week1 = coffee(&mut w, "2026-04-01", "Cleaning");
+    let args = standard_csv(
+        &mut w,
+        b"Date,Description,Amount\n2026-04-01,Cleaning,-4.50\n2026-04-08,Cleaning,-4.50\n",
+    );
+    let p = preview(&mut w, &args);
+    assert_eq!(
+        flags(&p, 0),
+        [("existing_draft".to_string(), Some(week1), false)]
+    );
+    assert!(p["rows"][1].get("flags").is_none(), "{p}");
+}
+
+#[test]
+fn guard_many_matches_are_listed_in_parts_and_all_need_an_answer() {
+    let (_books, mut w) = setup("many-matches");
+    let ids: Vec<u64> = (0..12)
+        .map(|i| coffee(&mut w, "2026-04-07", &format!("Till {i}")))
+        .collect();
+    let mut args = standard_csv(
+        &mut w,
+        b"Date,Description,Amount\n2026-04-07,Coffee,-4.50\n",
+    );
+    let p = preview(&mut w, &args);
+    let found = flags(&p, 0);
+    assert_eq!(found.len(), 11, "ten, and the count of the rest: {p}");
+    assert_eq!(found[10].0, "more_matches");
+    args["row_decisions"] =
+        json!([{"source_row": 2, "action": "import", "accept_entry_ids": ids[..10]}]);
+    let p = preview(&mut w, &args);
+    assert_eq!(p["summary"]["unresolved_count"], 2, "{p}");
+    args["row_decisions"][0]["accept_entry_ids"] = json!(ids);
+    assert_eq!(preview(&mut w, &args)["ready_to_import"], true);
+}
+
+#[test]
+fn guard_the_source_is_this_very_file_filed_as_an_import_source() {
+    let (books, mut w) = setup("source-bytes");
+    let csv = b"Date,Description,Amount\n2026-04-07,Coffee,-4.50\n";
+    let file = |w: &mut Wire, category: &str, bytes: &[u8]| {
+        let up = w.upload(bytes, "april.csv", "text/csv", "document");
+        answer_of(&w.call(
+            "books.file_document",
+            json!({"category": category, "upload_id": up}),
+        ))
+        .unwrap()["attachment_id"]
+            .as_u64()
+            .unwrap()
+    };
+    let mut args = standard_csv(&mut w, csv);
+    let refused = |w: &mut Wire, args: &mut Value, id: u64, why: &str| {
+        args["source_attachment_id"] = json!(id);
+        let err = answer_of(&w.call("books.preview_bank_csv", args.clone())).unwrap_err();
+        assert!(err.contains(why), "{err}");
+        let err = refused_whole(&books, w, args.clone());
+        assert!(err.contains(why), "{err}");
+    };
+    // The same rows to a reader, another file by its bytes.
+    let crlf = file(
+        &mut w,
+        "import_source",
+        b"Date,Description,Amount\r\n2026-04-07,Coffee,-4.50\r\n",
+    );
+    refused(&mut w, &mut args, crlf, "SHA-256");
+    refused(&mut w, &mut args, 9999, "unknown attachment");
+    // These bytes, first as a statement, then as a source since withdrawn.
+    for (category, why) in [("statement", "import_source"), ("import_source", "")] {
+        let id = file(&mut w, category, csv);
+        if !why.is_empty() {
+            refused(&mut w, &mut args, id, why);
+        }
+        answer_of(&w.call(
+            "books.withdraw_attachment",
+            json!({"attachment_id": id, "reason": "filed wrongly"}),
+        ))
+        .unwrap();
+        refused(&mut w, &mut args, id, "withdrawn");
+    }
+    // Every refusal left the upload for this call.
+    let right = file(&mut w, "import_source", csv);
+    args["source_attachment_id"] = json!(right);
+    let out = answer_of(&w.call("books.import_bank_csv", args)).unwrap();
+    assert_eq!(out["count"], 1);
+    assert_eq!(out["source_linked"], true);
 }

@@ -1210,6 +1210,176 @@ async fn pkce_the_resource_and_the_verifier_are_required() {
     assert_eq!(r.json()["error"], "invalid_target");
 }
 
+/// A token request body, with the optional `resource` the helpers above
+/// never send.
+fn token_body(grant: &[(&str, &str)], resource: Option<&str>) -> String {
+    let mut pairs = grant.to_vec();
+    if let Some(r) = resource {
+        pairs.push(("resource", r));
+    }
+    form(&pairs)
+}
+
+async fn post_token(h: &H, body: String) -> Resp {
+    http(
+        h,
+        "POST",
+        "/token",
+        &[("Content-Type", "application/x-www-form-urlencoded")],
+        &body,
+    )
+    .await
+}
+
+async fn exchange_for(
+    h: &H,
+    client: &str,
+    code: &str,
+    verifier: &str,
+    resource: Option<&str>,
+) -> Resp {
+    let body = token_body(
+        &[
+            ("grant_type", "authorization_code"),
+            ("client_id", client),
+            ("code", code),
+            ("code_verifier", verifier),
+            ("redirect_uri", CLAUDE_CB),
+        ],
+        resource,
+    );
+    post_token(h, body).await
+}
+
+async fn refresh_for(h: &H, client: &str, token: &str, resource: Option<&str>) -> Resp {
+    let body = token_body(
+        &[
+            ("grant_type", "refresh_token"),
+            ("client_id", client),
+            ("refresh_token", token),
+        ],
+        resource,
+    );
+    post_token(h, body).await
+}
+
+fn company_address(book: &str) -> String {
+    format!("{ISSUER}/b/{book}/mcp")
+}
+
+fn tokens_of(r: &Resp) -> (String, String) {
+    assert_eq!(r.status, 200, "{}", r.body);
+    let t = r.json();
+    (
+        t["access_token"].as_str().unwrap().to_string(),
+        t["refresh_token"].as_str().unwrap().to_string(),
+    )
+}
+
+fn assert_invalid_target(r: &Resp) {
+    assert_eq!(r.status, 400, "{}", r.body);
+    assert_eq!(r.json()["error"], "invalid_target", "{}", r.body);
+    assert!(r.json().get("access_token").is_none(), "{}", r.body);
+    assert!(r.json().get("refresh_token").is_none(), "{}", r.body);
+}
+
+/// A code approved for one company, asked for as another at the token
+/// endpoint, is refused with `invalid_target` and not spent. Synthetic
+/// books and clients only.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_code_asked_for_as_another_company_is_refused_and_still_usable() {
+    let h = harness().await;
+    let c = register(&h, "Claude", &[CLAUDE_CB]).await;
+    let id = c["client_id"].as_str().unwrap().to_string();
+    let acme = company_address("acme");
+    let beta = company_address("beta");
+
+    // A code approved for acme, asked for as beta: refused, twice (so the
+    // first refusal spent nothing and is not a replay).
+    let (code, verifier) = sign_in(&h, &id, CLAUDE_CB, "acme", 21, false).await;
+    assert_invalid_target(&exchange_for(&h, &id, &code, &verifier, Some(&beta)).await);
+    assert_invalid_target(&exchange_for(&h, &id, &code, &verifier, Some(&beta)).await);
+    // The valid code is still usable with the approved company's own
+    // address, and its tokens reach acme only.
+    let (access, _) = tokens_of(&exchange_for(&h, &id, &code, &verifier, Some(&acme)).await);
+    assert_eq!(
+        mcp(&h, Some(&access), "acme", initialize()).await.status,
+        200
+    );
+    assert_eq!(
+        mcp(&h, Some(&access), "beta", initialize()).await.status,
+        403
+    );
+    // A code with no resource still exchanges, for its own company.
+    let (code, verifier) = sign_in(&h, &id, CLAUDE_CB, "beta", 22, false).await;
+    let (beta_access, _) = tokens_of(&exchange_for(&h, &id, &code, &verifier, None).await);
+    assert_eq!(
+        mcp(&h, Some(&beta_access), "beta", initialize())
+            .await
+            .status,
+        200
+    );
+    assert_eq!(
+        mcp(&h, Some(&beta_access), "acme", initialize())
+            .await
+            .status,
+        403
+    );
+    // The reverse mismatch (a beta code asked for as acme) is refused too,
+    // and the code still works for beta.
+    let (code, verifier) = sign_in(&h, &id, CLAUDE_CB, "beta", 23, false).await;
+    assert_invalid_target(&exchange_for(&h, &id, &code, &verifier, Some(&acme)).await);
+    let (beta_access2, _) = tokens_of(&exchange_for(&h, &id, &code, &verifier, Some(&beta)).await);
+    assert_eq!(
+        mcp(&h, Some(&beta_access2), "beta", initialize())
+            .await
+            .status,
+        200
+    );
+}
+
+/// The same for a refresh token: another company's address is refused with
+/// `invalid_target`, nothing is minted, the refresh token is not used up
+/// and its family not ended.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refresh_asked_for_as_another_company_is_refused_and_still_usable() {
+    let h = harness().await;
+    let (id, access, refresh_token) = claude(&h, "acme").await;
+    let acme = company_address("acme");
+    let beta = company_address("beta");
+
+    assert_invalid_target(&refresh_for(&h, &id, &refresh_token, Some(&beta)).await);
+    assert_invalid_target(&refresh_for(&h, &id, &refresh_token, Some(&beta)).await);
+    // The access token made before is untouched by the refused refreshes.
+    assert_eq!(
+        mcp(&h, Some(&access), "acme", initialize()).await.status,
+        200
+    );
+    // The same refresh token with the approved company's address works
+    // (not used up, family not ended), and mints tokens for acme only.
+    let (access2, refresh2) = tokens_of(&refresh_for(&h, &id, &refresh_token, Some(&acme)).await);
+    assert_eq!(
+        mcp(&h, Some(&access2), "acme", initialize()).await.status,
+        200
+    );
+    assert_eq!(
+        mcp(&h, Some(&access2), "beta", initialize()).await.status,
+        403
+    );
+    // With no resource at all the grant's own company is used, as before.
+    let (access3, refresh3) = tokens_of(&refresh_for(&h, &id, &refresh2, None).await);
+    assert_eq!(
+        mcp(&h, Some(&access3), "acme", initialize()).await.status,
+        200
+    );
+    assert_eq!(
+        mcp(&h, Some(&access3), "beta", initialize()).await.status,
+        403
+    );
+    // The chain is alive after all that: refused asks never ended the family.
+    tokens_of(&refresh_for(&h, &id, &refresh3, Some(&acme)).await);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_code_used_twice_ends_what_it_made_and_so_does_a_refresh_token() {
     let h = harness().await;

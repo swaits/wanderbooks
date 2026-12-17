@@ -413,7 +413,12 @@ fn offscreen_phone_screenshots_when_asked() {
     let Ok(out) = std::env::var("WB_REIMB_SHOT_DIR") else {
         return;
     };
-    let (_dir, b, i) = books();
+    let review = std::env::var_os("WB_REIMB_UNMATCHED").is_some();
+    let (_dir, b, i) = if review {
+        with_unmatched_payment()
+    } else {
+        books()
+    };
     let books = Arc::new(b);
     let platform = gpui_platform::current_platform(true);
     let mut cx = HeadlessAppContext::with_platform(platform.text_system(), Arc::new(()), || {
@@ -423,7 +428,12 @@ fn offscreen_phone_screenshots_when_asked() {
         ledger_gui::ui::bind_keys(app);
         theme::install_fonts(app).unwrap();
     });
-    for (name, entry) in [("control", i.capital), ("after", i.hosting)] {
+    let entries = if review {
+        vec![("unmatched", i.hosting)]
+    } else {
+        vec![("control", i.capital), ("after", i.hosting)]
+    };
+    for (name, entry) in entries {
         let books = books.clone();
         let window = cx
             .open_window(size(px(360.0), px(760.0)), |_w, cx| {
@@ -442,4 +452,41 @@ fn offscreen_phone_screenshots_when_asked() {
         img.save(std::path::Path::new(&out).join(format!("reimbursement-{name}-360.png")))
             .unwrap();
     }
+}
+
+fn with_unmatched_payment() -> (tempfile::TempDir, Books, Ids) {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = Store::create(&dir.path().join("books-data"), Currency::USD).unwrap();
+    let ids = build(&mut s);
+    let due = s.ledger().chart().find_by_code("2100").unwrap().id;
+    let cash = s.ledger().chart().find_by_code("1000").unwrap().id;
+    post(
+        &mut s,
+        today(),
+        "Unmatched payment",
+        &[(due, Side::Debit, 4_000), (cash, Side::Credit, 4_000)],
+    );
+    drop(s);
+    let b = load(dir.path());
+    (dir, b, ids)
+}
+
+#[test]
+fn an_unmatched_payment_changes_the_warning_without_inventing_an_allocation() {
+    let (_dir, b, ids) = with_unmatched_payment();
+    let notes = reimbursement_notes(&b, ids.hosting);
+    assert!(notes.iter().any(|n| n.warn
+        && n.text.contains("$40.00 unmatched")
+        && n.text.contains("before paying")));
+    assert!(notes.iter().all(|n| !n.text.contains("still owed")));
+    assert!(
+        reimbursement_notes(&b, ids.fees)
+            .iter()
+            .any(|n| n.warn && n.text.contains("unmatched"))
+    );
+    assert!(
+        reimbursement_notes(&b, ids.pat)
+            .iter()
+            .all(|n| !n.text.contains("unmatched"))
+    );
 }

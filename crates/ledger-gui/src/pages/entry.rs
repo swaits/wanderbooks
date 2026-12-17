@@ -253,17 +253,20 @@ pub fn reimbursement_notes(b: &Books, id: ledger_core::EntryId) -> Vec<Reimburse
         to,
     };
     let mut out = Vec::new();
-    if let Err(why) = &b.reimbursements.report {
-        if !b.ledger.entry_settles(id).is_empty() {
-            out.push(note(
-                format!("Reimbursement figures can't be computed: {why}"),
-                true,
-                true,
-                None,
-            ));
+    let report = match &b.reimbursements.report {
+        Ok(report) => report,
+        Err(why) => {
+            if !b.ledger.entry_settles(id).is_empty() {
+                out.push(note(
+                    format!("Reimbursement figures can't be computed: {why}"),
+                    true,
+                    true,
+                    None,
+                ));
+            }
+            return out;
         }
-        return out;
-    }
+    };
     for r in b.reimbursements.expenses_of(id) {
         let account = account_text(&r.account_code, &r.account_name);
         let head = match &r.payer {
@@ -297,7 +300,17 @@ pub fn reimbursement_notes(b: &Books, id: ledger_core::EntryId) -> Vec<Reimburse
                 None,
             ));
         }
+        let unmatched = report.accounts.iter().find(|a| {
+            a.account_id == r.account_id
+                && a.unallocated_payments > Decimal::ZERO
+                && r.open.is_some_and(|o| o > Decimal::ZERO)
+        });
         let status = match (r.status, r.paid, r.open, r.excess) {
+            (_, Some(p), Some(o), _) if unmatched.is_some() => Some(format!(
+                "{} matched · {} open before matching other payments",
+                fmt::dollars(p),
+                fmt::dollars(o)
+            )),
             (ReimbursementStatus::LegacyLinked, ..) => Some(
                 "Linked to a payment, but how much it covered was never recorded: \
                  paid and still owed are unknown"
@@ -329,6 +342,12 @@ pub fn reimbursement_notes(b: &Books, id: ledger_core::EntryId) -> Vec<Reimburse
                 r.status == ReimbursementStatus::Overpaid,
                 None,
             ));
+        }
+        if let Some(a) = unmatched {
+            out.push(note(format!(
+                "{} unmatched on this account · {} account balance. Check payments before paying again.",
+                fmt::dollars(a.unallocated_payments),fmt::dollars(a.ledger_balance)
+            ),false,true,None));
         }
         if let Some(reason) = &r.review_reason {
             out.push(note(format!("Needs review · {reason}"), false, true, None));

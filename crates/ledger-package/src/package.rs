@@ -404,14 +404,16 @@ pub fn build_package<B: PackageBooks + ?Sized>(
     let reimbursements = ledger
         .reimbursements_report(as_of, cash_codes)
         .map_err(|e| e.to_string())?;
-    let reimbursement_note = if reimbursements.expenses.is_empty() {
+    let reimbursement_note = if reimbursements.expenses.is_empty()
+        && reimbursements.payments.is_empty()
+    {
         ""
     } else {
         files.push((
             "reimbursements.csv".into(),
             crate::reimbursements::report_csv(&reimbursements).into_bytes(),
         ));
-        "reimbursements.csv lists purchases, confirmed payments and remaining amounts by member. Check unknown amounts and unresolved credits separately.\n"
+        "reimbursements.csv lists purchases, matched payments and account balances. Check unmatched payments, unknown amounts and unresolved credits before paying anyone.\n"
     };
     // The books behind them: by account, and entry by entry.
     let gl = ledger_core::general_ledger(ledger, fy, as_of).map_err(|e| e.to_string())?;

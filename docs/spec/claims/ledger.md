@@ -427,8 +427,11 @@ INVARIANTS:
      bypasses this check or the replacement guard on stored links.
      Reversals and reinstatements change which links count on a report
      date (BS-ledger-5, BS-ledger-6). Report the signed remainder,
-     positive amounts owed and excess separately. Unconfirmed credits
-     stay out of the amounts owed. Needs attention groups unlinked and
+     gross positive open amounts and excess separately. Identify
+     unmatched payment amounts and the actual liability balance, also
+     in exports. Never infer a match or advise a second payment. A payer
+     filter discloses omitted unresolved credits and debits. Unconfirmed
+     credits stay out of the amounts owed. Needs attention groups unlinked and
      partly repaid expenses by account, asks for missing legacy amounts
      and flags known excess. Never allocate by date order or guess.
   6. Every refusal leaves the journal unchanged; NEVER panics.

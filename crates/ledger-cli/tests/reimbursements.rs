@@ -465,6 +465,14 @@ fn reversals_reinstatement_splits_stale_guard_legacy_and_exports_over_wire() {
         "Unpaid supplies",
         &[("6100", "debit", "75.00"), ("2160", "credit", "75.00")],
     );
+    // A debit is not a match. Bob's liability is $75 - $15 = $60.
+    // Keep $75 gross open, flag $15 unmatched. Alice's credit balance is -$40.
+    post_entry(
+        &mut w,
+        "2026-02-10",
+        "Unmatched payment",
+        &[("2160", "debit", "15.00"), ("1000", "credit", "15.00")],
+    );
     // Known net = $75 - $40. The $25 cab is unknown and stays out of both.
     let csv_out = ok(
         &mut w,
@@ -499,6 +507,8 @@ fn reversals_reinstatement_splits_stale_guard_legacy_and_exports_over_wire() {
     assert_eq!(json_parsed["known_open"], "35.00");
     assert_eq!(json_parsed["known_excess"], "40.00");
     assert_eq!(json_parsed["outstanding"], "75.00");
+    assert_eq!(json_parsed["unallocated_payments"], "15.00");
+    assert_eq!(json_parsed["accounts"][1]["ledger_balance"], "60.00");
     assert_eq!(json_parsed["unknown_legacy_expense_total"], "25.00");
     assert_eq!(ok(&mut w, "books.verify", json!({}))["status"], "ok");
 }
@@ -666,4 +676,106 @@ fn payer_and_status_filters_keep_subtotals_and_disclose_unresolved_credits() {
     assert!(review["expenses"][0]["open"].is_null());
     assert_eq!(review["outstanding"], "0.00");
     assert_eq!(books.journal_raw(), before);
+}
+
+#[test]
+fn open_expenses_keep_unmatched_payments_in_sight_even_on_a_shared_account() {
+    let books = Books::with("reimb-review", "USD", Some(SETTINGS));
+    let mut w = books.session("review");
+    add_account(&mut w, "1000", "Checking", "asset");
+    let alice_due = add_account(&mut w, "2100", "Due to Alice", "liability");
+    let joint = add_account(&mut w, "2170", "Due to members", "liability");
+    add_account(&mut w, "6100", "Purchases", "expense");
+    for (name, codes) in [("Alice", vec!["2100", "2170"]), ("Bob", vec!["2170"])] {
+        let party = ok(
+            &mut w,
+            "books.add_party",
+            json!({"name":name,"roles":["member"]}),
+        )["party_id"]
+            .as_u64()
+            .unwrap();
+        ok(
+            &mut w,
+            "books.update_party",
+            json!({"party":party.to_string(),"creditor_of":codes}),
+        );
+    }
+    let exp = post_entry(
+        &mut w,
+        "2026-01-01",
+        "Paper",
+        &[("6100", "debit", "100.00"), ("2100", "credit", "100.00")],
+    );
+    let pay = post_entry(
+        &mut w,
+        "2026-01-02",
+        "Payment",
+        &[("2100", "debit", "100.00"), ("1000", "credit", "100.00")],
+    );
+    let shared = post_entry(
+        &mut w,
+        "2026-01-02",
+        "Unknown recipient",
+        &[("2170", "debit", "45.00"), ("1000", "credit", "45.00")],
+    );
+    let before = books.journal_raw();
+    for status in ["open", "unpaid"] {
+        let report = ok(
+            &mut w,
+            "books.reimbursements",
+            json!({"as_of":"2026-01-02","status":status,"payer":"Alice"}),
+        );
+        assert_eq!(report["payments"].as_array().unwrap().len(), 1);
+        assert_eq!(report["payments"][0]["payment_id"], pay);
+        assert_eq!(report["accounts"][0]["ledger_balance"], "0.00");
+        assert_eq!(report["accounts"][0]["unallocated_payments"], "100.00");
+        assert_eq!(report["known_paid"], "0.00");
+        assert_eq!(report["outstanding"], "100.00", "no automatic allocation");
+        assert_eq!(report["unallocated_payments"], "100.00");
+        assert_eq!(report["excluded_unresolved_payment_count"], 1);
+        assert_eq!(report["excluded_unresolved_debits"], "45.00");
+        assert!(
+            report["payment_review"]
+                .as_str()
+                .unwrap()
+                .contains("before paying")
+        );
+    }
+    let review = ok(
+        &mut w,
+        "books.reimbursements",
+        json!({"as_of":"2026-01-02","status":"needs_review","account_id":joint}),
+    );
+    assert_eq!(review["payments"][0]["payment_id"], shared);
+    assert_eq!(review["unallocated_payments"], "45.00");
+    let prior = ok(
+        &mut w,
+        "books.reimbursements",
+        json!({"as_of":"2026-01-01"}),
+    );
+    assert_eq!(prior["unallocated_payments"], "0.00");
+    assert!(prior["payment_review"].is_null());
+    assert_eq!(before, books.journal_raw());
+    ok(
+        &mut w,
+        "books.set_entry_settles",
+        json!({"entry_id":pay,"allocations":[{"expense_id":exp,"account_id":alice_due,"amount":"40.00"}],"as_of":"2026-01-02"}),
+    );
+    let partial = ok(
+        &mut w,
+        "books.reimbursements",
+        json!({"as_of":"2026-01-02","status":"partial","account_id":alice_due}),
+    );
+    assert_eq!(partial["unallocated_payments"], "60.00");
+    assert_eq!(partial["outstanding"], "60.00");
+    assert_eq!(partial["payments"].as_array().unwrap().len(), 1);
+    reverse_entry(&mut w, pay, "2026-01-03", "Payment returned");
+    let reopened = ok(
+        &mut w,
+        "books.reimbursements",
+        json!({"as_of":"2026-01-03","status":"open","account_id":alice_due}),
+    );
+    assert_eq!(reopened["unallocated_payments"], "0.00");
+    assert_eq!(reopened["outstanding"], "100.00");
+    assert_eq!(reopened["accounts"][0]["ledger_balance"], "100.00");
 }

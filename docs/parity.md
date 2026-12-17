@@ -398,4 +398,8 @@ credits, missing amounts and excesses stay visible. An unresolved asset
 debit or payment of a company card bill requires review. The read-only
 viewer shows the purchase, the payments and the remaining amount
 (`ledger-gui/tests/reimbursement_view.rs`). MCP exports CSV, JSON, XLSX
-and PDF. The CPA package uses the same CSV for books with expense rows.
+and PDF. The CPA package uses the same CSV for books with purchases
+or payments. The report and viewer flag unmatched payments before
+showing an amount as payable. The golden includes a $15 unmatched payment
+beside $75 open and a $60 liability. The wire tests also cover a zero
+balance with a $100 payment and an unlinked $100 purchase.

@@ -96,12 +96,19 @@ fn payer_out(p: &ledger_core::PayerResolution) -> ReimbursementPayerOut {
     }
 }
 
+const PAYMENT_REVIEW: &str = "Check unmatched payments, unknown amounts and the account balance before paying anyone. Outstanding is the gross open amount before matching these payments.";
+
 pub(super) fn reimbursements_out_from(
     report: &ledger_core::ReimbursementReport,
 ) -> ReimbursementsOut {
     ReimbursementsOut {
         excluded_unresolved_count: 0,
         excluded_unresolved_credits: money(Decimal::ZERO),
+        excluded_unresolved_payment_count: 0,
+        excluded_unresolved_debits: money(Decimal::ZERO),
+        payment_review: (report.unallocated_payments > Decimal::ZERO
+            || report.payments.iter().any(|p| p.legacy))
+        .then(|| PAYMENT_REVIEW.into()),
         as_of: report.as_of.to_string(),
         currency: report.currency.code().to_string(),
         accounts: report
@@ -122,6 +129,7 @@ pub(super) fn reimbursements_out_from(
                 known_paid: money(a.known_paid),
                 known_open: money(a.known_open),
                 outstanding: money(a.outstanding),
+                unallocated_payments: money(a.unallocated_payments),
                 review_credits: money(a.review_credits),
                 review_count: a.review_count,
                 known_excess: money(a.known_excess),
@@ -191,6 +199,7 @@ pub(super) fn reimbursements_out_from(
         known_paid: money(report.known_paid),
         known_open: money(report.known_open),
         outstanding: money(report.outstanding),
+        unallocated_payments: money(report.unallocated_payments),
         review_credits: money(report.review_credits),
         review_count: report.review_count,
         known_excess: money(report.known_excess),
@@ -429,7 +438,7 @@ impl BooksServer {
         name = "books.reimbursements",
         title = "Member reimbursement report",
         description = described(
-            "See who paid, what was repaid and what is still owed. Use outstanding for total owed, known_excess for overpayments and known_open for the signed net. Check needs_review and legacy_linked before paying anyone. A payer filter reports excluded unresolved credits. Filter by account_id, payer or status (all, open, unpaid, partial, paid, overpaid, needs_review, legacy_linked). Use books.export with report reimbursements for CSV, XLSX, PDF or JSON.",
+            "See who paid and what was repaid. Outstanding sums positive open balances before matching payments. Check payment_review, unallocated_payments, ledger_balance, needs_review and legacy_linked before paying anyone. Known_excess shows overpayments, known_open the signed net. Payer filters disclose unresolved credits and debits separately. Filter by account_id, payer or status (all, open, unpaid, partial, paid, overpaid, needs_review, legacy_linked). Use books.export with report reimbursements for CSV, XLSX, PDF or JSON.",
             ledger_core::calendar::PeriodKind::AsOf
         ),
         annotations(read_only_hint = true, open_world_hint = false)
@@ -475,7 +484,22 @@ impl BooksServer {
         }
         let mut excluded = 0;
         let mut credits = Decimal::ZERO;
+        let mut excluded_payments = 0;
+        let mut debits = Decimal::ZERO;
         if let Some(pid) = payer_id {
+            for row in report
+                .payments
+                .iter()
+                .filter(|p| p.payer.known_party_id().is_none())
+            {
+                excluded_payments += 1;
+                debits = ledger_core::money::add_exact(
+                    debits,
+                    row.capacity,
+                    "excluded unresolved debits",
+                )
+                .map_err(|e| e.to_string())?;
+            }
             for row in report
                 .expenses
                 .iter()
@@ -503,13 +527,28 @@ impl BooksServer {
                 "needs_review" => e.review_reason.is_some(),
                 other => e.status.as_str() == other,
             });
-            report.payments.retain(|p| {
-                report.expenses.iter().any(|e| {
-                    e.account_id == p.account_id
-                        && e.payments
-                            .iter()
-                            .any(|link| link.payment_id == p.payment_id)
+            // An unlinked payment is precisely the evidence a reader of
+            // open purchases needs. Never assign it to a particular row.
+            let open_accounts: std::collections::HashSet<_> = report
+                .expenses
+                .iter()
+                .filter(|e| e.open.is_some_and(|v| v > Decimal::ZERO))
+                .map(|e| e.account_id)
+                .collect();
+            let links: std::collections::HashSet<_> = report
+                .expenses
+                .iter()
+                .flat_map(|e| {
+                    e.payments
+                        .iter()
+                        .map(|link| (e.account_id, link.payment_id))
                 })
+                .collect();
+            report.payments.retain(|p| {
+                links.contains(&(p.account_id, p.payment_id))
+                    || ((p.legacy || p.unallocated.is_some_and(|u| u > Decimal::ZERO))
+                        && (status_filter == "needs_review"
+                            || open_accounts.contains(&p.account_id)))
             });
         }
         if payer_id.is_some() || status_filter != "all" {
@@ -524,6 +563,11 @@ impl BooksServer {
         let mut out = reimbursements_out_from(&report);
         out.excluded_unresolved_count = excluded;
         out.excluded_unresolved_credits = money(credits);
+        out.excluded_unresolved_payment_count = excluded_payments;
+        out.excluded_unresolved_debits = money(debits);
+        if excluded_payments > 0 {
+            out.payment_review = Some("Check the payments excluded by this payer filter before paying anyone. Run books.reimbursements without a payer to see them.".into());
+        }
         Ok(Json(out))
     }
 

@@ -336,8 +336,10 @@ pub struct ReimbursementAccountSummary {
     pub known_paid: Decimal,
     /// Exact sum of `open` across non-legacy rows (unclamped).
     pub known_open: Decimal,
-    /// Amount still owed, summing positive open amounts only.
+    /// Gross positive open amounts before matching any unallocated payments.
     pub outstanding: Decimal,
+    /// Positive unmatched owner debits. Never subtract one by guessing a match.
+    pub unallocated_payments: Decimal,
     /// Unresolved credits, excluded from expense and outstanding totals.
     pub review_credits: Decimal,
     /// Number of rows requiring confirmation of the payer or expense.
@@ -367,8 +369,10 @@ pub struct ReimbursementReport {
     pub known_paid: Decimal,
     /// Grand total of known unclamped open amounts.
     pub known_open: Decimal,
-    /// Amount still owed, summing positive open amounts only.
+    /// Gross positive open amounts before matching any unallocated payments.
     pub outstanding: Decimal,
+    /// Positive unmatched owner debits. Never subtract one by guessing a match.
+    pub unallocated_payments: Decimal,
     /// Unresolved credits, excluded from expense and outstanding totals.
     pub review_credits: Decimal,
     /// Number of rows requiring confirmation of the payer or expense.
@@ -1243,6 +1247,7 @@ pub fn reimbursements_report(
         known_open: Decimal::ZERO,
         known_excess: Decimal::ZERO,
         outstanding: Decimal::ZERO,
+        unallocated_payments: Decimal::ZERO,
         review_count: 0,
         review_credits: Decimal::ZERO,
         unknown_legacy_expense_total: Decimal::ZERO,
@@ -1263,6 +1268,14 @@ impl ReimbursementReport {
                 ledger_balance: a.ledger_balance,
                 ..Default::default()
             };
+            a.unallocated_payments = sum_exact_of(
+                self.payments
+                    .iter()
+                    .filter(|p| p.account_id == a.account_id)
+                    .filter_map(|p| p.unallocated),
+                |v| v.max(Decimal::ZERO),
+                "unmatched owner debits",
+            )?;
             for row in self
                 .expenses
                 .iter()
@@ -1313,7 +1326,12 @@ impl ReimbursementReport {
             sum_exact_of(&self.accounts, |a| a.known_paid, "total confirmed payments")?;
         self.known_open = sum_exact_of(&self.accounts, |a| a.known_open, "net open amount")?;
         self.known_excess = sum_exact_of(&self.accounts, |a| a.known_excess, "total overpayments")?;
-        self.outstanding = sum_exact_of(&self.accounts, |a| a.outstanding, "total still owed")?;
+        self.outstanding = sum_exact_of(&self.accounts, |a| a.outstanding, "gross open amount")?;
+        self.unallocated_payments = sum_exact_of(
+            &self.accounts,
+            |a| a.unallocated_payments,
+            "total unmatched owner debits",
+        )?;
         self.unknown_legacy_expense_total = sum_exact_of(
             &self.accounts,
             |a| a.unknown_legacy_expense_total,

@@ -6287,8 +6287,10 @@ pub struct ReimbursementAccountSummaryOut {
     pub known_paid: String,
     /// Sum of known unclamped open amounts.
     pub known_open: String,
-    /// Sum of positive open balances. Excess on another row never offsets this.
+    /// Gross positive open balances before matching unallocated payments.
     pub outstanding: String,
+    /// Unmatched owner debits. Check these before paying any open purchase.
+    pub unallocated_payments: String,
     /// Total unconfirmed credits excluded from expense and outstanding totals.
     pub review_credits: String,
     /// Rows with an unresolved payer or purchase amount.
@@ -6302,10 +6304,16 @@ pub struct ReimbursementAccountSummaryOut {
 /// Result of `books.reimbursements`.
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct ReimbursementsOut {
-    /// Rows omitted by a payer filter because no unique member was established.
+    /// Purchase rows omitted by a payer filter because no unique member was established.
     pub excluded_unresolved_count: usize,
     /// Net owner credits on those omitted rows, not an amount owed.
     pub excluded_unresolved_credits: String,
+    /// Payment rows a payer filter excluded because the member is uncertain.
+    pub excluded_unresolved_payment_count: usize,
+    /// Full liability debits on the excluded payment rows.
+    pub excluded_unresolved_debits: String,
+    /// Why an open balance may already have been repaid.
+    pub payment_review: Option<String>,
     /// As-of date, YYYY-MM-DD.
     pub as_of: String,
     /// Base currency code.
@@ -6322,8 +6330,10 @@ pub struct ReimbursementsOut {
     pub known_paid: String,
     /// Grand total of known unclamped open amounts (in filtered rows).
     pub known_open: String,
-    /// Sum of positive open balances. Excess on another row never offsets this.
+    /// Gross positive open balances before matching unallocated payments.
     pub outstanding: String,
+    /// Unmatched owner debits. Check these before paying any open purchase.
+    pub unallocated_payments: String,
     /// Total unconfirmed credits excluded from expense and outstanding totals.
     pub review_credits: String,
     /// Rows with an unresolved payer or purchase amount.

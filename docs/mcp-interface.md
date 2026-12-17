@@ -2218,9 +2218,14 @@ checks the text blob's presence and hash.
 - `books.reimbursements { as_of?, account_id?, status?, payer? }`
   (`books:read`) returns expenses, payments and account totals. A reversal
   takes effect on its date. A reinstatement can expose excess.
-  `outstanding` sums positive amounts still owed. `known_excess` shows
-  overpayments separately. `known_open` is signed and can net them
-  together. `known_paid` sums recorded amounts.
+  `outstanding` sums positive open amounts before matching any more
+  payments. `known_excess` shows overpayments separately. `known_open`
+  is signed and can net them together. `known_paid` sums recorded amounts.
+  Compare `unallocated_payments` and the account's `ledger_balance`
+  before treating an expense as payable. Follow `payment_review` when
+  present. A $100 unlinked payment beside a $100 purchase leaves $100
+  gross open, $100 unmatched and a zero ledger balance. Confirm the
+  match against evidence before recording it. Never pay it twice.
   - A legacy link leaves `paid` and `open` null. Its purchase appears in
     `unknown_legacy_expense_total`. An unresolved creditor, a changed
     payment recipient or a mix of financing and purchases also leaves
@@ -2232,7 +2237,15 @@ checks the text blob's presence and hash.
     Filtered totals include only selected expenses. Each `ledger_balance`
     covers the entire account. A payer filter also shows
     `excluded_unresolved_count` and `excluded_unresolved_credits` for
-    rows that could not be assigned to a payer.
+    purchases that could not be assigned to a payer. For skipped payments
+    it shows `excluded_unresolved_payment_count` and
+    `excluded_unresolved_debits`. Read the report without `payer` to
+    inspect those entries. Open-purchase filters keep unmatched payments
+    on those accounts. `needs_review` also finds unassigned payments.
+  - Check unregistered asset purchases and company card payments made by
+    a member. An incomplete cash-account list cannot establish what the
+    member bought. A change of creditor after posting requires review
+    before a different member can be associated with the transaction.
   - Needs attention lists missing or partial matches, links missing
     amounts and overpayments. No link initiates a payment.
 - `books.consolidate_duplicates { confirmed?, preview? }` → `{ status: "preview" |
@@ -3087,9 +3100,11 @@ until the owner upgrades them.
 
 ## Tools — CPA handoff
 
-When reimbursement expense rows exist, the CPA package includes
-`reimbursements.csv` with the same figures as the standalone CSV at
-the package date. Check unresolved amounts separately.
+When reimbursement expenses or payments exist, the CPA package includes
+`reimbursements.csv` with the same figures as the standalone CSV at the
+package date. `PAYMENT` rows identify unmatched amounts, `ACCOUNT` rows
+give each ledger balance and `TOTAL` keeps gross open and unmatched
+debits separate. Confirm matches before paying anyone.
 
 - `books.export_cpa_package { as_of?, without_audit_reason?, cash_accounts?, financing_accounts?,
   investing_accounts?, include_receipts?, include_tins?,

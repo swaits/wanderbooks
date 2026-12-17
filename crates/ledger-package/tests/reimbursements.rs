@@ -206,6 +206,13 @@ fn csv_and_statement_exports_show_exact_amounts_unknown_legacy_and_no_clamping()
         &[(due, Side::Debit, "75.00"), (cash, Side::Credit, "75.00")],
     );
     s.set_entry_settles(p_leg, &[e2]).unwrap();
+    // Posted $60 debit may already cover the remainder. No inferred link.
+    let pending = post(
+        &mut s,
+        "2026-02-05",
+        "Bank transfer",
+        &[(due, Side::Debit, "60.00"), (cash, Side::Credit, "60.00")],
+    );
 
     let codes = ["1000".to_string()];
     let csv = reimbursements_csv(s.ledger(), d("2026-02-10"), &codes).unwrap();
@@ -266,13 +273,15 @@ fn csv_and_statement_exports_show_exact_amounts_unknown_legacy_and_no_clamping()
         "{}",
         lines[2]
     );
+    assert!(lines[1].contains("Check unmatched payments before paying again."));
+    assert!(lines[3].contains(&format!("unallocated_payment,#{pending},")));
+    assert!(lines[3].ends_with(",60.00,"));
+    assert!(lines[4].starts_with("ACCOUNT,2026-02-10,,2100,Due to Alice,"));
+    assert!(lines[4].ends_with(",0.00"));
     assert!(
-        lines[3].starts_with("TOTAL,,,,,,,175.00,40.00,60.00,0.00,legacy_unknown_expenses 75.00,"),
-        "{}",
-        lines[3]
+        lines[5].starts_with("TOTAL,,,,,,,175.00,40.00,60.00,0.00,legacy_unknown_expenses 75.00,")
     );
-
-    assert!(lines[3].ends_with(",40.00,60.00,0.00,"));
+    assert!(lines[5].ends_with(",40.00,60.00,0.00,,60.00,"));
     // Statement for XLSX route preserves None cells for legacy paid/open/excess.
     let stmt = reimbursements_statement(s.ledger(), d("2026-02-10"), &codes).unwrap();
     assert_eq!(stmt.title, "Reimbursements");
@@ -283,7 +292,28 @@ fn csv_and_statement_exports_show_exact_amounts_unknown_legacy_and_no_clamping()
         .unwrap();
     assert_eq!(
         leg_row.amounts,
-        vec![Some(dec("75.00")), None, None, None, None]
+        vec![Some(dec("75.00")), None, None, None, None, None, None]
+    );
+    assert_eq!(stmt.columns[5..], ["Unmatched", "GL balance"]);
+    assert!(
+        stmt.rows
+            .iter()
+            .all(|r| r.amounts.is_empty() || r.amounts.len() == stmt.columns.len())
+    );
+    let debit = stmt
+        .rows
+        .iter()
+        .find(|r| r.label.contains(&format!("Payment #{pending} ")))
+        .unwrap();
+    assert_eq!(debit.amounts[5], Some(dec("60.00")));
+    let subtotal = stmt
+        .rows
+        .iter()
+        .find(|r| r.label.contains("Subtotal"))
+        .unwrap();
+    assert_eq!(
+        subtotal.amounts[4..],
+        [Some(dec("60.00")), Some(dec("60.00")), Some(dec("0.00"))]
     );
     // Render through ledger-import XLSX writer to confirm valid spreadsheet bytes!
     let company = Company::default();

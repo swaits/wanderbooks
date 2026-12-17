@@ -420,15 +420,24 @@ INVARIANTS:
      company card. Check the entry against the registered acquisition
      before treating an asset debit as a purchase. Identified cash loans,
      transfers between members and distributions alone are excluded.
-     Keep the first recorded creditors separate from the party named
-     on a purchase or payment. Either may be recorded after posting.
+     Preserve the creditors at posting, including the empty set.
+     Adding a second creditor later leaves a dedicated account's
+     original purchases with the first creditor while still eligible.
+     For an account first set up after posting, a single later creditor
+     can identify the payer until another has also held the account.
+     Keep the party tag and its meaning separate from these facts.
+     An explicit share must cover the account's net movement. A split
+     needs one matching liability per member with exact signed parts.
+     A partial share on a shared liability cannot claim the whole.
      Directory edits alone cannot transfer an old debt, collapse a
      split to one person, or make one member inherit a shared purchase.
      On a shared or reassigned account, an explicit correction identifying
      one member creditor can resolve the payer. Clearing the tag restores
      the account evidence. Even retagging both sides cannot change the
-     recorded recipient of an allocation. Rebuild these facts in journal
-     order. Keep a possible company card payment
+     recorded recipient of an allocation. Conflicting names require
+     review even before a payment's date or after its return. Only
+     standing amounts enter the figures for a given date. Rebuild
+     these facts in journal order. Keep a possible company card payment
      in review even if a different card is registered. Only confirmed
      expenses contribute to the expense column in exports.
      All allocations on the payment fit its net debit to that liability.

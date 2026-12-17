@@ -878,6 +878,10 @@ impl Ledger {
             ("conventions", self.conventions == other.conventions),
             ("annotations", self.annotations == other.annotations),
             ("entry_settles", self.entry_settles == other.entry_settles),
+            (
+                "member_history",
+                self.member_history == other.member_history,
+            ),
             ("posted_seq", self.posted_seq == other.posted_seq),
             ("entry_origins", self.entry_origins == other.entry_origins),
         ]
@@ -8982,12 +8986,7 @@ impl Ledger {
             return;
         }
         let member = |id: &crate::PartyId| self.parties[id].roles.contains(&crate::Role::Member);
-        let tags: Vec<_> = self
-            .entry_parties(entry)
-            .iter()
-            .map(|p| p.party)
-            .filter(member)
-            .collect();
+        let tags = self.entry_parties.get(&entry);
         for line in e.lines() {
             let account = line.account;
             if !self
@@ -8998,12 +8997,29 @@ impl Ledger {
                 continue;
             }
             let creditors = self.creditors_of(account);
-            let history = self.member_history.entry((entry, account)).or_default();
+            // The first edit sees the posting-time directory, including
+            // the meaningful case of an empty account. Keep it intact.
+            let history = self
+                .member_history
+                .entry((entry, account))
+                .or_insert_with(|| crate::reimbursements::PayerHistory {
+                    at_post: creditors.clone(),
+                    ..Default::default()
+                });
             history.had_member_creditor |= creditors.iter().any(member);
-            if history.creditors.is_empty() {
-                history.creditors = creditors;
+            if history.at_post.is_empty() {
+                history.later.extend(creditors.iter().copied());
             }
-            history.named_members.get_or_insert_with(|| tags.clone());
+            history.named_members.get_or_insert_with(|| {
+                tags.into_iter()
+                    .flatten()
+                    .filter_map(|tag| {
+                        let creditor = creditors.contains(&tag.party);
+                        (creditor || member(&tag.party))
+                            .then_some((tag.party, creditor || creditors.is_empty()))
+                    })
+                    .collect()
+            });
         }
     }
 
@@ -9037,6 +9053,20 @@ impl Ledger {
             .recipients
             .get(&account)
             .copied()
+    }
+
+    /// All explicit links, independent of when the payments stand. A
+    /// reversal cancels money, but cannot change who received it.
+    pub(crate) fn reimbursement_links(
+        &self,
+    ) -> impl Iterator<Item = (EntryId, &crate::ReimbursementAllocation)> {
+        self.entry_settles.iter().flat_map(|(&payment, record)| {
+            record
+                .allocations
+                .iter()
+                .flatten()
+                .map(move |a| (payment, a))
+        })
     }
 
     pub(crate) fn recorded_member_accounts(&self) -> impl Iterator<Item = AccountId> + '_ {

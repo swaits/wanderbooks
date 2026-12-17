@@ -2242,6 +2242,13 @@ checks the text blob's presence and hash.
     first. Do not overwrite vendor information or splits to force a
     match. Removing a creditor or role leaves ambiguous rows in review.
     A tag correction cannot change an allocation's recorded recipient.
+    If the names conflict, check the purchase and payment even when
+    the payment has since been returned. Only payments standing on
+    `as_of` count toward the amount paid. A partial share cannot
+    identify the payer of the entire purchase. For a split purchase
+    use separate member liabilities with matching shares. Adding a
+    creditor leaves earlier purchases on a dedicated account with
+    the original creditor while they remain eligible.
   - `status` accepts `all`, `open`, `unpaid`, `partial`, `paid`, `overpaid`,
     `legacy_linked` and `needs_review`. `payer` accepts a party id or name.
     Filtered totals include only selected expenses. Each `ledger_balance`

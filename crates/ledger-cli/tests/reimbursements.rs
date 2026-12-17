@@ -779,3 +779,92 @@ fn open_expenses_keep_unmatched_payments_in_sight_even_on_a_shared_account() {
     assert_eq!(reopened["outstanding"], "100.00");
     assert_eq!(reopened["accounts"][0]["ledger_balance"], "100.00");
 }
+
+#[test]
+fn a_return_cannot_silently_reassign_a_purchase_in_an_assistant_report() {
+    let books = Books::with("reimb-retag", "USD", Some(SETTINGS));
+    let mut w = books.session("retag");
+    add_account(&mut w, "1000", "Checking", "asset");
+    add_account(&mut w, "6100", "Purchases", "expense");
+    let due = add_account(&mut w, "2170", "Advances", "liability");
+    for name in ["Alice", "Bob"] {
+        ok(
+            &mut w,
+            "books.add_party",
+            json!({"name":name,"roles":["member"]}),
+        );
+        ok(
+            &mut w,
+            "books.update_party",
+            json!({"party":name,"creditor_of":["2170"]}),
+        );
+    }
+    let purchase = post_entry(
+        &mut w,
+        "2026-03-01",
+        "Books",
+        &[("6100", "debit", "100.00"), ("2170", "credit", "100.00")],
+    );
+    let first = post_entry(
+        &mut w,
+        "2026-03-02",
+        "Repay Alice",
+        &[("2170", "debit", "40.00"), ("1000", "credit", "40.00")],
+    );
+    let tag = |w: &mut Wire, id, name: &str| {
+        ok(
+            w,
+            "books.set_entry_party",
+            json!({"entry_id":id,"party":name}),
+        );
+    };
+    let link = |payment, amount: &str| {
+        json!({"entry_id":payment,"as_of":"2026-03-06",
+        "allocations":[{"expense_id":purchase,"account_id":due,"amount":amount}]})
+    };
+    for id in [purchase, first] {
+        tag(&mut w, id, "Alice");
+    }
+    ok(&mut w, "books.set_entry_settles", link(first, "40.00"));
+    for id in [purchase, first] {
+        tag(&mut w, id, "Bob");
+    }
+    reverse_entry(&mut w, first, "2026-03-05", "Bank return");
+    let next = post_entry(
+        &mut w,
+        "2026-03-06",
+        "Another payment",
+        &[("2170", "debit", "100.00"), ("1000", "credit", "100.00")],
+    );
+    tag(&mut w, next, "Bob");
+    let before = books.journal_raw();
+    let verify = |w: &mut Wire| {
+        for (date, paid) in [
+            ("2026-03-01", "0.00"),
+            ("2026-03-03", "40.00"),
+            ("2026-03-06", "0.00"),
+        ] {
+            let r = ok(w, "books.reimbursements", json!({"as_of":date}));
+            let row = &r["expenses"][0];
+            assert_eq!(row["status"], "needs_review", "{date} {row}");
+            assert!(row["open"].is_null());
+            assert_eq!(row["payer"]["status"], "ambiguous");
+            let names: Vec<_> = row["payer"]["candidates"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|p| p["name"].as_str().unwrap())
+                .collect();
+            assert_eq!(names, ["Alice", "Bob"]);
+            assert_eq!(r["known_paid"], paid);
+            assert_eq!(r["outstanding"], "0.00");
+            assert_eq!(r["review_credits"], "100.00");
+        }
+        assert!(answer_of(&w.call("books.set_entry_settles", link(next, "100.00"))).is_err());
+    };
+    verify(&mut w);
+    drop(w);
+    books.restart();
+    verify(&mut books.session("reopened"));
+    assert_eq!(before, books.journal_raw());
+}

@@ -685,6 +685,11 @@ mod payer_history {
         drop(s);
         let mut s = Store::open(&book).unwrap();
         assert_eq!(report(&s), expected);
+        let snapshot = Snapshot::load(&book).unwrap();
+        assert_eq!(
+            snapshot.ledger().reimbursements_report(day, &[]).unwrap(),
+            expected
+        );
         if confirmed {
             link(&mut s).unwrap();
             let paid = report(&s);
@@ -815,5 +820,177 @@ mod payer_history {
             },
             false,
         );
+    }
+
+    #[test]
+    fn a_late_shared_account_never_reverts_to_its_first_temporary_creditor() {
+        for first_bob in [false, true] {
+            for clear in [false, true] {
+                check(
+                    Creditors::NoneYet,
+                    |s, e, due, alice, bob| {
+                        let people = if first_bob {
+                            [bob, alice]
+                        } else {
+                            [alice, bob]
+                        };
+                        for id in people {
+                            s.set_party_creditor(id, due, true).unwrap();
+                        }
+                        if clear {
+                            s.set_entry_party(e, Some(alice)).unwrap();
+                            s.set_entry_party(e, None).unwrap();
+                        }
+                        s.set_party_creditor(alice, due, false).unwrap();
+                    },
+                    false,
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_single_explicit_share_must_cover_the_liability() {
+        for (amount, accepted) in [("40", false), ("99.99", false), ("100", true)] {
+            check(
+                Creditors::Shared,
+                |s, e, _, _, bob| {
+                    s.set_entry_parties(
+                        e,
+                        &[PartyShare {
+                            party: bob,
+                            share: Share::Amount(dec(amount)),
+                        }],
+                    )
+                    .unwrap();
+                },
+                accepted,
+            );
+        }
+    }
+
+    #[test]
+    fn naming_an_existing_creditor_before_granting_member_status_works() {
+        check(
+            Creditors::Shared,
+            |s, e, _, _, bob| {
+                s.set_party_role(bob, Role::Member, false).unwrap();
+                s.set_entry_party(e, Some(bob)).unwrap();
+                s.set_party_role(bob, Role::Member, true).unwrap();
+            },
+            true,
+        );
+    }
+
+    #[test]
+    fn a_conflicting_tag_needs_confirmation_after_the_account_changes_hands() {
+        for confirm in [false, true] {
+            check(
+                Creditors::Alice,
+                |s, e, due, alice, bob| {
+                    s.set_entry_party(e, Some(bob)).unwrap();
+                    s.set_party_creditor(alice, due, false).unwrap();
+                    s.set_party_creditor(bob, due, true).unwrap();
+                    if confirm {
+                        s.set_entry_party(e, Some(bob)).unwrap();
+                    }
+                },
+                confirm,
+            );
+        }
+    }
+
+    #[test]
+    fn retagging_a_paid_purchase_cannot_reassign_it_on_either_side_of_a_return() {
+        use ledger_core::{Ledger, PayerResolution, resolve_payer};
+        for retag_payment in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let book = dir.path().join("retag");
+            let mut s = Store::create(&book, Currency::USD).unwrap();
+            let due = s
+                .add_account("2180", "Advances", AccountType::Liability, None, false)
+                .unwrap();
+            let expense = s
+                .add_account("6100", "Supplies", AccountType::Expense, None, false)
+                .unwrap();
+            let cash = s
+                .add_account("1000", "Checking", AccountType::Asset, None, false)
+                .unwrap();
+            let alice = s.add_party("Alice", &[Role::Member]).unwrap();
+            let bob = s.add_party("Bob", &[Role::Member]).unwrap();
+            for id in [alice, bob] {
+                s.set_party_creditor(id, due, true).unwrap();
+            }
+            let day = |n| d(2026, 3, n);
+            let purchase = post(
+                &mut s,
+                day(1),
+                "Books",
+                &[(expense, Side::Debit, "100"), (due, Side::Credit, "100")],
+            );
+            let payment = post(
+                &mut s,
+                day(2),
+                "Repay Alice",
+                &[(due, Side::Debit, "40"), (cash, Side::Credit, "40")],
+            );
+            for id in [purchase, payment] {
+                s.set_entry_party(id, Some(alice)).unwrap();
+            }
+            s.set_entry_reimbursement_allocations(
+                payment,
+                &[alloc(purchase, due, "40")],
+                day(2),
+                &Default::default(),
+            )
+            .unwrap();
+            s.set_entry_party(purchase, Some(bob)).unwrap();
+            if retag_payment {
+                s.set_entry_party(payment, Some(bob)).unwrap();
+            }
+            s.reverse_entry(payment, day(5), "Returned").unwrap();
+            let next = post(
+                &mut s,
+                day(6),
+                "Pay Bob",
+                &[(due, Side::Debit, "100"), (cash, Side::Credit, "100")],
+            );
+            s.set_entry_party(next, Some(bob)).unwrap();
+            let verify = |l: &Ledger| {
+                let payer = resolve_payer(l, purchase, due);
+                let PayerResolution::Ambiguous { candidates } = &payer else {
+                    panic!("reassigned to {payer:?}")
+                };
+                assert_eq!(
+                    candidates.iter().map(|c| c.party_id).collect::<Vec<_>>(),
+                    vec![alice, bob]
+                );
+                for (date, paid) in [(1, "0"), (3, "40"), (6, "0")] {
+                    let r = l.reimbursements_report(day(date), &[]).unwrap();
+                    assert_eq!(r.expenses[0].payer, payer);
+                    assert_eq!(r.expenses[0].open, None);
+                    assert_eq!(r.outstanding, Decimal::ZERO);
+                    assert_eq!(r.review_credits, dec("100"));
+                    assert_eq!(r.known_paid, dec(paid));
+                }
+            };
+            verify(s.ledger());
+            let bytes = journal_bytes(&book);
+            drop(s);
+            let mut s = Store::open(&book).unwrap();
+            verify(s.ledger());
+            verify(Snapshot::load(&book).unwrap().ledger());
+            assert!(
+                s.set_entry_reimbursement_allocations(
+                    next,
+                    &[alloc(purchase, due, "100")],
+                    day(6),
+                    &Default::default()
+                )
+                .is_err()
+            );
+            assert_eq!(journal_bytes(&book), bytes);
+            s.verify().unwrap();
+        }
     }
 }

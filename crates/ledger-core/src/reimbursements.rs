@@ -85,7 +85,7 @@ impl EntrySettlement {
         let mut recipients = BTreeMap::new();
         let mut ids = Vec::new();
         for a in &allocations {
-            if let Some(id) = resolve_payer(ledger, payment, a.account_id).known_party_id() {
+            if let Some(id) = entry_payer(ledger, payment, a.account_id).known_party_id() {
                 recipients.insert(a.account_id, id);
             }
             if !ids.contains(&a.expense_id) {
@@ -438,57 +438,107 @@ pub(crate) fn entry_net_debit(
     )
 }
 
-/// Separate an account's first creditors from the party named on this
-/// particular purchase or payment. A later role change cannot rewrite
-/// the meaning of an existing tag. None means the current roles still
-/// describe the tag. Rebuilt on replay, never journaled as a new fact.
+/// Directory evidence at the first relevant edit after posting. On an
+/// initially empty account keep all subsequent candidates. For each tag
+/// remember whether it was compatible with the creditors when applied.
+/// Rebuilt on replay. Explicitly correcting the tag resets only that tag.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct PayerHistory {
-    pub(crate) creditors: Vec<PartyId>,
+    pub(crate) at_post: Vec<PartyId>,
+    pub(crate) later: BTreeSet<PartyId>,
     pub(crate) had_member_creditor: bool,
-    pub(crate) named_members: Option<Vec<PartyId>>,
+    pub(crate) named_members: Option<BTreeMap<PartyId, bool>>,
 }
 
-/// Only a current member creditor can be the payer. A sole original
-/// creditor is enough unless a tag conflicts. On a shared or reassigned
-/// account require one explicit member, never one survivor of a split.
-/// A recorded payment keeps the recipient it had at allocation.
-pub fn resolve_payer(ledger: &Ledger, entry: EntryId, account: AccountId) -> PayerResolution {
+fn inferred_creditor(creditors: &[PartyId], history: Option<&PayerHistory>) -> Option<PartyId> {
+    match history.map_or(creditors, |h| h.at_post.as_slice()) {
+        [id] if creditors.contains(id) => Some(*id),
+        [] => match creditors {
+            [id] if history.is_none_or(|h| h.later.iter().all(|other| other == id)) => Some(*id),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// A share describes a party's part of the entry, not necessarily all of
+/// the liability. Resolve the parties' own-account movements, with no
+/// unrelated asset assumed to be cash. Each share must match one whole
+/// account on the correct side. Two people sharing one balance still
+/// require review even if one of them leaves the business.
+fn exact_share(ledger: &Ledger, entry: EntryId, account: AccountId) -> Option<PartyId> {
+    let e = ledger.get_entry(entry)?;
+    let tags = ledger.entry_parties(entry);
+    let split = crate::shares::resolve(ledger, entry, tags, &Default::default(), &[]).ok()?;
+    let accounts: BTreeSet<_> = e.lines().iter().map(|l| l.account).collect();
+    let mut matched = BTreeSet::new();
+    let mut result = None;
+    for id in accounts {
+        let creditors = ledger.creditors_of(id);
+        if !tags.iter().any(|p| creditors.contains(&p.party)) {
+            continue;
+        }
+        let debit = entry_net_debit(e, id).ok()?;
+        if debit.is_zero() {
+            continue;
+        }
+        let owner = if let [tag] = tags {
+            tag.party
+        } else {
+            inferred_creditor(&creditors, ledger.payer_history(entry, id))?
+        };
+        if !is_member(ledger, owner) || split.part(owner)?.amount != debit || !matched.insert(owner)
+        {
+            return None;
+        }
+        if id == account {
+            result = Some(owner);
+        }
+    }
+    result.filter(|_| matched.len() == tags.len())
+}
+
+/// Identify the current member creditor without reinterpreting older
+/// tags when a role changes. A vendor alongside the sole member on a
+/// dedicated account is not a second member.
+fn entry_payer(ledger: &Ledger, entry: EntryId, account: AccountId) -> PayerResolution {
     let creditors = ledger.creditors_of(account);
     let eligible = |id| creditors.contains(&id) && is_member(ledger, id);
     if !creditors.iter().copied().any(eligible) {
         return PayerResolution::Unknown;
     }
     let history = ledger.payer_history(entry, account);
-    let original = history.map_or(&[][..], |h| h.creditors.as_slice());
-    let previous = history.and_then(|h| h.named_members.as_deref());
+    let previous = history.and_then(|h| h.named_members.as_ref());
     let recipient = ledger.recorded_recipient(entry, account);
     let parties = ledger.entry_parties(entry);
+    let mut candidates = BTreeSet::from_iter(creditors.iter().copied());
+    if let Some(h) = history {
+        candidates.extend(&h.at_post);
+        candidates.extend(&h.later);
+    }
     let named: Vec<_> = parties
         .iter()
-        .map(|p| p.party)
-        .filter(|id| {
-            is_member(ledger, *id)
-                || previous.is_some_and(|ids| ids.contains(id))
-                || original.contains(id)
-                || creditors.contains(id)
+        .filter(|p| {
+            is_member(ledger, p.party)
+                || candidates.contains(&p.party)
+                || previous.is_some_and(|ids| ids.contains_key(&p.party))
         })
         .collect();
-    let inferred = match creditors.as_slice() {
-        [id] if original.is_empty() || original == [*id] => Some(*id),
-        _ => None,
-    };
+    let inferred = inferred_creditor(&creditors, history);
     let payer = match named.as_slice() {
         [] => inferred,
-        [id] if parties.len() == 1
-            && eligible(*id)
-            && (inferred == Some(*id) || previous.is_none_or(|ids| ids.contains(id))) =>
+        [p] if p.share == crate::Share::Derived
+            && (parties.len() == 1 || inferred == Some(p.party)) =>
         {
-            Some(*id)
+            Some(p.party)
         }
+        [p, ..] if p.share != crate::Share::Derived => exact_share(ledger, entry, account),
         _ => None,
     };
     if let Some(party_id) = payer
+        && eligible(party_id)
+        && (inferred == Some(party_id)
+            || previous.is_none_or(|ids| ids.get(&party_id) == Some(&true)))
         && recipient.is_none_or(|id| id == party_id)
         && let Some(p) = ledger.get_party(party_id)
     {
@@ -497,12 +547,14 @@ pub fn resolve_payer(ledger: &Ledger, entry: EntryId, account: AccountId) -> Pay
             name: p.label().to_owned(),
         };
     }
-    let mut candidates = BTreeSet::from_iter(creditors);
-    candidates.extend(original);
-    candidates.extend(named);
+    candidates.extend(named.into_iter().map(|p| p.party));
     candidates.extend(recipient);
+    ambiguous(ledger, candidates)
+}
+
+fn ambiguous(ledger: &Ledger, ids: BTreeSet<PartyId>) -> PayerResolution {
     PayerResolution::Ambiguous {
-        candidates: candidates
+        candidates: ids
             .into_iter()
             .filter_map(|party_id| {
                 Some(PayerCandidate {
@@ -512,6 +564,47 @@ pub fn resolve_payer(ledger: &Ledger, entry: EntryId, account: AccountId) -> Pay
             })
             .collect(),
     }
+}
+
+/// The recipient on an explicit payment is evidence about the payer of
+/// its purchase, even before the payment date or after a return. Only the
+/// standing amounts count toward the financial totals.
+fn purchase_payer(
+    ledger: &Ledger,
+    entry: EntryId,
+    account: AccountId,
+    payments: impl IntoIterator<Item = EntryId>,
+) -> (PayerResolution, bool) {
+    let payer = entry_payer(ledger, entry, account);
+    let mut conflicts = BTreeSet::new();
+    for id in payments {
+        let paid_to = entry_payer(ledger, id, account);
+        if paid_to == payer && payer.known_party_id().is_some() {
+            continue;
+        }
+        conflicts.extend(ledger.recorded_recipient(id, account));
+        for side in [&payer, &paid_to] {
+            conflicts.extend(side.known_party_id());
+            if let PayerResolution::Ambiguous { candidates } = side {
+                conflicts.extend(candidates.iter().map(|p| p.party_id));
+            }
+        }
+    }
+    if conflicts.is_empty() {
+        (payer, false)
+    } else {
+        (ambiguous(ledger, conflicts), true)
+    }
+}
+
+/// A purchase and each recorded repayment must agree about the member.
+/// Explicit changes to the links or a correction of a mistaken tag can
+/// resolve a conflict. Reversing the money alone cannot.
+pub fn resolve_payer(ledger: &Ledger, entry: EntryId, account: AccountId) -> PayerResolution {
+    let payments = ledger.reimbursement_links().filter_map(|(payment, a)| {
+        (a.expense_id == entry && a.account_id == account).then_some(payment)
+    });
+    purchase_payer(ledger, entry, account, payments).0
 }
 
 /// The absence of a bank designation is not proof of an asset purchase.
@@ -648,15 +741,6 @@ fn most_already_paid(
             else {
                 continue;
             };
-            if resolve_payer(ledger, e.id(), a.account_id)
-                != resolve_payer(ledger, payment, a.account_id)
-            {
-                return Err(LedgerError::InvalidEvidence(format!(
-                    "confirm the recipient of payment {} before adding another allocation to expense {}",
-                    e.id(),
-                    a.expense_id
-                )));
-            }
             Some(link.amount)
         } else {
             // Two old payments of the same expense can be confirmed one at a
@@ -820,7 +904,7 @@ pub(crate) fn check_set_allocations(
         }
 
         let exp_payer = resolve_payer(ledger, a.expense_id, a.account_id);
-        let pay_payer = resolve_payer(ledger, payment, a.account_id);
+        let pay_payer = entry_payer(ledger, payment, a.account_id);
         if exp_payer.known_party_id().is_none() || exp_payer != pay_payer {
             return Err(LedgerError::InvalidEvidence(format!(
                 "expense {} payer ({}) and payment {payment} recipient ({}) must identify the same member. Confirm the account creditor and name the member on both entries when shared",
@@ -1005,6 +1089,15 @@ pub fn reimbursements_report(
     let purchase_accounts = PurchaseAccounts::new(ledger, cash_codes);
     let closings = ledger.closing_entry_ids();
 
+    // Identity evidence survives a reversal. Index it once for the full report.
+    let mut recipients = BTreeMap::<_, Vec<_>>::new();
+    for (payment, a) in ledger.reimbursement_links() {
+        recipients
+            .entry((a.expense_id, a.account_id))
+            .or_default()
+            .push(payment);
+    }
+
     // Index standing explicit allocations by (expense_id, account_id) and
     // standing legacy ID-only links by expense_id.
     let mut payments_by_exp: BTreeMap<(EntryId, AccountId), Vec<ReimbursementExpensePayment>> =
@@ -1090,19 +1183,13 @@ pub fn reimbursements_report(
                     .unwrap_or_default();
                 linked_payments.sort_by_key(|p| (p.date, p.payment_id));
                 let has_legacy = linked_payments.iter().any(|p| p.legacy);
-                let mut payer = resolve_payer(ledger, e.id(), account_id);
-                let conflict = linked_payments
-                    .iter()
-                    .filter(|p| !p.legacy)
-                    .map(|p| resolve_payer(ledger, p.payment_id, account_id))
-                    .find(|paid_to| *paid_to != payer);
-                let review_reason = if let Some(other) = conflict {
-                    if payer.known_party_id().is_some() {
-                        payer = match other {
-                            PayerResolution::Ambiguous { .. } => other,
-                            _ => PayerResolution::Unknown,
-                        };
-                    }
+                let (payer, conflict) = purchase_payer(
+                    ledger,
+                    e.id(),
+                    account_id,
+                    recipients.remove(&(e.id(), account_id)).unwrap_or_default(),
+                );
+                let review_reason = if conflict {
                     Some("The payment recipient and the payer no longer agree. Check both entries.")
                 } else if purchase == Purchase::UnconfirmedAsset {
                     Some("Check whether the member bought an asset or advanced cash. Verify the asset register and the company's cash accounts.")
@@ -1221,7 +1308,7 @@ pub fn reimbursements_report(
                     account_id,
                     account_code: acct.code.clone(),
                     account_name: acct.name.clone(),
-                    payer: resolve_payer(ledger, e.id(), account_id),
+                    payer: entry_payer(ledger, e.id(), account_id),
                     capacity: net_dr,
                     allocated,
                     unallocated,

@@ -1841,3 +1841,145 @@ fn directory_changes_cannot_transfer_a_claim_without_a_new_tag() {
     }
     assert_eq!(checked, 98_304);
 }
+
+#[test]
+fn sharing_a_previously_dedicated_account_preserves_the_established_payer() {
+    let mut f = named_fixture();
+    let due = f.due_alice;
+    let alice = f.l.creditors_of(due)[0];
+    let bob = f.l.creditors_of(f.due_bob)[0];
+    let exp = f.record(1, f.supplies, due, "100");
+    let first = f.record(2, due, f.cash, "40");
+    f.link(first, exp, due, "40", 2).unwrap();
+    f.l.set_party_creditor(bob, due, true).unwrap();
+    let report = f.l.reimbursements_report(d(2026, 3, 1), &[]).unwrap();
+    assert_eq!(report.outstanding, dec("60"));
+    assert_eq!(report.expenses[0].payer.known_party_id(), Some(alice));
+    assert_eq!(report.payments[0].payer.known_party_id(), Some(alice));
+    let next = f.record(3, due, f.cash, "60");
+    f.l.set_entry_party(next, Some(alice)).unwrap();
+    f.link(next, exp, due, "60", 3).unwrap();
+}
+
+#[test]
+fn a_vendor_alongside_the_only_member_does_not_displace_the_sole_creditor() {
+    use ledger_core::{PartyShare, resolve_payer};
+    let mut f = named_fixture();
+    let vendor = f.l.add_party("Shop", &[]).unwrap();
+    let alice = f.l.creditors_of(f.due_alice)[0];
+    let e = f.record(1, f.supplies, f.due_alice, "100");
+    f.l.set_entry_parties(e, &[PartyShare::whole(vendor), PartyShare::whole(alice)])
+        .unwrap();
+    assert_eq!(
+        resolve_payer(&f.l, e, f.due_alice).known_party_id(),
+        Some(alice)
+    );
+}
+
+#[test]
+fn exact_member_splits_belong_to_their_own_accounts_only() {
+    use ledger_core::{PartyShare, Share, resolve_payer};
+    let mut f = named_fixture();
+    let alice = f.l.creditors_of(f.due_alice)[0];
+    let bob = f.l.creditors_of(f.due_bob)[0];
+    let e = post(
+        &mut f.l,
+        d(2026, 1, 1),
+        "Two owners",
+        &[
+            (f.supplies, Side::Debit, usd("100")),
+            (f.due_alice, Side::Credit, usd("60")),
+            (f.due_bob, Side::Credit, usd("40")),
+        ],
+    );
+    for (x, y, valid) in [("60", "40", true), ("40", "60", false), ("60", "39", false)] {
+        f.l.set_entry_parties(
+            e,
+            &[
+                PartyShare {
+                    party: alice,
+                    share: Share::Amount(dec(x)),
+                },
+                PartyShare {
+                    party: bob,
+                    share: Share::Amount(dec(y)),
+                },
+            ],
+        )
+        .unwrap();
+        for (acct, owner) in [(f.due_alice, alice), (f.due_bob, bob)] {
+            assert_eq!(
+                resolve_payer(&f.l, e, acct).known_party_id(),
+                valid.then_some(owner)
+            );
+        }
+    }
+}
+
+#[test]
+fn a_partial_share_cannot_claim_the_whole_payment() {
+    use ledger_core::{PartyShare, Share};
+    let mut f = named_fixture();
+    let due = f.due_joint;
+    let bob = f.l.creditors_of(due)[1];
+    let exp = f.record(1, f.supplies, due, "100");
+    let pay = f.record(2, due, f.cash, "100");
+    f.l.set_entry_party(exp, Some(bob)).unwrap();
+    f.l.set_entry_parties(
+        pay,
+        &[PartyShare {
+            party: bob,
+            share: Share::Amount(dec("40")),
+        }],
+    )
+    .unwrap();
+    assert!(f.link(pay, exp, due, "100", 2).is_err());
+}
+
+/// Independent policy check. With no explicit member tag, only an
+/// originally sole creditor (or the only creditor ever added to an
+/// empty account) is eligible. Sharing an account later cannot undo
+/// that history, regardless of the order of edits.
+#[test]
+fn untagged_claims_follow_the_original_directory_in_every_setup_order() {
+    use ledger_core::resolve_payer;
+    for initial in 0..4u8 {
+        let mut f = fixture();
+        let due = f.due_joint;
+        let owners = ["Alice", "Bob"].map(|name| f.l.add_party(name, &[Role::Member]).unwrap());
+        for (i, id) in owners.iter().enumerate() {
+            if initial & (1 << i) != 0 {
+                f.l.set_party_creditor(*id, due, true).unwrap();
+            }
+        }
+        let entry = f.record(1, f.supplies, due, "100");
+        for edits in 0..4u32.pow(6) {
+            let mut l = f.l.clone();
+            let mut active = initial;
+            let mut members = 3u8;
+            let mut ever = initial;
+            for i in 0..6 {
+                let edit = (edits >> (2 * i)) & 3;
+                let bit = 1u8 << (edit & 1);
+                let id = owners[(edit & 1) as usize];
+                if edit < 2 {
+                    active ^= bit;
+                    ever |= active;
+                    l.set_party_creditor(id, due, active & bit != 0).unwrap();
+                } else {
+                    members ^= bit;
+                    l.set_party_role(id, Role::Member, members & bit != 0)
+                        .unwrap();
+                }
+                let evidence = if initial == 0 { ever } else { initial };
+                let expected = (evidence.count_ones() == 1 && evidence & active & members != 0)
+                    .then(|| owners[evidence.trailing_zeros() as usize]);
+                let actual = resolve_payer(&l, entry, due).known_party_id();
+                assert_eq!(
+                    actual, expected,
+                    "initial={initial}, edits={edits}, step={i}"
+                );
+            }
+        }
+    }
+}

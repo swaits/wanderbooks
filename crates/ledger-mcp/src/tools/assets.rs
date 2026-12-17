@@ -31,9 +31,11 @@ fn aliased<'a>(
 }
 
 /// Two amounts given for one figure mean the same (`"100"` and
-/// `"100.00"`); text that isn't an amount compares as text.
+/// `"100.00"`); text that isn't an amount (by the books' one grammar,
+/// not `Decimal`'s looser one: no `+5`, `.5`, `1e3`, `1_000`) compares as
+/// text.
 fn same_amount(a: &str, b: &str) -> bool {
-    match (a.trim().parse::<Decimal>(), b.trim().parse::<Decimal>()) {
+    match (parse_amount(a.trim()), parse_amount(b.trim())) {
         (Ok(x), Ok(y)) => x == y,
         _ => a == b,
     }

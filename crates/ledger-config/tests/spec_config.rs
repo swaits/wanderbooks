@@ -1201,3 +1201,25 @@ proptest! {
         prop_assert_eq!(back.asset_tag_prefix(), p);
     }
 }
+
+/// A member's share goes through the one share grammar (`ledger_core::settings::
+/// parse_share`): the parser alone also takes "+0.5", ".5", "1e-1" and
+/// "0.5_0", and rounds a percentage that has no exact `Decimal`; none of
+/// those is a share the books keep.
+#[test]
+fn member_shares_use_the_strict_share_grammar() {
+    let s = ok(&two_members("12.5%", "0.875"));
+    assert_eq!(s.company.members[0].share, dec("0.125"));
+    assert_eq!(s.company.members[1].share, dec("0.875"));
+    for bad in [
+        "+0.5",
+        ".5",
+        "1e-1",
+        "0.5_0",
+        "50 %%",
+        "0.3333333333333333333333333333%",
+    ] {
+        let why = parse(&two_members(bad, "0.5")).unwrap_err();
+        assert!(why.contains("must be like"), "{bad:?}: {why}");
+    }
+}

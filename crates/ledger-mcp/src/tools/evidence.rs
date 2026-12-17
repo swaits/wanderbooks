@@ -128,7 +128,7 @@ impl BooksServer {
         let currency = self.currency();
         let amount = match p.fields.amount.as_deref() {
             None => None,
-            Some(a) => Some(a.trim().parse::<Decimal>().map_err(|_| {
+            Some(a) => Some(parse_amount(a.trim()).map_err(|_| {
                 format!("{a:?} isn't an amount: give a decimal string like \"12.34\"")
             })?),
         };

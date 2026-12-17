@@ -48,10 +48,10 @@ fn repo() -> PathBuf {
 const FAKE: &str = r#"#!/bin/bash
 tool=$(basename "$0")
 echo "$tool $*" >> "$FAKE_LOG"
-sum() { if [ -d "$1" ]; then (cd "$1" && find . -type f ! -path './Contents/_sig*' ! -path './Contents/_ticket' | sort | xargs cat | sha256sum | cut -c1-64); else sha256sum < "$1" | cut -c1-64; fi; }
+sum() { if [ -d "$1" ]; then (cd "$1" && find . -type f ! -path './Contents/_sig*' ! -path './Contents/_ticket' | sort | xargs cat | cksum); else cksum < "$1"; fi; }
 sigfile() { if [ -d "$1" ]; then echo "$1/Contents/_sig"; else echo "$1.sig"; fi; }
 ticket() { if [ -d "$1" ]; then echo "$1/Contents/_ticket"; else echo "$1.ticket"; fi; }
-last() { eval "echo \${$#}"; }
+last() { printf '%s\n' "${!#}"; }
 case "$tool" in
   lipo)
     if [ "$1" = -create ]; then cat "${@:4}" > "$3"; else echo "x86_64 arm64"; fi ;;
@@ -81,6 +81,7 @@ case "$tool" in
     case "$sub" in
       notarytool) shift  # submit
         target=$1
+        echo "Untrusted diagnostic containing $WB_NOTARY_PASSWORD" >&2
         echo "Conducting pre-submission checks for $(basename "$target")"
         [ -n "$FAKE_TAMPER_AFTER_NOTARY" ] && [ "${target##*.}" = dmg ] && echo tampered >> "$target"
         if [ -n "$FAKE_NOTARY_STATUS" ]; then echo "  status: $FAKE_NOTARY_STATUS"; else echo "  status: Accepted"; fi
@@ -544,4 +545,50 @@ fn the_certificate_import_cleans_up_after_itself_and_prints_no_secret() {
             .iter()
             .any(|l| l.contains("security delete-keychain"))
     );
+}
+
+#[test]
+fn signing_secrets_never_reach_the_test_or_compiler_processes() {
+    let workflow = std::fs::read_to_string(repo().join(".github/workflows/release.yml")).unwrap();
+    let (_, job) = workflow.split_once("  macos:\n").unwrap();
+    let (env, steps) = job.split_once("    steps:\n").unwrap();
+    assert!(
+        !env.contains("secrets."),
+        "job-wide secrets reach cargo and dependencies"
+    );
+    assert!(
+        !env.contains("WB_RELEASE:"),
+        "release-only switches would break ad hoc tests"
+    );
+    let (_, draft) = steps.split_once("  draft-release:\n").unwrap();
+    assert!(
+        draft
+            .lines()
+            .take_while(|line| !line.contains("steps:"))
+            .any(|line| line.contains("allow_unsigned_macos")),
+        "an ad hoc image must never reach a draft release"
+    );
+}
+
+#[test]
+fn macos_trial_runs_the_real_signer_without_creating_a_release() {
+    let workflow = std::fs::read_to_string(repo().join(".github/workflows/release.yml")).unwrap();
+    for (job, skip) in [
+        ("linux", true),
+        ("windows", true),
+        ("macos", false),
+        ("draft-release", true),
+    ] {
+        let head = workflow
+            .split_once(&format!("\n  {job}:\n"))
+            .unwrap()
+            .1
+            .split_once("    steps:")
+            .unwrap()
+            .0;
+        assert_eq!(head.contains("inputs.macos_only != true"), skip, "{job}");
+        if job == "macos" {
+            assert!(head.contains("environment: macos-signing"));
+        }
+    }
 }

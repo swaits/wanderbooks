@@ -25,7 +25,6 @@ security set-key-partition-list -S apple-tool:,apple: -s -k "$password" "$keycha
 security list-keychains -d user -s "$keychain" login.keychain
 rm -f "$p12"
 found=$(security find-identity -v -p codesigning "$keychain")
-echo "$found"
 if [ -n "${WB_SIGN_IDENTITY:-}" ]; then
   grep -Fq "\"$WB_SIGN_IDENTITY\"" <<<"$found" || { echo "import-certificate: the certificate does not hold the identity WB_SIGN_IDENTITY names" >&2; exit 1; }
 fi

@@ -130,27 +130,13 @@ package manager. Not tested: Ubuntu, openSUSE, a package-manager
 *downgrade* (the repositories keep every release by construction), and the
 `.rpm` and `.deb` under their real signatures (step 5).
 
-## The macOS bundle (step 6; REPLACED by P15 unit C1, see "P15 unit C1" below)
+## The macOS bundle
 
-`deploy/packaging/packager-macos.toml` (cargo-packager: the `dmg` format,
-which makes the `.app` first; the icon is the 512 px PNG, made into an
-`.icns` by the packager; `minimum-system-version` 11.0), `Info.plist`
-(merged into the generated one: one viewer at a time, no discrete GPU),
-`build-macos.sh` (the same shape as the Linux script, in portable shell
-because macOS has BSD `sed`) and `just package-macos`. The `macos` job of
-`.github/workflows/release.yml` runs on `macos-latest` (Apple silicon: the
-manifest key is `macos-aarch64`; an Intel build is not made), uploads the
-`.dmg` as a run artifact (named `macos-dmg-unsigned`) and, on a tag,
-attaches it to the release. **It is not signed or notarized** (step 5: the
-owner's Developer ID and Q-4), so Gatekeeper refuses it on a Mac that
-downloaded it; the owner opens it with right-click, Open. What was checked
-here, on Linux: the config parses under cargo-packager 0.11.8's strict
-schema (unknown keys are errors) and the script's `sed` is the portable
-subset. **Not checked: that the `.dmg` builds, mounts or runs**: that needs
-the CI run (Actions, release, Run workflow, this branch) and then a Mac.
-Open items for the trial on a Mac: whether `wanderbooks update` replacing
-the program inside a signed `.app` breaks its signature (it will: step 5
-must decide, probably by updating a whole `.app`). **Translocation
+The current universal app, release signing and distribution checks are
+described under P15 unit C1 below. Update the app by replacing the whole
+bundle so its signature stays intact.
+
+**Translocation
 (P11a step 6):** a `.dmg` downloaded from the internet keeps its
 quarantine bit, so Gatekeeper may run the app from a read-only copy under
 `/private/var/folders/…/AppTranslocation/…` that goes away when it
@@ -321,9 +307,18 @@ on the `.dmg` and the app, `spctl` accepting both. Any failure removes the
 `.dmg`; the workflow runs the verifier again on the file it uploads and deletes
 the temporary keychain (`remove-keychain.sh`, `if: always()`). Without
 `WB_RELEASE` (local `just package-macos`, a try-out) the app is ad hoc and
-says so. Tested on Linux with fakes of the Apple tools:
-`crates/ledger-cli/tests/macos_release.rs`. What no test reaches: Apple's real
-answers; the first tagged release is that test.
+says so. An ad hoc workflow run keeps the disk image as a test artifact
+and skips the entire draft release job. The checkout, compilers and tests
+never receive the signing key or notarization password.
+
+Keep the six Apple secrets in the GitHub environment `macos-signing`.
+Limit deployment branches and tags to the `main` branch and `v*` tags.
+For the first run, choose **Actions → release → Run workflow** on `main`,
+check **macos_only** and leave **allow_unsigned_macos** off. This runs the
+real signing and notarization checks and keeps the disk image as a workflow
+artifact. It creates no tag or draft, even if the version is already public.
+The local tests in `crates/ledger-cli/tests/macos_release.rs` use stand-ins
+for Apple's tools and cannot establish that Apple accepted a build.
 
 **The Claude desktop extension** (`ledger_host::extension`): an MCP Bundle
 (`.mcpb`, the renamed `.dxt`; manifest version 0.3), one per company, made by the

@@ -32,6 +32,10 @@ on:
         description: "Run each system's whole test suite before packaging (hours). Turn off only when this commit's tests already passed."
         type: boolean
         default: true
+      macos_only:
+        description: "Test the Mac package only. Keep the verified installer in this run without making a release."
+        type: boolean
+        default: false
       allow_unsigned_macos:
         description: "By hand only, never on a tag: build the macOS .dmg ad hoc (not signed, not notarized) for a try-out. Leave off for a real release."
         type: boolean
@@ -76,7 +80,7 @@ jobs:
   linux:
     name: Linux (AppImage, .deb, .rpm, pacman)
     needs: version
-    if: needs.version.outputs.version != ''
+    if: needs.version.outputs.version != '' && inputs.macos_only != true
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -152,7 +156,7 @@ jobs:
   windows:
     name: Windows (per-user installer)
     needs: version
-    if: needs.version.outputs.version != ''
+    if: needs.version.outputs.version != '' && inputs.macos_only != true
     runs-on: windows-latest
     defaults:
       run:
@@ -249,6 +253,7 @@ jobs:
     needs: version
     if: needs.version.outputs.version != ''
     runs-on: macos-latest
+    environment: macos-signing
     env:
       # A Unix socket path holds 104 bytes on macOS, and the runner's default
       # temp folder is longer than the tests' homes can afford (the same
@@ -256,25 +261,21 @@ jobs:
       TMPDIR: /tmp
       CARGO_PROFILE_DEV_DEBUG: line-tables-only
       CARGO_PROFILE_TEST_DEBUG: line-tables-only
-      # An official release (a tag, or a run by hand that does not opt out)
-      # fails closed: check-release-credentials.sh, build-macos.sh and
-      # verify-macos-dmg.sh all read these.
-      WB_RELEASE: ${{ (github.ref_type == 'tag' || inputs.allow_unsigned_macos != true) && '1' || '' }}
-      APPLE_CERTIFICATE_P12_BASE64: ${{ secrets.APPLE_CERTIFICATE_P12_BASE64 }}
-      APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
-      WB_SIGN_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
-      WB_NOTARY_APPLE_ID: ${{ secrets.APPLE_ID }}
-      WB_NOTARY_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-      WB_NOTARY_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
     steps:
       - uses: actions/checkout@v4
-      - name: Refuse to go on without every signing and notarization credential (an official release only; before the hours of tests)
-        run: |
-          if [ -n "$WB_RELEASE" ]; then
-            deploy/packaging/macos/check-release-credentials.sh
-          else
-            echo "::warning title=macOS ad hoc build::allow_unsigned_macos is on: this .dmg is not signed or notarized and is not a release"
-          fi
+      # Compiler processes, build scripts and tests must never inherit the
+      # signing credentials or official-only flags. Ad hoc jobs get neither.
+      - name: Check signing credentials before building a release
+        if: github.ref_type == 'tag' || inputs.allow_unsigned_macos != true
+        env: &signing
+          WB_RELEASE: '1'
+          APPLE_CERTIFICATE_P12_BASE64: ${{ secrets.APPLE_CERTIFICATE_P12_BASE64 }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          WB_SIGN_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          WB_NOTARY_APPLE_ID: ${{ secrets.APPLE_ID }}
+          WB_NOTARY_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          WB_NOTARY_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+        run: deploy/packaging/macos/check-release-credentials.sh
       - name: Rust (the version mise.toml pins), for both Macs
         run: |
           rustup toolchain install 1.100.1 --profile minimal && rustup default 1.100.1
@@ -290,16 +291,24 @@ jobs:
         run: cargo build --release -p ledger-cli --target aarch64-apple-darwin
       - name: Build the release program for Intel
         run: cargo build --release -p ledger-cli --target x86_64-apple-darwin
-      - name: Put the Developer ID certificate in a temporary keychain (an official release always; an ad hoc try-out only when the secrets exist)
+      - name: Sign and notarize the app and disk image
+        if: github.ref_type == 'tag' || inputs.allow_unsigned_macos != true
+        env: *signing
         run: |
-          if [ -n "$WB_RELEASE" ] || { [ -n "$APPLE_CERTIFICATE_P12_BASE64" ] && [ -n "$APPLE_CERTIFICATE_PASSWORD" ] && [ -n "$WB_SIGN_IDENTITY" ]; }; then
-            deploy/packaging/macos/import-certificate.sh
-          else
-            echo "::notice title=macOS signing skipped::no APPLE_CERTIFICATE_P12_BASE64, APPLE_CERTIFICATE_PASSWORD and APPLE_SIGNING_IDENTITY secrets: the app is signed ad hoc and macOS Gatekeeper will refuse a download of it"
-          fi
-      - name: Build, sign, notarize and staple the .dmg, then verify it as distributed (a release fails on any gap)
-        run: deploy/packaging/macos/build-macos.sh ${{ needs.version.outputs.version }}
+          deploy/packaging/macos/import-certificate.sh
+          deploy/packaging/macos/build-macos.sh ${{ needs.version.outputs.version }}
+      - name: Build an ad hoc disk image for testing only
+        if: github.ref_type != 'tag' && inputs.allow_unsigned_macos == true
+        run: |
+          echo "::notice title=macOS signing skipped::Test artifact only. This image will not be attached to a release."
+          deploy/packaging/macos/build-macos.sh ${{ needs.version.outputs.version }}
+      - name: Delete the temporary signing keychain
+        if: always()
+        run: deploy/packaging/macos/remove-keychain.sh
       - name: Check the universal app and run its viewer help from the mounted .dmg
+        env:
+          WB_RELEASE: ${{ (github.ref_type == 'tag' || inputs.allow_unsigned_macos != true) && '1' || '' }}
+          WB_NOTARY_TEAM_ID: ${{ (github.ref_type == 'tag' || inputs.allow_unsigned_macos != true) && secrets.APPLE_TEAM_ID || '' }}
         run: |
           v=${{ needs.version.outputs.version }}
           dmg=$(ls target/packages/$v/Wanderbooks-$v-macos-universal.dmg)
@@ -324,9 +333,6 @@ jobs:
           for f in LICENSE-MIT LICENSE-APACHE THIRD-PARTY-NOTICES.txt; do test -f "$app/Contents/Resources/$f"; done
           codesign --verify --deep --strict --verbose=2 "$app"
           "$app/Contents/MacOS/wanderbooks" gui --help | grep -F -- '--demo'
-      - name: Delete the temporary signing keychain
-        if: always()
-        run: deploy/packaging/macos/remove-keychain.sh
       - name: Keep the .dmg with the run
         uses: actions/upload-artifact@v4
         with:
@@ -335,6 +341,7 @@ jobs:
           if-no-files-found: error
 
   draft-release:
+    if: inputs.macos_only != true && (github.ref_type == 'tag' || inputs.allow_unsigned_macos != true)
     name: A draft release with the packages and their SHA-256 sums
     needs: [version, linux, windows, macos]
     runs-on: ubuntu-24.04

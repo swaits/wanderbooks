@@ -144,9 +144,10 @@ notarize_file() {
   local reply
   reply=$(xcrun notarytool submit "$1" \
     --apple-id "$WB_NOTARY_APPLE_ID" --team-id "$WB_NOTARY_TEAM_ID" \
-    --password "$WB_NOTARY_PASSWORD" --wait 2>&1) || { echo "$reply" >&2; fail "notarization of $(basename "$1") failed"; }
-  echo "$reply"
+    --password "$WB_NOTARY_PASSWORD" --wait 2>&1) || fail "notarization of $(basename "$1") failed"
+  # Diagnostics can include account information. Only report a verified status.
   grep -Eq '^[[:space:]]*status: Accepted[[:space:]]*$' <<<"$reply" || fail "Apple did not accept $(basename "$1")"
+  echo "Apple accepted $(basename "$1")"
 }
 codesign --force --options runtime "$timestamp" \
   --entitlements deploy/packaging/macos/entitlements.plist \

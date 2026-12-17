@@ -142,11 +142,13 @@ system, and attaches the packages, the licence files, the third-party
 notices (every package also carries them), the update note and a file of
 SHA-256 sums to a draft release. It never publishes a release, never changes
 one already published, and never pushes the apt or dnf repositories (a
-separate workflow, by hand, from a published release does). Signing runs only
-when the owner's secrets are present and says so in the run's notices when not.
+separate workflow, by hand, from a published release does). A macOS release requires Developer ID signing, notarization and a
+Gatekeeper check of the mounted image. A manual ad hoc build can only
+produce a test artifact. Signing credentials are confined to signing
+steps. Windows signing remains optional with a notice when skipped.
 *Enforced:* `.github/workflows/release.yml`,
 `.github/workflows/publish-repos.yml`.
-*Checked:* `ledger-cli` `tests/packaging.rs`
+*Checked:* `ledger-cli` `tests/macos_release.rs` and `tests/packaging.rs`
 (`the_release_workflow_makes_a_draft_of_all_three_packages_and_publishes_nothing`,
 `only_a_person_runs_the_workflow_that_publishes_the_repositories`,
 `every_package_carries_the_licences_and_the_icon`).

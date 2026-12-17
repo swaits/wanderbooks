@@ -56,7 +56,7 @@ const C: Needs = PostWhenConfirmed;
 const K: Needs = PostForApprovalRules;
 
 /// Every tool and what it needs (INVARIANT 1).
-pub const TABLE: [(&str, Needs); 140] = [
+pub const TABLE: [(&str, Needs); 141] = [
     ("books.handbook", R),
     ("books.start", R),
     // Settings are committed at once: the settings commit of the plan.
@@ -98,6 +98,7 @@ pub const TABLE: [(&str, Needs); 140] = [
     // It may rebuild the database from the journal: not read-only.
     ("books.verify", W),
     ("books.digest", R),
+    ("books.preview_bank_csv", R),
     ("books.import_bank_csv", W),
     ("books.create_schedule", W),
     ("books.list_schedules", R),

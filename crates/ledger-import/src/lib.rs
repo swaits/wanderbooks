@@ -15,6 +15,7 @@
 
 pub mod asset_register;
 pub mod bank_csv;
+pub mod bank_csv_review;
 pub mod chart_csv;
 /// The one reader, now the `ledger-reader` crate (D-61), kept at its old path.
 pub use ledger_reader as extract;
@@ -50,6 +51,11 @@ pub use asset_register::{asset_register_pdf, asset_register_xlsx};
 pub use bank_csv::{
     BankCsvError, BankTransaction, DateOrder, MaskedBankImport, MaskedCell, parse_bank_csv,
     parse_bank_csv_masked, parse_bank_csv_with,
+};
+pub use bank_csv_review::{
+    AmountColumns, BankCsvColumns, BankCsvDirection, BankCsvMapError, BankCsvOptions,
+    BankCsvTotals, MappedBankImport, MappedBankRow, MaskedExtraCell, ResolvedAmountMode,
+    ResolvedBankCsvMapping, ResolvedExtraColumn, compute_totals, parse_bank_csv_mapped,
 };
 pub use chart_csv::{ChartRow, parse_chart_csv};
 pub use extract::{ExtractError, page_count, page_png, pdf_lines, pdf_text, text_of, xlsx_text};

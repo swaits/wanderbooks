@@ -408,6 +408,55 @@ pub(crate) fn tool_steps(
                 });
             }
         }
+        "books.preview_bank_csv" => {
+            let ready = result
+                .get("ready_to_import")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let sanitized_args = args.map(|a| {
+                let mut m = a.clone();
+                let rules_hold_tin =
+                    m.get("rules")
+                        .and_then(Value::as_object)
+                        .is_some_and(|rules| {
+                            rules
+                                .keys()
+                                .any(|k| ledger_core::settings::holds_printed_tin(k))
+                        });
+                if rules_hold_tin {
+                    m.remove("rules");
+                }
+                (m, rules_hold_tin)
+            });
+            match (
+                ready,
+                result.get("preview_digest").and_then(Value::as_str),
+                sanitized_args,
+            ) {
+                (true, Some(digest), Some((mut import_args, stripped_rules))) => {
+                    import_args.insert("preview_digest".into(), json!(digest));
+                    let why = if stripped_rules {
+                        "Show this preview to the human. After they approve, call books.import_bank_csv with these arguments, your rules, and a fresh request_key."
+                    } else {
+                        "Show this preview to the human. After they approve, call books.import_bank_csv with these arguments and a fresh request_key."
+                    };
+                    steps.push(Step::tool(
+                        "books.import_bank_csv",
+                        Some(Value::Object(import_args)),
+                        why,
+                        true,
+                    ));
+                }
+                (_, _, sanitized) => {
+                    steps.push(Step::tool(
+                        "books.preview_bank_csv",
+                        sanitized.map(|(m, _)| Value::Object(m)),
+                        "Resolve the flagged rows or mapping issues with row_decisions, columns, positive_purchases, or rules, then preview again.",
+                        true,
+                    ));
+                }
+            }
+        }
         _ => {}
     }
     steps

@@ -253,7 +253,7 @@ fn slash_parts(s: &str) -> Option<(u32, u32)> {
 }
 
 /// The order the file's slash dates settle, or the caller's (INVARIANT 3).
-fn date_order<'a>(
+pub(crate) fn date_order<'a>(
     dates: impl Iterator<Item = &'a str>,
     given: Option<DateOrder>,
 ) -> Result<DateOrder, BankCsvError> {
@@ -285,7 +285,7 @@ fn date_order<'a>(
     }
 }
 
-fn parse_date(s: &str, order: DateOrder) -> Result<NaiveDate, BankCsvError> {
+pub(crate) fn parse_date(s: &str, order: DateOrder) -> Result<NaiveDate, BankCsvError> {
     let s = s.trim();
     if let Ok(d) = NaiveDate::parse_from_str(s, "%Y-%m-%d") {
         return Ok(d);
@@ -307,7 +307,7 @@ fn parse_date(s: &str, order: DateOrder) -> Result<NaiveDate, BankCsvError> {
     NaiveDate::parse_from_str(&format!("{rest}/{full}"), four).map_err(|_| bad())
 }
 
-fn parse_amount(s: &str) -> Result<Decimal, BankCsvError> {
+pub(crate) fn parse_amount(s: &str) -> Result<Decimal, BankCsvError> {
     let bad = || BankCsvError::BadAmount(s.to_string());
     let cleaned: String = s.trim().replace(['$', ','], "");
     // Parentheses mean negative: (123.45). Inside them, no sign.

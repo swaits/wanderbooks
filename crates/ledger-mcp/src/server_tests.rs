@@ -61,7 +61,7 @@ fn annotations_complete() {
     const D: Hints = (Some(false), Some(true), None);
     const WI: Hints = (Some(false), Some(false), Some(true));
     const DI: Hints = (Some(false), Some(true), Some(true));
-    let table: [(&str, Hints); 140] = [
+    let table: [(&str, Hints); 141] = [
         ("books.handbook", R),
         ("books.start", R),
         ("books.set_setting", DI),
@@ -101,6 +101,7 @@ fn annotations_complete() {
         ("books.show", R),
         ("books.verify", WI),
         ("books.digest", R),
+        ("books.preview_bank_csv", R),
         ("books.import_bank_csv", W),
         ("books.create_schedule", W),
         ("books.list_schedules", R),
@@ -272,6 +273,10 @@ fn agent_refusals() -> Vec<(String, String)> {
         (
             "ledger-import bank",
             include_str!("../../ledger-import/src/bank_csv.rs"),
+        ),
+        (
+            "ledger-import bank review",
+            include_str!("../../ledger-import/src/bank_csv_review.rs"),
         ),
         (
             "ledger-import chart",

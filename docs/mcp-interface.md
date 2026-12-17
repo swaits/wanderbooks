@@ -2439,27 +2439,68 @@ posting.
 
 ## Tools — import
 
+- `books.preview_bank_csv { upload_id, bank_account_code,
+  default_offset_code, rules?, date_order?, columns?, positive_purchases?,
+  row_decisions?, source_attachment_id? }` →
+  `{ preview_digest, ready_to_import, bank_account_code, bank_account_type,
+  currency, headers?, column_count, mapping, summary, file_flags?, rows,
+  source_attachment_id, source_would_link, masked_count, masked,
+  masked_note? }`: read-only preview using the exact same planning logic as
+  `books.import_bank_csv` without consuming the upload, linking any
+  attachment, or writing drafts (`books:read`, `readOnlyHint: true`, no
+  `request_key`). Supports QuickBooks 3- and 4-column layouts or explicit
+  `columns: { date, description, amount | (money_out, money_in),
+  has_header?, extra_columns? }` (by header name or 1-based column number,
+  including CSVs with extra columns; signed `amount` and split
+  `money_out`/`money_in` are mutually exclusive), `date_order`, and
+  `positive_purchases` inversion for single-amount credit-card exports
+  (refused on split columns). Computes exact `money_in_total`,
+  `money_out_total`, and `net_total` (both source and planned-import) via
+  `ledger_core::money` / `kernel`. Flags probable overlap against existing
+  drafts (`existing_draft`), active non-reversed posted entries
+  (`existing_posted`), repeated source rows within the CSV
+  (`repeated_source_row`), opposite-direction overlaps
+  (`opposite_direction_overlap`), equal-length competing rule ties
+  (`ambiguous_rule`), closed periods (`closed_period`), self-offsets, blank
+  descriptions, suspected inverted credit-card signs, and reversed 4-column
+  split headers, with `source_row`, plain-English explanation, category
+  source, and exact rehearse-checked `entry_description`. Accepts
+  `row_decisions: [{ source_row, action: "import"|"skip",
+  offset_account_code?, description? }]` to resolve flagged rows or override
+  categories/descriptions and recompute `preview_digest`.
 - `books.import_bank_csv { upload_id, bank_account_code,
-  default_offset_code, rules?, date_order?, source_attachment_id? }` →
-  `{ imported: [{ entry_id, date, description, amount, offset_account }],
-  count, source_attachment_id, source_linked, masked_count, masked: [{ row,
-  column, numbers }], masked_note? }`: one draft per
-  transaction, all or none, from the QuickBooks bank-upload layout
-  (`Date,Description,Amount`, payments negative, or
-  `Date,Description,<money out>,<money in>`). `rules` maps description
+  default_offset_code, rules?, date_order?, source_attachment_id?,
+  columns?, positive_purchases?, row_decisions?, preview_digest? }` →
+  `{ imported: [{ entry_id, source_row, date, description, amount,
+  offset_account }], count, skipped_count, skipped_rows?, money_in_total,
+  money_out_total, net_total, preview_digest, source_attachment_id,
+  source_linked, masked_count, masked: [{ row, column, numbers }],
+  masked_note? }`: one draft per kept transaction, all or none, rehearsing
+  the exact `"Bank import — ..."` descriptions written before consuming the
+  upload. Standard unambiguous 3- or 4-column legacy calls (without
+  `columns`, `positive_purchases`, `row_decisions`, or `preview_digest`)
+  keep working directly. Passing `columns`, `positive_purchases`,
+  `row_decisions`, or `preview_digest` runs in reviewed mode: it requires a
+  matching recomputed `preview_digest` (rejecting stale books, upload,
+  mapping, rules, or decisions with `stale_preview` and remedy
+  `books.preview_bank_csv`) and zero unresolved overlap/suspicion flags,
+  never silently discarding legitimate duplicates (which are kept when
+  explicitly marked `action: "import"`). `rules` maps description
   substrings (ignoring case; the longest match wins) to account codes,
-  else `default_offset_code`. `source_attachment_id` (the export as filed, category
-  `import_source`) is checked before any draft and linked to the bank
-  account (`source_linked`; false when it was already), never to the
+  else `default_offset_code`. `source_attachment_id` (the export as filed,
+  category `import_source`) is checked before any draft and linked to the
+  bank account (`source_linked`; false when it was already), never to the
   drafts: a bank export is not a receipt. A bank's description is not typed
   by a person and often carries a nine-digit reference, so the file is not
   refused for one: a number in a description that reads as a tax id (nine
   digits standing alone, an SSN's or an EIN's shape) is kept masked to its
-  last four digits (`•••-••-1234`), `masked_count` says how many values were
-  masked, `masked` on which lines of the file (`row`, `column`
-  "Description"), and `masked_note` says so in words (WB-partner-15). A rule
-  matches the description as the bank wrote it, so a pattern keyed on a
-  nine-digit reference still matches; the draft keeps the masked text.
+  last four digits (`•••-••-1234`), `masked_count` says how many values
+  were masked, `masked` on which lines of the file (`row`, `column`), and
+  `masked_note` says so in words (WB-partner-15). A rule matches the
+  description as the bank wrote it, so a pattern keyed on a nine-digit
+  reference still matches; the draft keeps the masked text, and caller
+  `row_decisions[].description` overrides are checked as free text (refused
+  if tax-id-shaped).
 - `books.import_chart_csv { upload_id }` → `{ created,
   count, warnings? }`: creates accounts from
   `code,name,type,parent_code[,tax_category]` CSV. All-or-nothing; the

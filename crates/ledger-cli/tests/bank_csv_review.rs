@@ -1,0 +1,1110 @@
+//! End-to-end MCP wire tests for bank and credit-card CSV mapping, read-only
+//! preview, overlap/suspicion review, stale-digest refusal, idempotent retries,
+//! directions, totals, TIN protection, permissions, and legacy compatibility.
+//!
+//! Scenarios 10-22 (complementing Scenarios 01-09 in `ledger-import`'s
+//! `tests/bank_csv_review.rs`).
+
+mod common;
+
+use common::{Books, Home, Server, Wire, answer_of};
+use serde_json::{Value, json};
+
+const SETTINGS: &str = "[company]\nname = \"Bank Review Co\"\nfiscal_year_start = \"01-01\"\n\
+[books]\ncash_accounts = [\"1000\"]\nreceipt_threshold = \"1000000.00\"\n";
+
+fn setup(tag: &str) -> (Books, Wire) {
+    let books = Books::with(tag, "USD", Some(SETTINGS));
+    let mut w = books.session("bank-review");
+    for (code, name, ty) in [
+        ("1000", "Checking", "asset"),
+        ("2100", "Business Card", "liability"),
+        ("3000", "Capital", "equity"),
+        ("4000", "Sales", "revenue"),
+        ("6000", "General Expense", "expense"),
+        ("6010", "Coffee", "expense"),
+        ("6020", "Software", "expense"),
+        ("6030", "Travel", "expense"),
+    ] {
+        answer_of(&w.call(
+            "books.add_account",
+            json!({"code": code, "name": name, "account_type": ty}),
+        ))
+        .unwrap();
+    }
+    (books, w)
+}
+
+fn call_exactly(w: &mut Wire, tool: &str, args: Value) -> Value {
+    let msg = json!({
+        "jsonrpc": "2.0",
+        "id": 9101,
+        "method": "tools/call",
+        "params": {"name": tool, "arguments": args},
+    });
+    w.send_exactly(&msg.to_string());
+    w.recv(common::TIMEOUT).expect("an answer")
+}
+
+fn draft_entry(
+    w: &mut Wire,
+    date: &str,
+    desc: &str,
+    bank: &str,
+    bank_side: &str,
+    offset: &str,
+    amount: &str,
+) -> u64 {
+    let offset_side = if bank_side == "debit" {
+        "credit"
+    } else {
+        "debit"
+    };
+    let e = answer_of(&w.call(
+        "books.draft_entry",
+        json!({"date": date, "description": desc, "no_party_reason": "test"}),
+    ))
+    .unwrap();
+    let id = e["entry_id"].as_u64().unwrap();
+    answer_of(&w.call(
+        "books.add_line",
+        json!({"entry_id": id, "account": bank, "side": bank_side, "amount": amount}),
+    ))
+    .unwrap();
+    answer_of(&w.call(
+        "books.add_line",
+        json!({"entry_id": id, "account": offset, "side": offset_side, "amount": amount}),
+    ))
+    .unwrap();
+    id
+}
+
+fn post_entry(w: &mut Wire, id: u64) {
+    let prev = answer_of(&w.call("books.preview_entry", json!({"entry_id": id}))).unwrap();
+    answer_of(&w.call(
+        "books.post_entry",
+        json!({"entry_id": id, "confirmed": true, "preview": prev["preview"]}),
+    ))
+    .unwrap();
+}
+
+#[test]
+fn scenario_10_read_only_preview_is_discoverable_never_consumes_upload_or_writes() {
+    let (books, mut w) = setup("s10-readonly");
+
+    // Discoverable in tools/list with readOnlyHint=true and NO request_key.
+    let listed = w.rpc("tools/list", json!({}));
+    let tools = listed["result"]["tools"].as_array().unwrap();
+    let prev_tool = tools
+        .iter()
+        .find(|t| t["name"] == "books.preview_bank_csv")
+        .expect("books.preview_bank_csv listed");
+    assert_eq!(prev_tool["annotations"]["readOnlyHint"], true);
+    assert!(
+        prev_tool["inputSchema"]["properties"]
+            .get("request_key")
+            .is_none(),
+        "read-only preview must not ask for request_key"
+    );
+
+    // Inline csv_text refused on preview_bank_csv (D-46).
+    let err = answer_of(&call_exactly(
+        &mut w,
+        "books.preview_bank_csv",
+        json!({
+            "csv_text": "Date,Description,Amount\n2026-04-01,Coffee,-4.50\n",
+            "bank_account_code": "1000",
+            "default_offset_code": "6000",
+        }),
+    ))
+    .unwrap_err();
+    assert!(err.contains("books.begin_upload"), "{err}");
+
+    let csv = b"Transaction Date,Post Date,Description,Category,Amount\n\
+                04/01/2026,04/02/2026,Blue Bottle Coffee,Dining,-6.50\n\
+                04/03/2026,04/04/2026,Client Deposit,Income,400.00\n";
+    let up = w.upload(csv, "chase.csv", "text/csv", "import");
+    let before = books.journal_raw();
+
+    // Call preview multiple times with different options — upload stays usable, journal unchanged.
+    let base_cols = json!({
+        "date": "Transaction Date",
+        "description": "Description",
+        "amount": "Amount",
+        "extra_columns": ["Category"],
+    });
+    let p1 = answer_of(&call_exactly(
+        &mut w,
+        "books.preview_bank_csv",
+        json!({
+            "upload_id": up,
+            "bank_account_code": "1000",
+            "default_offset_code": "6000",
+            "date_order": "month_first",
+            "columns": base_cols,
+        }),
+    ))
+    .unwrap();
+    assert_eq!(p1["ready_to_import"], true, "{p1}");
+    assert_eq!(p1["summary"]["total_rows"], 2);
+    assert_eq!(p1["summary"]["unmatched_count"], 2);
+    assert_eq!(p1["summary"]["money_in_total"], "400.00");
+    assert_eq!(p1["summary"]["money_out_total"], "6.50");
+    assert_eq!(p1["summary"]["net_total"], "393.50");
+    assert_eq!(p1["rows"][0]["extra"]["Category"], "Dining");
+    assert_eq!(
+        p1["rows"][0]["entry_description"],
+        "Bank import — Blue Bottle Coffee"
+    );
+    assert_eq!(books.journal_raw(), before, "preview wrote to journal");
+
+    let p2 = answer_of(&call_exactly(
+        &mut w,
+        "books.preview_bank_csv",
+        json!({
+            "upload_id": up,
+            "bank_account_code": "1000",
+            "default_offset_code": "6000",
+            "date_order": "month_first",
+            "columns": base_cols,
+            "rules": {"coffee": "6010"},
+        }),
+    ))
+    .unwrap();
+    assert_eq!(p2["rows"][0]["offset_account"], "6010");
+    assert_eq!(p2["rows"][0]["category_source"], "rule");
+    assert_eq!(p2["summary"]["unmatched_count"], 1);
+    assert_ne!(p1["preview_digest"], p2["preview_digest"]);
+    assert_eq!(
+        books.journal_raw(),
+        before,
+        "second preview wrote to journal"
+    );
+
+    // Drafts are still zero.
+    let drafts = answer_of(&w.call("books.list_drafts", json!({}))).unwrap();
+    assert_eq!(drafts["drafts"].as_array().unwrap().len(), 0);
+
+    // Next step points directly to books.import_bank_csv with preview_digest.
+    let step = &p2["next_steps"][0];
+    assert_eq!(step["tool"], "books.import_bank_csv");
+    assert_eq!(step["args"]["preview_digest"], p2["preview_digest"]);
+
+    // Import using the same upload succeeds and creates drafts only.
+    let imp = answer_of(&w.call(
+        "books.import_bank_csv",
+        json!({
+            "upload_id": up,
+            "bank_account_code": "1000",
+            "default_offset_code": "6000",
+            "date_order": "month_first",
+            "columns": base_cols,
+            "rules": {"coffee": "6010"},
+            "preview_digest": p2["preview_digest"],
+        }),
+    ))
+    .unwrap();
+    assert_eq!(imp["count"], 2);
+    assert_eq!(imp["money_in_total"], "400.00");
+    assert_eq!(imp["money_out_total"], "6.50");
+    assert_eq!(imp["net_total"], "393.50");
+    for row in imp["imported"].as_array().unwrap() {
+        let e =
+            answer_of(&w.call("books.get_entry", json!({"entry_id": row["entry_id"]}))).unwrap();
+        assert_eq!(e["status"], "draft");
+    }
+}
+
+#[test]
+fn scenario_11_probable_overlap_against_existing_drafts_exact_and_near_date() {
+    let (_books, mut w) = setup("s11-draft-overlap");
+    let d1 = draft_entry(
+        &mut w,
+        "2026-04-05",
+        "Bank import — Corner Coffee",
+        "1000",
+        "credit",
+        "6010",
+        "4.50",
+    );
+    let d2 = draft_entry(
+        &mut w,
+        "2026-04-11",
+        "Acme Hosting",
+        "1000",
+        "credit",
+        "6020",
+        "29.00",
+    );
+
+    let csv = b"Date,Description,Amount\n\
+                2026-04-05,Corner Coffee,-4.50\n\
+                2026-04-10,ACME HOSTING INC,-29.00\n\
+                2026-04-12,Fresh Expense,-15.00\n";
+    let up = w.upload(csv, "bank.csv", "text/csv", "import");
+
+    let prev = answer_of(&call_exactly(
+        &mut w,
+        "books.preview_bank_csv",
+        json!({
+            "upload_id": up,
+            "bank_account_code": "1000",
+            "default_offset_code": "6000",
+        }),
+    ))
+    .unwrap();
+    assert_eq!(prev["ready_to_import"], false, "{prev}");
+    assert_eq!(prev["summary"]["overlap_count"], 2);
+    assert_eq!(prev["summary"]["unresolved_count"], 2);
+    assert_eq!(prev["rows"][0]["flags"][0]["code"], "existing_draft");
+    assert_eq!(prev["rows"][0]["flags"][0]["related_entry_id"], d1);
+    assert_eq!(prev["rows"][1]["flags"][0]["code"], "existing_draft");
+    assert_eq!(prev["rows"][1]["flags"][0]["related_entry_id"], d2);
+
+    // Reviewed import refused while overlaps are unresolved (upload preserved).
+    let err = answer_of(&w.call(
+        "books.import_bank_csv",
+        json!({
+            "upload_id": up,
+            "bank_account_code": "1000",
+            "default_offset_code": "6000",
+            "preview_digest": prev["preview_digest"],
+        }),
+    ))
+    .unwrap_err();
+    assert!(err.contains("unresolved"), "{err}");
+
+    // Resolve row 2 as skip, row 3 as explicit import (legitimate duplicate!).
+    let decisions = json!([
+        {"source_row": 2, "action": "skip"},
+        {"source_row": 3, "action": "import", "offset_account_code": "6020"},
+    ]);
+    let prev2 = answer_of(&call_exactly(
+        &mut w,
+        "books.preview_bank_csv",
+        json!({
+            "upload_id": up,
+            "bank_account_code": "1000",
+            "default_offset_code": "6000",
+            "row_decisions": decisions,
+        }),
+    ))
+    .unwrap();
+    assert_eq!(prev2["ready_to_import"], true, "{prev2}");
+    assert_eq!(prev2["summary"]["import_count"], 2);
+    assert_eq!(prev2["summary"]["skip_count"], 1);
+    assert_eq!(prev2["summary"]["money_out_total"], "44.00");
+    assert_eq!(prev2["summary"]["source_money_out_total"], "48.50");
+
+    let imp = answer_of(&w.call(
+        "books.import_bank_csv",
+        json!({
+            "upload_id": up,
+            "bank_account_code": "1000",
+            "default_offset_code": "6000",
+            "row_decisions": decisions,
+            "preview_digest": prev2["preview_digest"],
+        }),
+    ))
+    .unwrap();
+    assert_eq!(imp["count"], 2);
+    assert_eq!(imp["skipped_count"], 1);
+    assert_eq!(imp["skipped_rows"], json!([2]));
+    assert_eq!(imp["imported"][0]["source_row"], 3);
+    assert_eq!(imp["imported"][0]["offset_account"], "6020");
+    assert_eq!(imp["imported"][1]["source_row"], 4);
+}
+
+#[test]
+fn scenario_12_probable_overlap_against_posted_entries_and_reversed_entries_ignored() {
+    let (_books, mut w) = setup("s12-posted-overlap");
+    let active = draft_entry(
+        &mut w,
+        "2026-04-05",
+        "Flight booking",
+        "1000",
+        "credit",
+        "6030",
+        "210.00",
+    );
+    post_entry(&mut w, active);
+
+    let to_reverse = draft_entry(
+        &mut w,
+        "2026-04-06",
+        "Train ticket",
+        "1000",
+        "credit",
+        "6030",
+        "55.00",
+    );
+    post_entry(&mut w, to_reverse);
+    let rev_prev = answer_of(&w.call(
+        "books.reverse_entry",
+        json!({"entry_id": to_reverse, "date": "2026-04-06", "description": "Reversed mistake"}),
+    ))
+    .unwrap();
+    answer_of(&w.call(
+        "books.reverse_entry",
+        json!({
+            "entry_id": to_reverse,
+            "date": "2026-04-06",
+            "description": "Reversed mistake",
+            "confirmed": true,
+            "preview": rev_prev["preview"],
+        }),
+    ))
+    .unwrap();
+
+    let csv = b"Date,Description,Amount\n\
+                2026-04-05,DELTA FLIGHT,-210.00\n\
+                2026-04-06,Train ticket,-55.00\n";
+    let up = w.upload(csv, "bank.csv", "text/csv", "import");
+
+    let prev = answer_of(&call_exactly(
+        &mut w,
+        "books.preview_bank_csv",
+        json!({
+            "upload_id": up,
+            "bank_account_code": "1000",
+            "default_offset_code": "6000",
+        }),
+    ))
+    .unwrap();
+    // Row 2 overlaps active posted entry; row 3 does NOT overlap the reversed entry.
+    assert_eq!(prev["summary"]["overlap_count"], 1, "{prev}");
+    assert_eq!(prev["rows"][0]["flags"][0]["code"], "existing_posted");
+    assert_eq!(prev["rows"][0]["flags"][0]["related_entry_id"], active);
+    assert!(
+        prev["rows"][1].get("flags").is_none(),
+        "reversed posted entry must not trigger overlap: {}",
+        prev["rows"][1]
+    );
+}
+
+#[test]
+fn scenario_13_repeated_source_rows_never_silently_discarded() {
+    let (_books, mut w) = setup("s13-repeated-rows");
+    let csv = b"Date,Description,Amount\n\
+                2026-04-07,Coffee Shop,-4.50\n\
+                2026-04-07,Coffee Shop,-4.50\n";
+    let up = w.upload(csv, "dups.csv", "text/csv", "import");
+
+    let prev = answer_of(&call_exactly(
+        &mut w,
+        "books.preview_bank_csv",
+        json!({
+            "upload_id": up,
+            "bank_account_code": "1000",
+            "default_offset_code": "6010",
+        }),
+    ))
+    .unwrap();
+    assert_eq!(prev["ready_to_import"], false, "{prev}");
+    assert_eq!(prev["rows"][1]["flags"][0]["code"], "repeated_source_row");
+    assert_eq!(
+        prev["rows"][1]["flags"][0]["related_source_rows"],
+        json!([2])
+    );
+
+    // Unresolved repeat refused.
+    assert!(
+        answer_of(&w.call(
+            "books.import_bank_csv",
+            json!({
+                "upload_id": up,
+                "bank_account_code": "1000",
+                "default_offset_code": "6010",
+                "preview_digest": prev["preview_digest"],
+            }),
+        ))
+        .is_err()
+    );
+
+    // Explicit `import` keeps BOTH legitimate duplicates!
+    let keep_both = json!([{"source_row": 3, "action": "import"}]);
+    let prev_both = answer_of(&call_exactly(
+        &mut w,
+        "books.preview_bank_csv",
+        json!({
+            "upload_id": up,
+            "bank_account_code": "1000",
+            "default_offset_code": "6010",
+            "row_decisions": keep_both,
+        }),
+    ))
+    .unwrap();
+    assert_eq!(prev_both["ready_to_import"], true, "{prev_both}");
+    assert_eq!(prev_both["summary"]["money_out_total"], "9.00");
+
+    let imp = answer_of(&w.call(
+        "books.import_bank_csv",
+        json!({
+            "upload_id": up,
+            "bank_account_code": "1000",
+            "default_offset_code": "6010",
+            "row_decisions": keep_both,
+            "preview_digest": prev_both["preview_digest"],
+        }),
+    ))
+    .unwrap();
+    assert_eq!(
+        imp["count"], 2,
+        "both legitimate duplicates must be imported"
+    );
+    assert_eq!(imp["money_out_total"], "9.00");
+}
+
+#[test]
+fn scenario_14_credit_card_positive_purchases_suspicion_inversion_and_opposite_direction() {
+    let (_books, mut w) = setup("s14-card-signs");
+    // Credit card CSV where purchases are POSITIVE and payments are NEGATIVE.
+    let csv = b"Date,Merchant,Amount\n\
+                2026-04-01,AWS Cloud,120.00\n\
+                2026-04-02,Delta Air,300.00\n\
+                2026-04-05,Card Payment,-420.00\n";
+    let up = w.upload(csv, "amex.csv", "text/csv", "import");
+
+    // 1) Without positive_purchases against liability 2100 -> flagged as possible_inverted_card_signs!
+    let prev = answer_of(&call_exactly(
+        &mut w,
+        "books.preview_bank_csv",
+        json!({
+            "upload_id": up,
+            "bank_account_code": "2100",
+            "default_offset_code": "6000",
+        }),
+    ))
+    .unwrap();
+    assert_eq!(prev["ready_to_import"], false, "{prev}");
+    assert_eq!(prev["bank_account_type"], "liability");
+    assert_eq!(
+        prev["file_flags"][0]["code"],
+        "possible_inverted_card_signs"
+    );
+
+    // Refused while unresolved.
+    assert!(
+        answer_of(&w.call(
+            "books.import_bank_csv",
+            json!({
+                "upload_id": up,
+                "bank_account_code": "2100",
+                "default_offset_code": "6000",
+                "preview_digest": prev["preview_digest"],
+            }),
+        ))
+        .is_err()
+    );
+
+    // 2) With explicit positive_purchases=true -> purchases credit 2100 (increase liability), payment debits 2100.
+    let prev_inv = answer_of(&call_exactly(
+        &mut w,
+        "books.preview_bank_csv",
+        json!({
+            "upload_id": up,
+            "bank_account_code": "2100",
+            "default_offset_code": "6000",
+            "positive_purchases": true,
+            "rules": {"aws": "6020", "delta": "6030", "payment": "1000"},
+        }),
+    ))
+    .unwrap();
+    assert_eq!(prev_inv["ready_to_import"], true, "{prev_inv}");
+    assert_eq!(prev_inv["rows"][0]["direction"], "out");
+    assert_eq!(prev_inv["rows"][0]["bank_side"], "credit");
+    assert_eq!(prev_inv["rows"][0]["offset_side"], "debit");
+    assert_eq!(prev_inv["rows"][2]["direction"], "in");
+    assert_eq!(prev_inv["rows"][2]["bank_side"], "debit");
+    assert_eq!(prev_inv["rows"][2]["offset_side"], "credit");
+    assert_eq!(prev_inv["summary"]["money_in_total"], "420.00");
+    assert_eq!(prev_inv["summary"]["money_out_total"], "420.00");
+    assert_eq!(prev_inv["summary"]["net_total"], "0.00");
+
+    let imp = answer_of(&w.call(
+        "books.import_bank_csv",
+        json!({
+            "upload_id": up,
+            "bank_account_code": "2100",
+            "default_offset_code": "6000",
+            "positive_purchases": true,
+            "rules": {"aws": "6020", "delta": "6030", "payment": "1000"},
+            "preview_digest": prev_inv["preview_digest"],
+        }),
+    ))
+    .unwrap();
+    assert_eq!(imp["count"], 3);
+
+    // 3) Re-previewing the SAME CSV with positive_purchases=false now flags opposite_direction_overlap!
+    let up2 = w.upload(csv, "amex-again.csv", "text/csv", "import");
+    let prev_opp = answer_of(&call_exactly(
+        &mut w,
+        "books.preview_bank_csv",
+        json!({
+            "upload_id": up2,
+            "bank_account_code": "2100",
+            "default_offset_code": "6000",
+            "positive_purchases": false,
+        }),
+    ))
+    .unwrap();
+    assert_eq!(prev_opp["ready_to_import"], false, "{prev_opp}");
+    assert_eq!(
+        prev_opp["rows"][0]["flags"][0]["code"],
+        "opposite_direction_overlap"
+    );
+}
+
+#[test]
+fn scenario_15_ambiguous_rule_tie_requires_override_or_skip() {
+    let (_books, mut w) = setup("s15-ambiguous-rule");
+    let csv = b"Date,Description,Amount\n2026-04-08,ACME CORP CLOUD,-50.00\n";
+    let up = w.upload(csv, "bank.csv", "text/csv", "import");
+    let rules = json!({"acme": "6020", "corp": "6030"});
+
+    let prev = answer_of(&call_exactly(
+        &mut w,
+        "books.preview_bank_csv",
+        json!({
+            "upload_id": up,
+            "bank_account_code": "1000",
+            "default_offset_code": "6000",
+            "rules": rules,
+        }),
+    ))
+    .unwrap();
+    assert_eq!(prev["ready_to_import"], false, "{prev}");
+    assert_eq!(prev["rows"][0]["category_source"], "ambiguous_rule");
+    assert_eq!(
+        prev["rows"][0]["competing_rules"].as_array().unwrap().len(),
+        2
+    );
+    assert_eq!(prev["rows"][0]["flags"][0]["code"], "ambiguous_rule");
+
+    // Bare action="import" WITHOUT offset_account_code still leaves ambiguous_rule unresolved!
+    let bare = json!([{"source_row": 2, "action": "import"}]);
+    let prev_bare = answer_of(&call_exactly(
+        &mut w,
+        "books.preview_bank_csv",
+        json!({
+            "upload_id": up,
+            "bank_account_code": "1000",
+            "default_offset_code": "6000",
+            "rules": rules,
+            "row_decisions": bare,
+        }),
+    ))
+    .unwrap();
+    assert_eq!(prev_bare["ready_to_import"], false, "{prev_bare}");
+
+    // Explicit offset_account_code resolves it cleanly.
+    let fixed = json!([{"source_row": 2, "action": "import", "offset_account_code": "6020"}]);
+    let prev_ok = answer_of(&call_exactly(
+        &mut w,
+        "books.preview_bank_csv",
+        json!({
+            "upload_id": up,
+            "bank_account_code": "1000",
+            "default_offset_code": "6000",
+            "rules": rules,
+            "row_decisions": fixed,
+        }),
+    ))
+    .unwrap();
+    assert_eq!(prev_ok["ready_to_import"], true, "{prev_ok}");
+    assert_eq!(prev_ok["rows"][0]["category_source"], "override");
+    let imp = answer_of(&w.call(
+        "books.import_bank_csv",
+        json!({
+            "upload_id": up,
+            "bank_account_code": "1000",
+            "default_offset_code": "6000",
+            "rules": rules,
+            "row_decisions": fixed,
+            "preview_digest": prev_ok["preview_digest"],
+        }),
+    ))
+    .unwrap();
+    assert_eq!(imp["imported"][0]["offset_account"], "6020");
+}
+
+#[test]
+fn scenario_16_closed_period_flagged_in_preview_skippable_or_rolled_back() {
+    let (books, mut w) = setup("s16-closed-period");
+    let p = answer_of(&w.call(
+        "books.create_period",
+        json!({"name": "2026-01", "start": "2026-01-01", "end": "2026-01-31"}),
+    ))
+    .unwrap();
+    let cp =
+        answer_of(&w.call("books.close_period", json!({"period_id": p["period_id"]}))).unwrap();
+    answer_of(&w.call(
+        "books.close_period",
+        json!({"period_id": p["period_id"], "confirmed": true, "preview": cp["preview"]}),
+    ))
+    .unwrap();
+
+    let csv = b"Date,Description,Amount\n\
+                2026-01-15,Closed Month Fee,-10.00\n\
+                2026-02-10,Open Month Coffee,-5.00\n";
+    let up = w.upload(csv, "mixed.csv", "text/csv", "import");
+
+    // Preview succeeds and flags row 2 as closed_period without failing the whole preview!
+    let prev = answer_of(&call_exactly(
+        &mut w,
+        "books.preview_bank_csv",
+        json!({
+            "upload_id": up,
+            "bank_account_code": "1000",
+            "default_offset_code": "6000",
+        }),
+    ))
+    .unwrap();
+    assert_eq!(prev["ready_to_import"], false, "{prev}");
+    assert_eq!(prev["rows"][0]["flags"][0]["code"], "closed_period");
+    assert!(
+        prev["rows"][0]["rehearsal_error"]
+            .as_str()
+            .unwrap()
+            .contains("closed")
+    );
+
+    // Attempting import without skipping refuses and writes nothing, keeping upload.
+    let before = books.journal_raw();
+    assert!(
+        answer_of(&w.call(
+            "books.import_bank_csv",
+            json!({
+                "upload_id": up,
+                "bank_account_code": "1000",
+                "default_offset_code": "6000",
+                "preview_digest": prev["preview_digest"],
+            }),
+        ))
+        .is_err()
+    );
+    assert_eq!(books.journal_raw(), before);
+
+    // Skipping the closed-period row lets the open-month row import cleanly!
+    let skip_closed = json!([{"source_row": 2, "action": "skip"}]);
+    let prev2 = answer_of(&call_exactly(
+        &mut w,
+        "books.preview_bank_csv",
+        json!({
+            "upload_id": up,
+            "bank_account_code": "1000",
+            "default_offset_code": "6000",
+            "row_decisions": skip_closed,
+        }),
+    ))
+    .unwrap();
+    assert_eq!(prev2["ready_to_import"], true, "{prev2}");
+    let imp = answer_of(&w.call(
+        "books.import_bank_csv",
+        json!({
+            "upload_id": up,
+            "bank_account_code": "1000",
+            "default_offset_code": "6000",
+            "row_decisions": skip_closed,
+            "preview_digest": prev2["preview_digest"],
+        }),
+    ))
+    .unwrap();
+    assert_eq!(imp["count"], 1);
+    assert_eq!(imp["skipped_rows"], json!([2]));
+    assert_eq!(imp["imported"][0]["date"], "2026-02-10");
+}
+
+#[test]
+fn scenario_17_stale_preview_digest_rejected_on_every_state_or_input_change() {
+    let (_books, mut w) = setup("s17-stale");
+    let csv = b"Date,Description,Amount\n2026-04-10,Coffee,-4.50\n";
+    let up = w.upload(csv, "bank.csv", "text/csv", "import");
+
+    // 1) Mapped/reviewed options WITHOUT preview_digest are refused with stale_preview.
+    let no_digest = answer_of(&w.call(
+        "books.import_bank_csv",
+        json!({
+            "upload_id": up,
+            "bank_account_code": "1000",
+            "default_offset_code": "6000",
+            "positive_purchases": false,
+        }),
+    ))
+    .unwrap_err();
+    assert!(no_digest.contains("stale_preview"), "{no_digest}");
+
+    let prev = answer_of(&call_exactly(
+        &mut w,
+        "books.preview_bank_csv",
+        json!({
+            "upload_id": up,
+            "bank_account_code": "1000",
+            "default_offset_code": "6000",
+        }),
+    ))
+    .unwrap();
+    let digest = prev["preview_digest"].as_str().unwrap().to_string();
+
+    // 2) Changing rules relative to preview is rejected as stale_preview.
+    let changed_rules = answer_of(&w.call(
+        "books.import_bank_csv",
+        json!({
+            "upload_id": up,
+            "bank_account_code": "1000",
+            "default_offset_code": "6000",
+            "rules": {"coffee": "6010"},
+            "preview_digest": digest,
+        }),
+    ))
+    .unwrap_err();
+    assert!(changed_rules.contains("stale_preview"), "{changed_rules}");
+
+    // 3) Changing upload bytes with old digest is rejected as stale_preview.
+    let up_other = w.upload(
+        b"Date,Description,Amount\n2026-04-10,Coffee,-4.51\n",
+        "bank2.csv",
+        "text/csv",
+        "import",
+    );
+    let changed_upload = answer_of(&w.call(
+        "books.import_bank_csv",
+        json!({
+            "upload_id": up_other,
+            "bank_account_code": "1000",
+            "default_offset_code": "6000",
+            "preview_digest": digest,
+        }),
+    ))
+    .unwrap_err();
+    assert!(changed_upload.contains("stale_preview"), "{changed_upload}");
+
+    // 4) Mutating the books (another draft written) invalidates the preview digest!
+    let _unrelated = draft_entry(
+        &mut w,
+        "2026-04-20",
+        "Unrelated rent",
+        "1000",
+        "credit",
+        "6000",
+        "900.00",
+    );
+    let stale_books = answer_of(&w.call(
+        "books.import_bank_csv",
+        json!({
+            "upload_id": up,
+            "bank_account_code": "1000",
+            "default_offset_code": "6000",
+            "preview_digest": digest,
+        }),
+    ))
+    .unwrap_err();
+    assert!(stale_books.contains("stale_preview"), "{stale_books}");
+}
+
+#[test]
+fn scenario_18_identical_reviewed_retry_is_idempotent_and_key_misuse_refused() {
+    let (books, mut w) = setup("s18-retry");
+    let csv = b"Date,Description,Amount\n2026-04-10,Coffee,-4.50\n2026-04-11,Deposit,100.00\n";
+    let up = w.upload(csv, "bank.csv", "text/csv", "import");
+
+    let prev = answer_of(&call_exactly(
+        &mut w,
+        "books.preview_bank_csv",
+        json!({
+            "upload_id": up,
+            "bank_account_code": "1000",
+            "default_offset_code": "6000",
+        }),
+    ))
+    .unwrap();
+    let import_args = json!({
+        "upload_id": up,
+        "bank_account_code": "1000",
+        "default_offset_code": "6000",
+        "preview_digest": prev["preview_digest"],
+        "request_key": "rk-bank-review-0001",
+    });
+
+    let first = answer_of(&call_exactly(
+        &mut w,
+        "books.import_bank_csv",
+        import_args.clone(),
+    ))
+    .unwrap();
+    assert_eq!(first["count"], 2);
+    let after_first = books.journal_raw();
+
+    // Exact retry with the SAME request_key returns the identical first answer and writes nothing.
+    let retry = answer_of(&call_exactly(&mut w, "books.import_bank_csv", import_args)).unwrap();
+    assert_eq!(retry, first);
+    assert_eq!(books.journal_raw(), after_first);
+
+    // Same request_key with DIFFERENT arguments is refused.
+    let misuse = answer_of(&call_exactly(
+        &mut w,
+        "books.import_bank_csv",
+        json!({
+            "upload_id": up,
+            "bank_account_code": "1000",
+            "default_offset_code": "6010",
+            "preview_digest": prev["preview_digest"],
+            "request_key": "rk-bank-review-0001",
+        }),
+    ))
+    .unwrap_err();
+    assert!(misuse.contains("already used"), "{misuse}");
+}
+
+#[test]
+fn scenario_19_legacy_unambiguous_import_and_attachment_linking_preserved() {
+    let (_books, mut w) = setup("s19-legacy");
+    let csv = b"Date,Description,Credit,Debit\n2026-04-01,Coffee,4.50,\n2026-04-02,Refund,,12.00\n";
+    let doc_up = w.upload(csv, "bank.csv", "text/csv", "document");
+    let src_id = answer_of(&w.call(
+        "books.file_document",
+        json!({"category": "import_source", "upload_id": doc_up}),
+    ))
+    .unwrap()["attachment_id"]
+        .as_u64()
+        .unwrap();
+
+    let up = w.upload(csv, "bank.csv", "text/csv", "import");
+    let imp = answer_of(&w.call(
+        "books.import_bank_csv",
+        json!({
+            "upload_id": up,
+            "bank_account_code": "1000",
+            "default_offset_code": "6000",
+            "source_attachment_id": src_id,
+        }),
+    ))
+    .unwrap();
+    assert_eq!(imp["count"], 2);
+    assert_eq!(imp["source_linked"], true);
+    assert_eq!(imp["money_in_total"], "12.00");
+    assert_eq!(imp["money_out_total"], "4.50");
+    assert_eq!(imp["net_total"], "7.50");
+}
+
+#[test]
+fn scenario_20_tin_protection_in_preview_extras_rules_and_override_refusal() {
+    let (books, mut w) = setup("s20-tin");
+    let csv = b"Date,Description,Amount,Memo\n\
+                2026-04-01,ACH 123-45-6789 payroll,-100.00,EIN 12-3456789\n";
+    let up = w.upload(csv, "tin.csv", "text/csv", "import");
+    let cols = json!({
+        "date": "Date",
+        "description": "Description",
+        "amount": "Amount",
+        "extra_columns": ["Memo"],
+    });
+    let rules = json!({"123-45-6789": "6020"});
+
+    let prev = answer_of(&call_exactly(
+        &mut w,
+        "books.preview_bank_csv",
+        json!({
+            "upload_id": up,
+            "bank_account_code": "1000",
+            "default_offset_code": "6000",
+            "columns": cols,
+            "rules": rules,
+        }),
+    ))
+    .unwrap();
+    let prev_text = serde_json::to_string(&prev).unwrap();
+    assert!(
+        !prev_text.contains("123-45-6789"),
+        "SSN leaked in preview: {prev_text}"
+    );
+    assert!(
+        !prev_text.contains("12-3456789"),
+        "EIN leaked in preview: {prev_text}"
+    );
+    assert_eq!(
+        prev["rows"][0]["offset_account"], "6020",
+        "rule must still match raw bank description"
+    );
+    assert_eq!(prev["masked_count"], 2);
+
+    // Caller-supplied description override holding a TIN MUST be refused by text_fields!
+    let tin_override = json!([{
+        "source_row": 2,
+        "action": "import",
+        "description": "Payroll 123-45-6789",
+    }]);
+    let err = answer_of(&w.call(
+        "books.import_bank_csv",
+        json!({
+            "upload_id": up,
+            "bank_account_code": "1000",
+            "default_offset_code": "6000",
+            "columns": cols,
+            "rules": rules,
+            "row_decisions": tin_override,
+            "preview_digest": prev["preview_digest"],
+        }),
+    ))
+    .unwrap_err();
+    assert!(err.contains("tax id"), "{err}");
+
+    // Clean reviewed import masks bank text and leaves zero TINs in journal.
+    let imp = answer_of(&w.call(
+        "books.import_bank_csv",
+        json!({
+            "upload_id": up,
+            "bank_account_code": "1000",
+            "default_offset_code": "6000",
+            "columns": cols,
+            "rules": rules,
+            "preview_digest": prev["preview_digest"],
+        }),
+    ))
+    .unwrap();
+    assert_eq!(imp["count"], 1);
+    let journal = String::from_utf8(books.journal_raw()).unwrap();
+    assert!(!journal.contains("123-45-6789"));
+    assert!(!journal.contains("12-3456789"));
+}
+
+#[test]
+fn scenario_21_invalid_row_decisions_blank_desc_self_offset_and_exact_rehearsal() {
+    let (_books, mut w) = setup("s21-validation");
+    let csv = b"Date,Description,Amount\n2026-04-01,,-10.00\n";
+    let up = w.upload(csv, "blank.csv", "text/csv", "import");
+
+    // Blank description + self-offset both flagged!
+    let prev = answer_of(&call_exactly(
+        &mut w,
+        "books.preview_bank_csv",
+        json!({
+            "upload_id": up,
+            "bank_account_code": "1000",
+            "default_offset_code": "1000",
+        }),
+    ))
+    .unwrap();
+    assert_eq!(prev["ready_to_import"], false, "{prev}");
+    let codes: Vec<&str> = prev["rows"][0]["flags"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["code"].as_str().unwrap())
+        .collect();
+    assert!(codes.contains(&"self_offset"), "{codes:?}");
+    assert!(codes.contains(&"blank_description"), "{codes:?}");
+
+    // Invalid source_row refused.
+    assert!(
+        answer_of(&call_exactly(
+            &mut w,
+            "books.preview_bank_csv",
+            json!({
+                "upload_id": up,
+                "bank_account_code": "1000",
+                "default_offset_code": "6000",
+                "row_decisions": [{"source_row": 99, "action": "skip"}],
+            }),
+        ))
+        .is_err()
+    );
+
+    // Skip combined with offset_account_code refused.
+    assert!(
+        answer_of(&call_exactly(
+            &mut w,
+            "books.preview_bank_csv",
+            json!({
+                "upload_id": up,
+                "bank_account_code": "1000",
+                "default_offset_code": "6000",
+                "row_decisions": [{"source_row": 2, "action": "skip", "offset_account_code": "6010"}],
+            }),
+        ))
+        .is_err()
+    );
+
+    // Resolving both with override account + description rehearses exact `"Bank import — ..."` written!
+    let fix = json!([{
+        "source_row": 2,
+        "action": "import",
+        "offset_account_code": "6010",
+        "description": "Cash withdrawal fee",
+    }]);
+    let prev2 = answer_of(&call_exactly(
+        &mut w,
+        "books.preview_bank_csv",
+        json!({
+            "upload_id": up,
+            "bank_account_code": "1000",
+            "default_offset_code": "1000",
+            "row_decisions": fix,
+        }),
+    ))
+    .unwrap();
+    assert_eq!(prev2["ready_to_import"], true, "{prev2}");
+    assert_eq!(
+        prev2["rows"][0]["entry_description"],
+        "Bank import — Cash withdrawal fee"
+    );
+
+    let imp = answer_of(&w.call(
+        "books.import_bank_csv",
+        json!({
+            "upload_id": up,
+            "bank_account_code": "1000",
+            "default_offset_code": "1000",
+            "row_decisions": fix,
+            "preview_digest": prev2["preview_digest"],
+        }),
+    ))
+    .unwrap();
+    let eid = imp["imported"][0]["entry_id"].as_u64().unwrap();
+    let entry = answer_of(&w.call("books.get_entry", json!({"entry_id": eid}))).unwrap();
+    assert_eq!(entry["description"], "Bank import — Cash withdrawal fee");
+}
+
+#[test]
+fn scenario_22_permissions_scopes_read_vs_write_tokens() {
+    let home = Home::new("s22-scopes");
+    let _server = Server::start(&home);
+    home.create("acme", "USD");
+
+    let read_tok = home.token_with("acme", "reader", &["books:read"]);
+    let mut reader = Wire::with_token(&home, "acme", Some(read_tok));
+    reader.initialize("reader");
+
+    let listed = reader.rpc("tools/list", json!({}));
+    let names: Vec<&str> = listed["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["name"].as_str().unwrap())
+        .collect();
+    assert!(
+        names.contains(&"books.preview_bank_csv"),
+        "books:read token must discover books.preview_bank_csv"
+    );
+    assert!(
+        !names.contains(&"books.import_bank_csv"),
+        "books:read token must not discover books.import_bank_csv"
+    );
+
+    // Calling books.import_bank_csv with read-only token is refused for scope.
+    let err = answer_of(&call_exactly(
+        &mut reader,
+        "books.import_bank_csv",
+        json!({
+            "upload_id": "up_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "bank_account_code": "1000",
+            "default_offset_code": "6000",
+            "request_key": "rk-scope-test-0001",
+        }),
+    ))
+    .unwrap_err();
+    assert!(
+        err.to_lowercase().contains("scope") || err.to_lowercase().contains("books:write"),
+        "{err}"
+    );
+}

@@ -1794,3 +1794,23 @@ fn guard_the_source_is_this_very_file_filed_as_an_import_source() {
     assert_eq!(out["count"], 1);
     assert_eq!(out["source_linked"], true);
 }
+
+#[test]
+fn physical_lines_limit_a_skip_to_one_purchase_in_a_cr_only_statement() {
+    let (books, mut w) = setup("separate-rows");
+    let mut args = standard_csv(
+        &mut w,
+        b"Date,Description,Amount\r2026-03-01,Paper,-10.00\r2026-03-01,Ink,-40.00\r",
+    );
+    let before = books.journal_raw();
+    let p = preview(&mut w, &args);
+    assert_eq!(p["rows"][0]["source_row"], 2);
+    assert_eq!(p["rows"][1]["source_row"], 3);
+    args["row_decisions"] = json!([{"source_row":2,"action":"skip"}]);
+    let p = preview(&mut w, &args);
+    assert_eq!(p["summary"]["source_money_out_total"], "50.00");
+    assert_eq!(p["summary"]["money_out_total"], "40.00");
+    assert_eq!(books.journal_raw(), before);
+    let result = reviewed(&mut w, &args).unwrap();
+    assert_eq!(result["money_out_total"], "40.00");
+}

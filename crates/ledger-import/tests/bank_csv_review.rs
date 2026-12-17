@@ -400,3 +400,41 @@ fn scenario_09_exact_totals_refuse_overflow_without_panicking() {
     assert_eq!(exact.money_out, dec("100.02"));
     assert_eq!(exact.net, dec("0.00"));
 }
+
+#[test]
+fn physical_lines_are_distinct_even_in_cr_only_files() {
+    // One blank line, a quoted multiline description, a zero, then the
+    // second nonzero bank row. A row decision must never name both.
+    for end in ["\n", "\r\n", "\r"] {
+        let csv = [
+            "Date,Description,Amount",
+            "",
+            "2026-02-01,\"Cafe",
+            "visit\",-5.00",
+            "2026-02-02,Balance,0.00",
+            "2026-02-03,Store 000-00-0000,-7.00",
+            "",
+        ]
+        .join(end);
+        let got = parse_bank_csv_mapped(&csv, &BankCsvOptions::default()).unwrap();
+        assert_eq!(
+            got.rows.iter().map(|r| r.source_row).collect::<Vec<_>>(),
+            [3, 6],
+            "{end:?}"
+        );
+        assert_eq!(got.skipped_zero_rows, [5]);
+        let old = ledger_import::parse_bank_csv_masked(&csv, None).unwrap();
+        assert_eq!(old.masked[0].line, 6);
+        let chart = [
+            "code,name,type,parent_code",
+            "",
+            "1000,Bank,asset,",
+            "2100,Due 000-00-0000,liability,",
+        ]
+        .join(end);
+        let msg = ledger_import::parse_chart_csv(&chart)
+            .unwrap_err()
+            .to_string();
+        assert!(msg.contains("name cell of row 4"), "{msg}");
+    }
+}

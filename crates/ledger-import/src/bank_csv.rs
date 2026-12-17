@@ -197,6 +197,7 @@ fn parse_rows(
         .from_reader(text.as_bytes());
     let mut rows: Vec<(u64, String, String, Decimal)> = Vec::new();
     let mut seen_row = false;
+    let mut line_of = crate::record_lines(text);
     for (idx, record) in reader.records().enumerate() {
         let record = record.map_err(|e| BankCsvError::Csv(e.to_string()))?;
         let fields: Vec<&str> = record.iter().collect();
@@ -208,7 +209,7 @@ fn parse_rows(
         if first && fields[0].eq_ignore_ascii_case("date") {
             continue; // a header row
         }
-        let line = crate::line_of(text, &record, idx + 1);
+        let line = line_of(&record, idx + 1);
         let amount = match fields.len() {
             3 => signed(fields[2])?,
             4 => split(line, fields[2], fields[3])?,

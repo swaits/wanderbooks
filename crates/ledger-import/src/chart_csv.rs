@@ -88,6 +88,7 @@ pub fn parse_chart_csv(text: &str) -> Result<Vec<ChartRow>, ChartCsvError> {
     let mut out = Vec::new();
     let mut width = 4;
     let mut header_seen = false;
+    let mut line_of = crate::record_lines(text);
     for (idx, record) in reader.records().enumerate() {
         let record = record.map_err(|e| ChartCsvError::Csv(e.to_string()))?;
         let fields: Vec<&str> = record.iter().collect();
@@ -121,7 +122,7 @@ pub fn parse_chart_csv(text: &str) -> Result<Vec<ChartRow>, ChartCsvError> {
         // in any cell is refused, naming the row and the column; the name
         // is read as strictly as an account name is (any run of nine
         // digits).
-        let line = crate::line_of(text, &record, idx + 1);
+        let line = line_of(&record, idx + 1);
         let columns = ["code", "name", "type", "parent_code", "tax_category"];
         for (n, value) in fields.iter().enumerate() {
             let looks = if n == 1 {

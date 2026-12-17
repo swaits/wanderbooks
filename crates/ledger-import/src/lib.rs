@@ -30,21 +30,35 @@ pub mod templates;
 pub mod workpaper;
 pub mod xlsx;
 
-/// The line of `text` (the first is 1) a CSV record starts on, counted from
-/// its byte offset: the csv reader reports a record's position from where
-/// it began looking, before it skipped any blank lines, and a row is named
-/// by the line a person sees it on.
-pub(crate) fn line_of(text: &str, record: &csv::StringRecord, fallback: usize) -> u64 {
-    record.position().map_or(fallback as u64, |p| {
-        let bytes = text.as_bytes();
-        let mut at = usize::try_from(p.byte())
-            .unwrap_or(usize::MAX)
+/// Physical line numbers for records in file order. The CSV reader
+/// reports where it began looking, before skipping any empty lines.
+/// Count each byte at most once, treating CRLF as one line break.
+/// A bank review decision refers to this number, so even a CR-only
+/// export must give each transaction a different number.
+pub(crate) fn record_lines(text: &str) -> impl FnMut(&csv::StringRecord, usize) -> u64 + '_ {
+    let bytes = text.as_bytes();
+    let mut counted = 0;
+    let mut line = 1;
+    move |record, fallback| {
+        let Some(position) = record.position() else {
+            return fallback as u64;
+        };
+        let mut start = usize::try_from(position.byte())
+            .unwrap_or(bytes.len())
             .min(bytes.len());
-        while bytes.get(at).is_some_and(|b| matches!(b, b'\n' | b'\r')) {
-            at += 1;
+        while matches!(bytes.get(start), Some(b'\n' | b'\r')) {
+            start += 1;
         }
-        bytes[..at].iter().filter(|b| **b == b'\n').count() as u64 + 1
-    })
+        while counted < start {
+            match bytes[counted] {
+                b'\r' => line += 1,
+                b'\n' if counted == 0 || bytes[counted - 1] != b'\r' => line += 1,
+                _ => (),
+            }
+            counted += 1;
+        }
+        line
+    }
 }
 
 pub use asset_register::{asset_register_pdf, asset_register_xlsx};

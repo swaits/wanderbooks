@@ -273,13 +273,14 @@ pub fn parse_bank_csv_mapped(
         .from_reader(text.as_bytes());
 
     let mut non_blank: Vec<(u64, Vec<String>)> = Vec::new();
+    let mut line_of = crate::record_lines(text);
     for (idx, record) in reader.records().enumerate() {
         let record = record.map_err(|e| BankCsvError::Csv(e.to_string()))?;
         let fields: Vec<String> = record.iter().map(str::to_string).collect();
         if fields.iter().all(|f| f.is_empty()) {
             continue;
         }
-        let line = crate::line_of(text, &record, idx + 1);
+        let line = line_of(&record, idx + 1);
         non_blank.push((line, fields));
     }
 

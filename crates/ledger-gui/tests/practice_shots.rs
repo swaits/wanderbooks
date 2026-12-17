@@ -89,7 +89,13 @@ mod offscreen {
         });
         cx.update_entity(&view, |app, cx| {
             if practice {
-                app.mark_practice(dir);
+                app.mark_practice(
+                    dir,
+                    ledger_store::Snapshot::load(dir)
+                        .unwrap()
+                        .books_id()
+                        .unwrap(),
+                );
             }
             app.set_mode(if dark { Mode::Dark } else { Mode::Light }, cx);
         });
@@ -115,7 +121,8 @@ mod offscreen {
             .prefix("ledger-gui-practice-shots-")
             .tempdir()
             .expect("tempdir");
-        let dir = tmp.path().join("books-data");
+        std::fs::write(tmp.path().join(ledger_store::root::MARKER_FILE), b"").unwrap();
+        let dir = tmp.path().join("books").join("practice-20260318");
         std::fs::create_dir_all(&dir).unwrap();
         drop(ledger_store::Store::create(&dir, ledger_core::Currency::USD).unwrap());
         let platform = gpui_platform::current_platform(true);

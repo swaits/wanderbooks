@@ -160,6 +160,13 @@ fn open_only(
     (view, cx)
 }
 
+fn identity(dir: &Path) -> String {
+    ledger_store::Snapshot::load(dir)
+        .unwrap()
+        .books_id()
+        .unwrap()
+}
+
 /// Every file under `dir` with its bytes.
 fn files(dir: &Path) -> Vec<(PathBuf, Vec<u8>)> {
     let mut out = Vec::new();
@@ -220,12 +227,12 @@ fn first_run_makes_a_marked_practice_company_and_the_guide_only_prepares_request
 
     // The guide is there, and the company is marked by the app, not by name.
     let dir = root.join("books").join("practice-20260318");
-    assert!(view.read_with(cx, |a, _| a.is_practice(&dir)));
+    assert!(view.read_with(cx, |a, _| a.is_practice(&dir, Some(&identity(&dir)))));
     assert!(cx.debug_bounds("practice-guide").is_some());
     let said = labels(cx);
     assert!(
         said.iter()
-            .any(|l| l.contains("reaches just") && l.contains("practice-20260318")),
+            .any(|l| l.contains("Check this name") && l.contains("practice-20260318")),
         "scope is stated with the company: {said:?}"
     );
     assert!(
@@ -264,7 +271,7 @@ fn a_book_is_practice_only_when_the_app_made_it_so(cx: &mut TestAppContext) {
     let fake = Fake::new(&root, FirstRun::default());
     let dir = root.join("books").join("practice-20260101");
     let (view, cx) = open_only(cx, fake.clone(), dir.clone());
-    assert!(!view.read_with(cx, |a, _| a.is_practice(&dir)));
+    assert!(!view.read_with(cx, |a, _| a.is_practice(&dir, Some(&identity(&dir)))));
     assert!(cx.debug_bounds("practice-guide").is_none());
     assert!(cx.debug_bounds("practice-scope").is_none());
     assert!(fake.asked().is_empty());
@@ -294,7 +301,7 @@ fn the_guide_fits_four_widths_in_both_schemes(cx: &mut TestAppContext) {
     let fake = Fake::new(&root, FirstRun::default());
     let dir = root.join("books").join("practice-20260318");
     let (view, cx) = open_only(cx, fake, dir.clone());
-    view.update(cx, |a, _| a.mark_practice(&dir));
+    view.update(cx, |a, _| a.mark_practice(&dir, identity(&dir)));
     for dark in [false, true] {
         view.update(cx, |a, cx| {
             a.set_mode(if dark { Mode::Dark } else { Mode::Light }, cx)
@@ -327,4 +334,130 @@ fn the_guide_fits_four_widths_in_both_schemes(cx: &mut TestAppContext) {
             }
         }
     }
+}
+
+#[gpui::test]
+fn replacing_a_practice_company_at_the_same_path_cannot_mark_the_new_book(cx: &mut TestAppContext) {
+    let (_temp, root) = root(&["practice-20260318"]);
+    let dir = root.join("books").join("practice-20260318");
+    let (view, cx) = open_only(cx, Fake::new(&root, FirstRun::default()), dir.clone());
+    view.update(cx, |a, _| a.mark_practice(&dir, identity(&dir)));
+    assert!(view.read_with(cx, |a, _| a.is_practice(&dir, Some(&identity(&dir)))));
+    std::fs::rename(&dir, root.join("retired")).unwrap();
+    drop(ledger_store::Store::create(&dir, ledger_core::Currency::USD).unwrap());
+    assert!(!view.read_with(cx, |a, _| a.is_practice(&dir, Some(&identity(&dir)))));
+}
+
+#[gpui::test]
+fn a_failed_create_cannot_claim_someone_elses_company(cx: &mut TestAppContext) {
+    let (_tmp, root) = root(&["practice-20260318"]);
+    // Another creator acquired our short name between listing and submission.
+    let first = FirstRun {
+        root: true,
+        passphrase_set: true,
+        books: vec![],
+    };
+    let fake = Fake::new(
+        &root,
+        FirstRun {
+            books: vec!["practice-20260318".into()],
+            ..first.clone()
+        },
+    );
+    let dir = root.join("books").join("practice-20260318");
+    let before = files(&dir);
+    let (view, cx) = cx.add_window_view(move |_, cx| {
+        WbApp::new_with(
+            Launch::FirstRun {
+                root: Some(root),
+                today: chrono::NaiveDate::from_ymd_opt(2026, 3, 18),
+                state: first,
+            },
+            Some(fake),
+            Arc::new(|| {}),
+            cx,
+        )
+    });
+    cx.simulate_resize(size(px(1440.0), px(1400.0)));
+    cx.run_until_parked();
+    click(cx, "welcome-make-practice");
+    settle(&view, cx, |a| !a.welcome().unwrap().busy());
+    assert!(view.read_with(cx, |a, _| matches!(a.welcome().unwrap().said, Some(Err(_)))));
+    assert!(!view.read_with(cx, |a, _| a.is_practice(&dir, Some(&identity(&dir)))));
+    assert!(cx.debug_bounds("welcome-connect-claude").is_none());
+    assert!(cx.debug_bounds("welcome-open").is_none());
+    click(cx, "welcome-make-practice");
+    settle(&view, cx, |a| !a.welcome().unwrap().busy());
+    click(cx, "welcome-own-assistant");
+    click(cx, "welcome-open");
+    settle(&view, cx, |a| a.tab().is_some_and(|t| t.books.is_some()));
+    assert!(view.read_with(cx, |a, _| {
+        a.first_connect_done()
+            && a.tab()
+                .unwrap()
+                .source
+                .data_dir
+                .ends_with("practice-20260318-2")
+    }));
+    assert!(cx.debug_bounds("practice-guide").is_some());
+    assert_eq!(before, files(&dir));
+}
+
+#[gpui::test]
+fn practice_connect_and_open_stay_on_the_created_book_with_a_concurrent_company(
+    cx: &mut TestAppContext,
+) {
+    let (_dir, root) = root(&["acme"]);
+    let first = FirstRun {
+        root: true,
+        passphrase_set: true,
+        books: vec![],
+    };
+    let fake = Fake::new(
+        &root,
+        FirstRun {
+            books: vec!["acme".into()],
+            ..first.clone()
+        },
+    );
+    let owner: Arc<dyn Owner> = fake.clone();
+    let (view, cx) = cx.add_window_view(move |_, cx| {
+        WbApp::new_with(
+            Launch::FirstRun {
+                root: Some(root),
+                today: chrono::NaiveDate::from_ymd_opt(2026, 3, 18),
+                state: first,
+            },
+            Some(owner),
+            Arc::new(|| {}),
+            cx,
+        )
+    });
+    cx.simulate_resize(size(px(1440.0), px(1400.0)));
+    cx.run_until_parked();
+    click(cx, "welcome-make-practice");
+    settle(&view, cx, |a| !a.welcome().unwrap().busy());
+    click(cx, "welcome-connect-codex");
+    settle(&view, cx, |a| !a.welcome().unwrap().busy());
+    assert_eq!(
+        fake.asked(),
+        vec![
+            "new practice-20260318 USD",
+            "connect Codex practice-20260318"
+        ]
+    );
+    click(cx, "welcome-open");
+    settle(&view, cx, |a| a.tab().is_some_and(|t| t.books.is_some()));
+    assert!(view.read_with(cx, |a, _| {
+        a.tab()
+            .unwrap()
+            .source
+            .data_dir
+            .ends_with("practice-20260318")
+    }));
+    assert!(cx.debug_bounds("practice-guide").is_some());
+    assert!(
+        view.read_with(cx, |a, _| a.first_connect_done()),
+        "setup already offered an assistant"
+    );
 }

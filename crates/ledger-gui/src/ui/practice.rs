@@ -5,12 +5,12 @@
 //! clipboard), for the person to read and send.
 //!
 //! ```text
-//! GOAL: a first-time person sees what to do next, and that the assistant
-//!       reaches only this practice company.
+//! GOAL: a first-time person sees what to do next, and which company
+//!       to use for the exercise.
 //! SOURCE: crate::practice (INVARIANTS 1, 3, 4, 5).
 //! INVARIANTS:
 //!   1. Drawn only for a company the practice mark names.
-//!   2. The marks are derived from the books ([`Step::done`]).
+//!   2. The marks are derived from the books ([`practice::next`]).
 //!   3. A row's height does not depend on its mark or button label: the
 //!      row wraps, it never clips.
 //! ```
@@ -33,7 +33,7 @@ pub fn card(pc: &PageCx<'_>, cx: &mut Context<WbApp>) -> AnyElement {
     let next = practice::next(b);
     let copied = pc.state.overview.practice_copied;
     let rows = Step::ALL.into_iter().enumerate().map(|(i, s)| {
-        let done = s.done(b);
+        let done = next.is_none_or(|step| s < step);
         let current = next == Some(s);
         let (mark, color) = if done {
             (icon::CHECK_CIRCLE.to_string(), p.positive)
@@ -118,6 +118,12 @@ pub fn card(pc: &PageCx<'_>, cx: &mut Context<WbApp>) -> AnyElement {
         )
         .child({
             let scope = practice::scope_line(&pc.book_label());
+            let how = if pc.dock_active {
+                "Review each request in the assistant panel, then send it."
+            } else {
+                "Copy each request and paste it into the assistant connected to this book."
+            };
+            let scope = format!("{scope} {how}");
             div()
                 .id("practice-scope")
                 .debug_selector(|| "practice-scope".to_string())

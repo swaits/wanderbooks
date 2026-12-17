@@ -64,10 +64,12 @@ Backups need nothing installed: choose a backup folder in Wanderbooks
 ## After it is installed
 
 1. Explore **Juniper Studio** to inspect sample receipts and reports.
-   To try your own example, choose **Set it up** for your first books, or
-   **Books → New books…** if another company is already open.
-2. Use a distinctive short name such as `studio-practice` and choose the
-   currency. You can add the legal company name later. The currency is fixed.
+   To try your own example, choose **Set it up** for your first books.
+2. If offered, choose **Start with a practice company**. This creates
+   separate USD books with a name such as `practice-20261216`. If you
+   already have a company or use an older build, choose **Books → New
+   books…** or **Make the books** instead. Give the sample company a
+   distinctive short name and choose its permanent currency.
 3. Open the practice company's **Books → Connect an assistant…**. Choose a
    supported assistant and follow its steps. Desktop previews support a
    subset of connections. Check the release notes for your version.

@@ -72,8 +72,9 @@ oracles, never ship what they haven't demonstrated.
    Read the notes for the version you download. **Use sample data only in
    the preview.** See the [installation guide](docs/install.md) for each platform.
 2. Explore Juniper Studio to see transactions, receipts and reports. To try
-   writing an entry, create separate test books with a distinctive short name
-   such as `studio-practice`. Choose their currency carefully. It is permanent.
+   writing an entry, choose **Start with a practice company** if offered.
+   Otherwise create separate test books and give them a distinctive short
+   name such as `studio-practice`. The currency is permanent.
 3. Open **Books → Connect an assistant…** in that company. Check the
    company name and short name before sending a request. Ask the assistant
    to show the accounts and amounts and wait for your approval before posting.

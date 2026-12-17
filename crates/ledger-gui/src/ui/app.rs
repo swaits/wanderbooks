@@ -898,37 +898,14 @@ impl WbApp {
         self.dock_height
     }
 
-    /// Whether the company in `data_dir` is a practice company: this app
-    /// made it as one and recorded that (crate::practice INVARIANT 1).
-    pub fn is_practice(&self, data_dir: &std::path::Path) -> bool {
-        self.kept
-            .get(&crate::practice::mark_key(data_dir))
-            .as_deref()
-            == Some(crate::practice::MARK)
+    /// A new book can reuse a folder, but cannot inherit its practice guide.
+    pub fn is_practice(&self, dir: &std::path::Path, books_id: Option<&str>) -> bool {
+        books_id.is_some() && self.kept.get(&crate::practice::mark_key(dir)).as_deref() == books_id
     }
 
-    /// Record the practice company the first-run page made, the moment it
-    /// exists, so that a close before it is opened loses nothing.
-    fn mark_practice_made(&mut self) {
-        let Some(w) = self.welcome.as_ref() else {
-            return;
-        };
-        let Some(id) = w.practice.clone().filter(|id| w.state.books.contains(id)) else {
-            return;
-        };
-        let Ok(dir) = crate::book_in_root(w.root.as_deref(), Some(&id)) else {
-            return;
-        };
-        self.mark_practice(&dir);
-    }
-
-    /// Record that the company in `data_dir` is a practice company: only
-    /// for one this app made as one (crate::practice INVARIANT 1).
-    pub fn mark_practice(&mut self, data_dir: &std::path::Path) {
-        self.kept.set(
-            &crate::practice::mark_key(data_dir),
-            crate::practice::MARK.into(),
-        );
+    /// The first-run page records the new book's random identity once.
+    pub fn mark_practice(&mut self, dir: &std::path::Path, books_id: String) {
+        self.kept.set(&crate::practice::mark_key(dir), books_id);
         if let Err(e) = self.kept.save() {
             eprintln!("wanderbooks: the preferences could not be written: {e}");
         }
@@ -941,8 +918,10 @@ impl WbApp {
         let owner = self.owner.clone();
         if let Some(w) = self.welcome.as_mut() {
             any |= w.poll(owner.as_ref());
+            if let Some((dir, uid)) = w.created_practice.take() {
+                self.mark_practice(&dir, uid);
+            }
         }
-        self.mark_practice_made();
         for t in &mut self.tabs {
             any |= t.pump();
             if let Some(b) = &t.books
@@ -1104,6 +1083,7 @@ impl WbApp {
             return;
         };
         let (root, today) = (w.root.clone(), w.today);
+        let chose_assistant = w.agent_later || w.agents.iter().any(|(_, r)| r.is_ok());
         match crate::book_in_root(root.as_deref(), Some(id)) {
             Ok(data_dir) => {
                 if !self.serving.is_on() {
@@ -1115,6 +1095,11 @@ impl WbApp {
                     self.root = Some(r.path().to_path_buf());
                     self.writes_open_list = true;
                     self.remember_names_from_kept();
+                }
+                // The person already chose a connection or explicitly
+                // deferred it. Stay on Overview when the first roster lands.
+                if chose_assistant {
+                    self.kept.set(crate::app::FIRST_CONNECT_KEY, "1".into());
                 }
                 self.open(Source { data_dir, today }, cx);
                 self.welcome = None;
@@ -1636,7 +1621,10 @@ impl WbApp {
                     .dock
                     .as_ref()
                     .is_some_and(|d| d.read(cx).accepts_prompts_for(book.as_deref())),
-                practice: self.is_practice(&t.source.data_dir),
+                practice: self.is_practice(
+                    &t.source.data_dir,
+                    ledger_store::calls::books_id_of(&b.journal).as_deref(),
+                ),
             };
             let pg = page::render(&pc, cx);
             let ask = self.ask_header(&pc, cx);

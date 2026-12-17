@@ -32,7 +32,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 
-type Done = (Result<Vec<String>, String>, FirstRun);
+type PracticeMark = (PathBuf, String);
+type Done = (Result<Vec<String>, String>, FirstRun, Option<PracticeMark>);
 
 /// The first-run page's state.
 pub struct WelcomeUi {
@@ -48,9 +49,11 @@ pub struct WelcomeUi {
     pub pass_later: bool,
     pub agents: Vec<(Agent, Result<Vec<String>, String>)>,
     pub agent_later: bool,
-    /// The id of the practice company this page is making or has made and
-    /// not yet marked (crate::practice INVARIANT 1).
-    pub practice: Option<String>,
+    /// The company chosen in this setup. A refresh can include other
+    /// companies created concurrently and must never change the target.
+    target: Option<String>,
+    practice: bool,
+    pub(super) created_practice: Option<PracticeMark>,
     job: Option<(String, Option<Agent>, Receiver<Done>)>,
     pub said: Option<Result<Vec<String>, String>>,
 }
@@ -102,6 +105,11 @@ impl WelcomeUi {
                 .placeholder("the same again")
         });
         WelcomeUi {
+            target: state
+                .books
+                .first()
+                .filter(|_| state.books.len() == 1)
+                .cloned(),
             state,
             root,
             today,
@@ -112,7 +120,8 @@ impl WelcomeUi {
             pass_later: false,
             agents: Vec::new(),
             agent_later: false,
-            practice: None,
+            practice: false,
+            created_practice: None,
             job: None,
             said: None,
         }
@@ -120,12 +129,23 @@ impl WelcomeUi {
 
     /// The step asked for now.
     pub fn now(&self) -> usize {
-        current_step(
+        let step = current_step(
             &self.state,
             self.pass_later,
             self.agents.iter().any(|(_, r)| r.is_ok()),
             self.agent_later,
-        )
+        );
+        if step > 3 && self.selected().is_none() {
+            3
+        } else {
+            step
+        }
+    }
+
+    fn selected(&self) -> Option<&String> {
+        self.target
+            .as_ref()
+            .filter(|id| self.state.books.contains(id))
     }
 
     /// Whether a step is under way.
@@ -143,11 +163,25 @@ impl WelcomeUi {
     ) {
         let (tx, rx) = channel();
         let o = owner.clone();
+        let creating = self
+            .target
+            .clone()
+            .filter(|_| self.practice && self.selected().is_none());
+        let root = self.root.clone();
         std::thread::spawn(move || {
             let _wake = CallWake(wake);
             let tx = tx;
             let done = work(o.as_ref());
-            let _ = tx.send((done, o.first_run()));
+            // Read the identity once on the setup thread, only after our
+            // own successful creation. A failed race must never mark the
+            // company that happened to win the name.
+            let mark = creating.and_then(|id| {
+                done.as_ref().ok()?;
+                let dir = crate::book_in_root(root.as_deref(), Some(&id)).ok()?;
+                let uid = ledger_store::Snapshot::load(&dir).ok()?.books_id()?;
+                Some((dir, uid))
+            });
+            let _ = tx.send((done, o.first_run(), mark));
         });
         self.job = Some((what.to_string(), agent, rx));
         self.said = None;
@@ -160,26 +194,26 @@ impl WelcomeUi {
         };
         let agent = *agent;
         match rx.try_recv() {
-            Ok((done, state)) => {
+            Ok((done, state, mark)) => {
+                if self.selected().is_none() && (done.is_err() || self.practice && mark.is_none()) {
+                    self.target = None;
+                    self.practice = false;
+                }
+                self.created_practice = mark;
                 self.job = None;
                 self.state = state;
                 if let Some(agent) = agent {
                     self.agents.retain(|(a, _)| *a != agent);
                     self.agents.push((agent, done.clone()));
                 }
-                if done.is_err()
-                    && !self
-                        .state
-                        .books
-                        .iter()
-                        .any(|b| Some(b) == self.practice.as_ref())
-                {
-                    self.practice = None;
-                }
                 self.said = Some(done);
                 true
             }
             Err(TryRecvError::Disconnected) => {
+                if self.selected().is_none() {
+                    self.target = None;
+                    self.practice = false;
+                }
                 self.job = None;
                 self.said = Some(Err(
                     "it ended without an answer: look again at what exists, and try again".into(),
@@ -220,21 +254,24 @@ pub fn act(app: &mut WbApp, step: Step, cx: &mut Context<WbApp>) {
                 }
             }
             Step::PassphraseLater => w.pass_later = true,
-            Step::MakeBooks if w.state.root && w.state.books.is_empty() => {
+            Step::MakeBooks if w.state.root && w.selected().is_none() => {
                 let id = w.id.read(cx).text().trim().to_string();
                 let cur = w.currency.read(cx).text().trim().to_string();
                 if !id.is_empty() && !cur.is_empty() {
+                    w.target = Some(id.clone());
+                    w.practice = false;
                     w.run("Making the books", None, &owner, wake, move |o| {
                         make_books(o, &id, &cur)
                     });
                 }
             }
-            Step::MakePractice if w.state.root && w.state.books.is_empty() => {
+            Step::MakePractice if w.state.root && w.selected().is_none() => {
                 // Its id is made here, never typed or matched by name, and
                 // is never one that exists (crate::practice INVARIANT 2).
                 let today = w.today.unwrap_or_else(|| chrono::Local::now().date_naive());
                 let id = crate::practice::fresh_id(&w.state.books, today);
-                w.practice = Some(id.clone());
+                w.target = Some(id.clone());
+                w.practice = true;
                 w.run(
                     "Making the practice company",
                     None,
@@ -244,14 +281,14 @@ pub fn act(app: &mut WbApp, step: Step, cx: &mut Context<WbApp>) {
                 );
             }
             Step::Connect(agent) => {
-                if let Some(b) = w.state.books.first().cloned() {
+                if let Some(b) = w.selected().cloned() {
                     w.run("Connecting", Some(agent), &owner, wake, move |o| {
                         connect_agent(o, agent, &b)
                     });
                 }
             }
             Step::OwnAssistant => w.agent_later = true,
-            Step::Open => open = w.state.books.first().cloned(),
+            Step::Open => open = w.selected().cloned(),
             _ => {}
         }
     }
@@ -370,7 +407,7 @@ pub fn page(w: &WelcomeUi, p: &Palette, cx: &mut Context<WbApp>) -> AnyElement {
     let st = &w.state;
     let busy = w.busy();
     let now = w.now();
-    let have_books = !st.books.is_empty();
+    let have_books = w.selected().is_some();
 
     let step1 = card(
         1,
@@ -474,8 +511,8 @@ pub fn page(w: &WelcomeUi, p: &Palette, cx: &mut Context<WbApp>) -> AnyElement {
         have_books,
         st.root && now == 3,
         p,
-        if have_books {
-            vec![text(format!("Made: {}.", st.books.join(", ")), p)]
+        if let Some(selected) = w.selected() {
+            vec![text(format!("Set up and connect to {selected}."), p)]
         } else {
             let ok = !w.id.read(cx).text().trim().is_empty()
                 && !w.currency.read(cx).text().trim().is_empty();
@@ -517,7 +554,7 @@ pub fn page(w: &WelcomeUi, p: &Palette, cx: &mut Context<WbApp>) -> AnyElement {
     );
 
     let mut b4 = vec![text(
-        "An assistant (Claude Code or Codex) records your transactions, checks receipts and answers questions. This connects it; the app also has a panel along the bottom of its window that runs it for you. You never need either: any assistant you run yourself can reach the same books.",
+        "Connect Claude Code or Codex to this company. You can use the panel at the bottom of the window, or connect another compatible assistant yourself. Check the company before sending a request.",
         p,
     )];
     for (agent, result) in &w.agents {
@@ -577,7 +614,7 @@ pub fn page(w: &WelcomeUi, p: &Palette, cx: &mut Context<WbApp>) -> AnyElement {
     let open = have_books.then(|| {
         row(vec![go(
             "welcome-open",
-            if w.practice.is_some() {
+            if w.practice {
                 format!("{} Open the practice company", icon::BOOK_OPEN)
             } else {
                 format!("{} Open the books", icon::BOOK_OPEN)

@@ -325,7 +325,7 @@ fn list(pc: &PageCx<'_>, selected: Option<u64>, width: f32, cx: &mut Context<WbA
             (
                 icon::LIST_BULLETS,
                 "No entries yet",
-                "Nothing has been recorded in this company. Your assistant records entries; you review them here.",
+                "Your assistant can draft an entry. Review it here.",
             )
         } else {
             (

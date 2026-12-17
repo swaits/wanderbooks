@@ -348,7 +348,7 @@ fn attention(pc: &PageCx<'_>, state: &State, cx: &mut Context<WbApp>) -> impl In
         // A company with nothing recorded has nothing to be clear about.
         let fresh = b.entries.is_empty();
         let msg = if fresh {
-            "Nothing to check yet: no entries have been recorded in this company."
+            "Nothing to check yet"
         } else {
             "All clear: nothing is missing or overdue."
         };
@@ -366,7 +366,14 @@ fn attention(pc: &PageCx<'_>, state: &State, cx: &mut Context<WbApp>) -> impl In
                 } else {
                     kit::icon(icon::CHECK_CIRCLE, 18.0, p.positive)
                 })
-                .child(div().text_size(px(13.5)).text_color(p.muted).child(msg)),
+                .child(
+                    div()
+                        .min_w(px(0.0))
+                        .flex_1()
+                        .text_size(px(13.5))
+                        .text_color(p.muted)
+                        .child(msg),
+                ),
         )
     } else {
         body.children(b.attention.iter().take(shown).enumerate().map(|(i, a)| {

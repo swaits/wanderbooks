@@ -16,10 +16,10 @@
 //!      descriptions, totals, flags, and digests match what import executes.
 //!   3. Rehearsal validates the exact entry description written to the store
 //!      (`"Bank import — {description}"`).
-//!   4. Reviewed imports (those passing `preview_digest`, `columns`,
-//!      `positive_purchases`, or `row_decisions`) require a matching
-//!      recomputed `preview_digest`. Every import requires zero unresolved flags;
-//!      unambiguous legacy 3/4-column calls keep working unchanged.
+//!   4. Paged statements and calls with `columns`, `positive_purchases`,
+//!      `row_decisions` or `preview_digest` require the matching digest.
+//!      Every import requires zero unresolved flags. Unambiguous legacy
+//!      3/4-column calls still work directly for at most one page.
 //!   5. Legitimate duplicates are never silently discarded: repeated rows or
 //!      overlapping rows are flagged and kept when explicitly marked `import`.
 //!   6. A kept row that matches booked entries is resolved only by naming
@@ -1260,6 +1260,18 @@ fn page_preview(
     };
     let end = view.len().min(offset + PREVIEW_PAGE_ROWS);
     out.rows = view[offset..end].iter().map(|r| r.out.clone()).collect();
+    // Thousands of masked descriptions otherwise repeat the full
+    // statement's row index and its long explanation on every page.
+    if out.masked.len() > PREVIEW_PAGE_ROWS {
+        let visible: HashSet<_> = out.rows.iter().map(|r| r.source_row).collect();
+        let first = plan.rows.first().map(|r| r.out.source_row);
+        out.masked
+            .retain(|m| first.is_some_and(|line| m.row < line) || visible.contains(&m.row));
+        out.masked_note = Some(format!(
+            "The file has {} values that look like tax IDs, masked to the last four digits. This page lists masked cells for the headers and the rows shown.",
+            out.masked_count
+        ));
+    }
     let next_cursor = (end < view.len()).then(|| {
         format!(
             "{end}.{}.{}",
@@ -1333,7 +1345,7 @@ impl BooksServer {
     #[tool(
         name = "books.import_bank_csv",
         title = "Import a bank CSV as drafts",
-        description = "Import a bank or card CSV as one DRAFT entry per kept transaction, all or none: the bank/card account on one side, a categorized offset on the other. Give upload_id (books.begin_upload purpose import). First inspect books.preview_bank_csv and resolve every flag. All imports refuse unresolved flags. Send the same arguments and preview_digest, required with columns, positive_purchases or row_decisions. A preview applies only to the same book and unchanged journal. Bank descriptions holding tax-id shapes are masked to the last four digits. Details in books.handbook section files-in-out.",
+        description = "Import a bank or card CSV as one DRAFT entry per kept transaction, all or none: the bank/card account on one side, a categorized offset on the other. Give upload_id (books.begin_upload purpose import). First inspect books.preview_bank_csv and resolve every flag. All imports refuse unresolved flags. Send the same arguments and preview_digest, required for more than 25 transactions or with columns, positive_purchases or row_decisions. A preview applies only to the same book and unchanged journal. Bank descriptions holding tax-id shapes are masked to the last four digits. Details in books.handbook section files-in-out.",
         annotations(
             read_only_hint = false,
             destructive_hint = false,
@@ -1364,11 +1376,13 @@ impl BooksServer {
         };
         let plan = plan_bank_csv(&store, &csv, &req)?;
 
-        if reviewed_mode {
+        // A missing or null digest from the first page must never
+        // accidentally request a legacy import of the entire statement.
+        if reviewed_mode || plan.rows.len() > PREVIEW_PAGE_ROWS {
             match p.preview_digest.as_deref().map(str::trim) {
                 None | Some("") => {
                     return Err(stale_preview_err(
-                        "mapped or reviewed bank imports require preview_digest from books.preview_bank_csv: preview first, review the plan, then pass its preview_digest"
+                        "paged, mapped or reviewed bank imports require preview_digest from books.preview_bank_csv. Review every page and use the digest from the last unfiltered page"
                             .into(),
                     ));
                 }

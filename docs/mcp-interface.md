@@ -2532,7 +2532,9 @@ posting.
     Otherwise `rows` holds at most 25 rows, each keeping its file
     `source_row`, and `page` is `{ view: "all_rows"|"unresolved_only",
     matching_rows, returned_rows, next_cursor?, note }`. `summary`, `file_flags`,
-    `masked*` and `matching_note` always describe the whole file.
+    `masked_count` and `matching_note` always describe the whole file.
+    On a paged review with more than 25 masked cells, `masked` lists
+    headers and the rows shown. The note explains this limit.
     `unresolved_only: true` keeps every row with an unresolved blocking
     flag. `next_cursor` goes back as `cursor` with every other argument
     unchanged; it is stateless, sealed with a hash of the whole plan's digest,
@@ -2576,7 +2578,8 @@ posting.
   the exact `"Bank import — ..."` descriptions written before consuming the
   upload. Standard unambiguous 3- or 4-column legacy calls (without
   `columns`, `positive_purchases`, `row_decisions`, or `preview_digest`)
-  keep working directly. All calls refuse unresolved flags. Changing the
+  work directly up to 25 nonzero transactions. A larger file always
+  requires the last unfiltered page's digest. All calls refuse unresolved flags. Changing the
   book, journal head, upload, mapping, rules or decisions invalidates the
   preview with `stale_preview`. Preview again with `books.preview_bank_csv`.
   Passing `columns`, `positive_purchases`, `row_decisions` or `preview_digest`

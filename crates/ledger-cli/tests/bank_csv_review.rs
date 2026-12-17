@@ -2243,3 +2243,56 @@ fn paged_masked_values_stay_masked_on_every_page_and_in_next_steps() {
         "{last}"
     );
 }
+
+#[test]
+fn a_missing_digest_on_a_partial_preview_does_not_request_a_legacy_import() {
+    let (books, mut w) = setup("paged-direct");
+    let mut args = standard_csv(&mut w, big_csv(PAGE + 1).as_bytes());
+    let head = books.journal_raw();
+    let first = preview(&mut w, &args);
+    assert_eq!(first["ready_to_import"], false);
+    assert!(first["preview_digest"].is_null());
+    // An assistant copying the digest from an incomplete response
+    // should get back to review without consuming the statement.
+    for attempt in [args.clone(), with(&args, json!({"preview_digest": null}))] {
+        let msg = answer_of(&w.call("books.import_bank_csv", attempt)).unwrap_err();
+        assert!(
+            msg.contains("preview_digest") && msg.contains("books.preview_bank_csv"),
+            "{msg}"
+        );
+        assert_eq!(books.journal_raw(), head);
+    }
+    let last = page(&mut w, &with(&args, json!({"cursor":cursor(&first)}))).unwrap();
+    assert_eq!(last["ready_to_import"], true);
+    args["preview_digest"] = last["preview_digest"].clone();
+    let result = answer_of(&w.call("books.import_bank_csv", args)).unwrap();
+    assert_eq!(result["money_out_total"], "611.00");
+}
+
+#[test]
+fn masked_statements_keep_the_whole_count_and_the_current_pages_details() {
+    let (_books, mut w) = setup("paged-masks");
+    let csv = big_csv(55).replace("Vendor", "Vendor 000-00-0000");
+    let args = standard_csv(&mut w, csv.as_bytes());
+    let mut all = Vec::new();
+    let mut p = preview(&mut w, &args);
+    loop {
+        let text = serde_json::to_string(&p).unwrap();
+        assert!(!text.contains("000-00-0000"));
+        assert_eq!(p["masked_count"], 55);
+        let locations: Vec<_> = p["masked"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|m| m["row"].as_u64().unwrap())
+            .collect();
+        assert_eq!(locations, rows_of(&p));
+        assert!(p["masked_note"].as_str().unwrap().contains("page"));
+        all.extend(locations);
+        let Some(next) = p["page"]["next_cursor"].as_str() else {
+            break;
+        };
+        p = page(&mut w, &with(&args, json!({"cursor":next}))).unwrap();
+    }
+    assert_eq!(all, (2..=56).collect::<Vec<_>>());
+}

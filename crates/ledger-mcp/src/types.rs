@@ -1462,7 +1462,8 @@ pub struct ImportBankCsvParams {
     #[serde(default)]
     pub row_decisions: Vec<BankCsvRowDecisionIn>,
     /// The `preview_digest` returned by `books.preview_bank_csv`. Required
-    /// whenever `columns`, `positive_purchases`, or `row_decisions` is used;
+    /// for more than 25 nonzero rows or whenever `columns`,
+    /// `positive_purchases` or `row_decisions` is used. The digest is
     /// recomputed against the live books and upload to reject stale state or
     /// unresolved overlap/suspicion flags.
     #[serde(default)]
@@ -1701,7 +1702,8 @@ pub struct PreviewBankCsvOut {
     pub source_would_link: bool,
     /// Count of tax-id-shaped values masked in CSV descriptions/headers/extras.
     pub masked_count: usize,
-    /// Which CSV cells were masked, by 1-based file line.
+    /// Masked cells by file line. For more than 25 masked cells on
+    /// a paged review, lists headers and the current page only.
     pub masked: Vec<MaskedCellOut>,
     /// Plain-English note when `masked_count` > 0.
     #[serde(skip_serializing_if = "Option::is_none")]

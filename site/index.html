@@ -4,10 +4,10 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>wanderbooks — turn Claude or Codex into a full bookkeeping system, free</title>
-<meta name="description" content="wanderbooks is a free, open-source accounting engine for Claude Code and Codex. Connect it and the AI you already use becomes a complete bookkeeping system: receipts, statements, taxes, your CPA's package, in a folder you own. A free alternative to QuickBooks Online.">
+<meta name="description" content="Explore Wanderbooks, free open-source bookkeeping software for Mac, Windows and Linux. View entries and receipts on your computer. A connected assistant can draft transactions for review.">
 <link rel="canonical" href="https://wanderbooks.ai/">
 <meta property="og:title" content="wanderbooks — turn Claude or Codex into a full bookkeeping system, free">
-<meta property="og:description" content="Free and open source. Connect it to Claude Code or Codex and get a complete bookkeeping system in a folder you own. No subscription, no account.">
+<meta property="og:description" content="Free, open-source bookkeeping on your computer. Browse sample books without an account. Your assistant provider may charge separately.">
 <meta property="og:url" content="https://wanderbooks.ai/">
 <meta property="og:image" content="https://wanderbooks.ai/assets/overview.png">
 <meta name="twitter:card" content="summary_large_image">
@@ -47,13 +47,15 @@ nav a { color: var(--muted); margin-left: 22px; font-size: 15px; }
 h1 { font-size: clamp(38px, 6vw, 62px); line-height: 1.04; letter-spacing: -0.03em; margin: 0 0 20px; font-weight: 700; }
 .lede { font-size: clamp(18px, 2.2vw, 21px); color: var(--muted); margin: 0 0 30px; max-width: 720px; }
 .lede b { color: var(--text); font-weight: 600; }
+.download { display: inline-block; background: #4f46e5; color: white; padding: 11px 18px; font-size: 16px; font-weight: 600; border-radius: 10px; }
+.download:hover { background: #4338ca; text-decoration: none; }
 .install { background: var(--code-bg); color: var(--code-text); border-radius: 12px; padding: 16px 18px; display: flex; gap: 14px; align-items: flex-start; font: 500 14.5px/1.55 ui-monospace, "SF Mono", Menlo, Consolas, monospace; }
 .install code { flex: 1; min-width: 0; white-space: normal; overflow-wrap: anywhere; }
 .install .prompt { color: #8b93fa; user-select: none; }
 .copy { flex: none; background: #2a2b30; color: #ececee; border: 0; border-radius: 8px; padding: 7px 12px; font: 500 13px Inter, sans-serif; cursor: pointer; }
 .copy:hover { background: #3a3b42; }
-.note { color: var(--faint); font-size: 14px; margin-top: 12px; }
-.equation { display: grid; grid-template-columns: 1fr auto 1fr auto 1.3fr; gap: 12px; align-items: stretch; margin: 0 0 26px; }
+.note { color: var(--muted); font-size: 14px; margin-top: 12px; }
+.equation { display: grid; grid-template-columns: 1fr auto 1fr auto 1.3fr; gap: 12px; align-items: stretch; margin: 26px 0; }
 .equation .term { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 14px 16px; }
 .equation .term.result { border-color: var(--accent); background: var(--accent-soft); }
 .equation .t { font-weight: 600; font-size: 16px; line-height: 1.3; }
@@ -122,8 +124,11 @@ footer { padding: 72px 0 48px; color: var(--faint); font-size: 14px; display: fl
 @media (max-width: 860px) {
   .grid, .grid.two-col, .two { grid-template-columns: 1fr; }
   nav { display: none; }
-  table.vs td:first-child { width: auto; }
-  table.vs th, table.vs td { padding: 12px; }
+  table.vs { table-layout: fixed; overflow-wrap: anywhere; }
+  table.vs td:first-child { width: 27%; }
+  .duo { margin-inline: 0; }
+  .duo > *, .grid > *, .two > * { min-width: 0; overflow-wrap: anywhere; }
+  table.vs th, table.vs td { padding: clamp(6px, 2vw, 12px); }
 }
 </style>
 </head>
@@ -143,7 +148,9 @@ footer { padding: 72px 0 48px; color: var(--faint); font-size: 14px; display: fl
   <div class="hero">
     <div class="eyebrow">Free and open source</div>
     <h1>Turn Claude or Codex into a full bookkeeping system.</h1>
-    <p class="lede">wanderbooks is a <b>free</b> accounting engine your AI connects to. Plug it into <b>Claude Code or Codex</b>, the AI you already use, and you have complete double-entry books: it finds your receipts, records and categorizes everything, fixes mistakes the way an accountant would, and hands your CPA a clean package. <b>No subscription. No account. Nothing to buy.</b> Your books live in a folder you own.</p>
+    <p class="lede">Keep double-entry books on your computer. Ask your assistant to draft an expense, then check the accounts, amount and receipt in the read-only viewer. <b>Wanderbooks is free.</b> Your assistant provider may charge for a plan or usage.</p>
+    <a class="download" href="https://github.com/swaits/wanderbooks/releases">Get the desktop preview</a>
+    <p class="note">Mac, Windows and Linux · Use sample data only in the preview. Explore Juniper Studio without an account or an assistant.</p>
     <div class="equation">
       <div class="term"><div class="t">Claude Code or Codex</div><div class="d">the AI you already use</div></div>
       <div class="op">+</div>
@@ -151,12 +158,6 @@ footer { padding: 72px 0 48px; color: var(--faint); font-size: 14px; display: fl
       <div class="op">=</div>
       <div class="term result"><div class="t">A complete bookkeeping system</div><div class="d">books, receipts, statements, taxes, your CPA's package</div></div>
     </div>
-    <div class="install">
-      <span class="prompt">$</span>
-      <code id="cmd">curl -fsSL https://wanderbooks.ai/install.sh | sh -s -- yourcompany</code>
-      <button class="copy" id="copy">Copy</button>
-    </div>
-    <p class="note">One line installs everything, starts your books (a short name: lowercase letters, digits and hyphens), and connects Claude Code to them; then start Claude Code and say hello. Using Codex? Run <code class="inline">wanderbooks connect codex --book yourcompany</code> after. Linux and macOS; Windows via WSL2.</p>
   </div>
 
   <div class="shot hero-shot"><img src="assets/overview.png" alt="The wanderbooks viewer's overview: cash, what you owe, spending, revenue, runway, a cash chart, and what needs attention" width="1440" height="920"></div>
@@ -191,7 +192,7 @@ footer { padding: 72px 0 48px; color: var(--faint); font-size: 14px; display: fl
 
   <section id="ask">
     <h2>Just ask.</h2>
-    <p class="sub">Your bookkeeper is the AI you already use, working through an accounting engine that won't let it be wrong. Talk to it the way you'd talk to a good bookkeeper. It does the work, shows you the result, and waits for your OK before anything is posted.</p>
+    <p class="sub">Ask for a draft first. Check it against the receipt or statement before you approve a posting.</p>
     <div class="grid">
       <div class="card ask"><div class="say">Find the receipt for the $84.17 Apple charge in my email and record it.</div><p>Searches your inbox, files the receipt as a PDF, drafts the entry with the right accounts, and shows you the preview.</p></div>
       <div class="card ask"><div class="say">Here's last month's bank export. Categorize everything.</div><p>Imports the transactions as drafts, proposes an account for each from how you've booked them before, and asks about the ones it isn't sure of.</p></div>
@@ -208,17 +209,17 @@ footer { padding: 72px 0 48px; color: var(--faint); font-size: 14px; display: fl
 
   <section id="quickbooks">
     <h2>Why not QuickBooks Online?</h2>
-    <p class="sub">QuickBooks rents you access to your own financial history, raises the rent every year, and makes leaving painful. You still do the bookkeeping yourself, in forms. wanderbooks turns that around.</p>
+    <p class="sub">Wanderbooks keeps your records on your computer. Check how you import transactions, review receipts and share reports before moving your books.</p>
     <table class="vs">
       <tr><th></th><th>wanderbooks</th><th>QuickBooks Online</th></tr>
       <tr><td>Where your books live</td><td>A folder on your computer. Plain, documented files.</td><td>Intuit's servers. You get access while you pay.</td></tr>
-      <tr><td>What it costs</td><td>Nothing. Free and open source, forever. It runs on the Claude or ChatGPT plan you already have.</td><td>A monthly subscription per company, and the price keeps rising.</td></tr>
+      <tr><td>What it costs</td><td>Free, open-source software. Assistant costs depend on your provider and plan.</td><td><a href="https://quickbooks.intuit.com/pricing/">Subscription plans</a>.</td></tr>
       <tr><td>Who does the bookkeeping</td><td>An AI bookkeeper: receipts, entries, categories, fixes, closes.</td><td>You do, in screens and forms. Or you pay someone.</td></tr>
       <tr><td>Receipts</td><td>Required over a threshold you set, enforced on every entry, shown right beside it.</td><td>Optional attachments.</td></tr>
       <tr><td>Audit trail</td><td>Every change is a hash-chained event; nothing is ever edited or erased.</td><td>An audit log inside their app.</td></tr>
       <tr><td>Leaving</td><td>Your files are the books. Standard exports any time, including QuickBooks formats.</td><td>Export what you can, and hope.</td></tr>
     </table>
-    <p class="callout"><b>Can it really replace QuickBooks?</b> For most small businesses, yes. Here's exactly what you get, and what you don't (yet).</p>
+    <p class="callout"><b>Keep your bank account.</b> Wanderbooks records transactions and reconciles them with statements. It cannot hold funds, issue cards or move money.</p>
     <div class="grid two-col" style="margin-top:22px">
       <div class="card">
         <h3>What it does</h3>
@@ -233,11 +234,11 @@ footer { padding: 72px 0 48px; color: var(--faint); font-size: 14px; display: fl
       <div class="card">
         <h3>What it doesn't (yet)</h3>
         <ul class="crosses">
-          <li><b>Automatic bank feeds.</b> Hand it your bank's CSV export or statements; it does the rest.</li>
+          <li><b>Automatic bank feeds.</b> Download a CSV from your bank and ask your assistant to review it with you.</li>
           <li><b>Payroll processing.</b> It records payroll you run elsewhere (Gusto, ADP), taxes and all.</li>
           <li><b>Sending invoices and taking payments.</b> It tracks them; your payment processor collects.</li>
           <li><b>Logins for your team.</b> Others get a read-only copy (below) or their own session with the bookkeeper.</li>
-          <li><b>Point-and-click setup.</b> Today you run one command in a terminal. After that it's plain English.</li>
+          <li><b>Banking and transfers.</b> Record a payment here after you make it through your bank.</li>
         </ul>
       </div>
     </div>
@@ -253,7 +254,7 @@ footer { padding: 72px 0 48px; color: var(--faint); font-size: 14px; display: fl
           <li><b>Every receipt</b> behind the year's entries, indexed by entry, date, and amount.</li>
           <li><b>QuickBooks-compatible</b>: the journal as an IIF file that imports into QuickBooks Desktop, if that's where their workflow lives.</li>
           <li><b>The 1099 worksheet</b>, with W-9 status.</li>
-          <li><b>A live, read-only view</b> if they want to look around: share the books folder privately and they open it in the viewer. Nothing they do can change your books.</li>
+          <li><b>Control what you share.</b> Review the export with your accountant before sending it. Keep your private books folder and credentials to yourself.</li>
         </ul>
       </div>
       <div class="shot"><img src="assets/pnl.png" alt="A profit and loss statement in wanderbooks with interval columns and drill-down" width="1440" height="920"></div>
@@ -279,33 +280,42 @@ footer { padding: 72px 0 48px; color: var(--faint); font-size: 14px; display: fl
 
   <section id="trust">
     <h2>Built so you can trust it.</h2>
-    <p class="sub">An AI is keeping your books, so the books have to be impossible to quietly get wrong.</p>
+    <p class="sub">An entry can balance and still describe the wrong transaction. Check the company, amount and direction against the source document.</p>
     <div class="grid">
       <div class="card"><h3>The engine enforces accounting</h3><p>Every entry balances exactly; money is exact decimal, never floating point. Posted entries are permanent; corrections are reversing entries. The receipt rule is enforced by the server, not left to the AI's judgment.</p></div>
       <div class="card"><h3>A tamper-evident journal</h3><p>Every change is an event hash-chained to the one before. The database is checked against the journal table by table, and rebuilt if it ever drifts; every receipt is checked against its hash. The viewer shows you the result.</p></div>
-      <div class="card"><h3>You approve what matters</h3><p>The bookkeeper previews every posting before it happens and waits for you. The viewer can't change anything at all.</p></div>
+      <div class="card"><h3>Choose who can post</h3><p>Review drafts in the viewer. Your assistant needs permission to post to that company. Switching tabs leaves existing connections and their permissions in place.</p></div>
     </div>
   </section>
 
   <section id="install">
     <h2>Install</h2>
-    <p class="sub">The one line at the top does everything: installs Rust if you don't have it, builds wanderbooks, makes a private folder for your books, starts them, and connects Claude Code. Nothing needs administrator rights, and nothing keeps running in the background once you're done.</p>
+    <p class="sub">Choose your download on the <a href="https://github.com/swaits/wanderbooks/releases">desktop releases page</a> and follow the instructions for that version. Use sample data in the preview.</p>
     <div class="grid">
-      <div class="card"><h3>Linux</h3><p>Needs a C compiler and git (<code class="inline">build-essential</code> on Debian and Ubuntu). The installer tells you if anything's missing.</p></div>
-      <div class="card"><h3>macOS</h3><p>Needs Apple's command line tools: <code class="inline">xcode-select --install</code>. The install, your books, the viewer and connecting Claude Code or Codex work today.</p></div>
-      <div class="card"><h3>Windows</h3><p>Run it inside WSL2 (<code class="inline">wsl --install</code>, then Ubuntu). On Windows 11 the viewer opens as a normal window. Native Windows is on the way.</p></div>
+      <div class="card"><h3>macOS</h3><p>Open the universal disk image. Drag Wanderbooks into Applications, then launch it from there.</p></div>
+      <div class="card"><h3>Windows</h3><p>Open the x64 installer. When it finishes, choose Wanderbooks from Start.</p></div>
+      <div class="card"><h3>Linux</h3><p>Install the package for your distribution, or make the AppImage executable and open it.</p></div>
     </div>
-    <p class="note" style="margin-top:24px">Already installed? <code class="inline">wanderbooks books create another</code>, then <code class="inline">wanderbooks connect claude --book another</code>. <code class="inline">wanderbooks gui</code> opens the viewer; its Books menu backs up, restores, starts new books and closes them.</p>
+    <p>Explore Juniper Studio to see sample transactions. To try an entry of your own, set up separate practice books, choose a short name and currency, then open <b>Books → Connect an assistant…</b> in that company.</p>
+    <details><summary>Build from source on Linux or macOS</summary>
+    <p>Review the <a href="install.sh">installer</a> first. Replace <code class="inline">yourcompany</code> with a unique short name. This command installs Rust if needed, creates books and connects Claude Code.</p>
+    <div class="install">
+      <span class="prompt">$</span>
+      <code id="cmd">curl -fsSL https://wanderbooks.ai/install.sh | sh -s -- yourcompany</code>
+      <button class="copy" id="copy">Copy</button>
+    </div>
+    </details>
   </section>
 
   <section id="faq">
     <h2>Questions</h2>
-    <details><summary>What does it cost?</summary><p>Nothing. wanderbooks is free and open source (MIT or Apache-2.0), with no account and no subscription. The bookkeeper is the AI you already use: Claude Code (included with Claude Pro and Max, or on API credits) or Codex (included with ChatGPT plans, or on API credits). There's nothing else to buy.</p></details>
+    <details><summary>What does it cost?</summary><p>Wanderbooks has no subscription, account fee or per-company charge. You can view the demo for free. Your assistant provider sets the price of its own plan or usage.</p></details>
+    <details><summary>Does it replace my bank?</summary><p>No. Use your bank to send money, receive payments and get statements. Use Wanderbooks to record and reconcile that activity.</p></details>
     <details><summary>Wait, what's an MCP server?</summary><p>MCP is the standard way AI tools like Claude Code and Codex plug into other software. wanderbooks is an accounting engine that speaks it: your AI calls its tools to draft entries, attach receipts, and run reports, and the engine enforces the accounting rules. The one-line installer sets it up; you never have to touch it.</p></details>
-    <details><summary>Do I need to be technical?</summary><p>You need to paste one command into a terminal, once. After that you talk to your bookkeeper in plain English, in Claude Code or Codex, and look at your books in the viewer whenever you like.</p></details>
+    <details><summary>Do I need a terminal?</summary><p>You can install the desktop preview and explore the sample books with clicks. For bookkeeping, choose a supported assistant in the app. Its own setup may need an account or additional software.</p></details>
     <details><summary>How does it find my receipts?</summary><p>Give your AI access to your email (in Claude, an email connector like Gmail's or the Claude browser extension with your mail open) and ask. It searches for the vendor and amount, files one clean PDF per receipt, and attaches it to the entry. It asks before downloading anything, and it never types passwords or account numbers.</p></details>
-    <details><summary>Where's my data, and what does the AI see?</summary><p>Your books are files in a private folder on your computer: a journal and your receipts. They back themselves up to a folder you choose (another disk, or one your cloud drive keeps in sync), and you can protect that backup with a passphrase. Nothing is uploaded to wanderbooks; there is no wanderbooks server. What your bookkeeper reads to help you goes to your AI provider (Anthropic or OpenAI), like any other conversation with it.</p></details>
-    <details><summary>What if the AI gets something wrong?</summary><p>Every posting is previewed before it happens. If something slips through, it's corrected the way accountants do it, with a reversing entry, so the mistake and the fix are both on the record. The engine itself refuses anything that doesn't balance, anything without a required receipt, and anything in a closed period.</p></details>
+    <details><summary>Where are my books and what can an assistant see?</summary><p>The journal and receipts stay on your computer. Each company has its own assistant connections. Check the company and permissions before sharing a file. Data the assistant reads may go to its provider. Other access you grant to files or email is separate.</p></details>
+    <details><summary>What if the AI gets something wrong?</summary><p>Ask to review the draft and its receipt before posting. Correct a posted mistake with a reversing entry so both the original and correction remain visible.</p></details>
     <details><summary>Is this real accounting, or a spreadsheet with an AI on top?</summary><p>Real double-entry accounting, with the rules enforced in code: exact decimal money, balanced entries, immutable posting, closes, depreciation, accrual or cash basis. Its statements are tested against hand-computed numbers, golden files, and property tests.</p></details>
     <details><summary>Can I bring my history from QuickBooks or a spreadsheet?</summary><p>Yes. Export your chart of accounts, journal, and reports, and ask your bookkeeper to move you over. It rebuilds the history and compares every statement against the old system, to the cent, before calling it done. Keep the old system read-only until you've closed a month in wanderbooks.</p></details>
   </section>

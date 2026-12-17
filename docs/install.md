@@ -4,10 +4,16 @@ Choose your system's download on the [releases page](https://github.com/swaits/w
 For a desktop preview, follow the release notes to explore the sample company
 without entering real financial data or connecting an assistant.
 
-Wanderbooks keeps your books on your own computer. An assistant (Claude,
-ChatGPT, Codex and others) can reach them **only while Wanderbooks is open**,
-and only the companies you have open in its tabs. When you are finished,
-close the window: that quits Wanderbooks fully and closes your books.
+Wanderbooks is free and open source. You can view the demo without an
+account. Your assistant provider may charge separately for a subscription
+or usage. Wanderbooks records bank and card activity from your files.
+It cannot hold funds, pay a bill or transfer money.
+
+On the desktop, the viewer shows the books you open in tabs. A connected
+assistant reads and changes a company's records through MCP while that
+company is open, subject to its permissions. The viewer has no entry
+editor or posting controls. Closing the window closes the desktop server.
+A separately hosted server has its own lifetime.
 
 ## Windows
 
@@ -57,11 +63,25 @@ Backups need nothing installed: choose a backup folder in Wanderbooks
 
 ## After it is installed
 
-Open the **Assistants** page of a company. Pick the assistant you use: Claude
-Code and Codex have a button; **Claude desktop app** has a button that makes one
-extension file to open in Claude (Settings, Extensions, Advanced settings,
-Install Extension); web assistants have an address and the steps. Wanderbooks
-tells you in the window when a newer version is out.
+1. Explore **Juniper Studio** to inspect sample receipts and reports.
+   To try your own example, choose **Set it up** for your first books, or
+   **Books → New books…** if another company is already open.
+2. Use a distinctive short name such as `studio-practice` and choose the
+   currency. You can add the legal company name later. The currency is fixed.
+3. Open the practice company's **Books → Connect an assistant…**. Choose a
+   supported assistant and follow its steps. Desktop previews support a
+   subset of connections. Check the release notes for your version.
+4. Ask the assistant to tell you which company it can see. Check that
+   answer against the tab before giving it any files. Ask it to draft a
+   sample expense, attach a sample receipt and wait for you to review both.
+   After you approve, the assistant can post if you gave it that permission.
+   Use the viewer to check the entry and report.
+
+Switching tabs changes what you see. An assistant already connected to
+another company keeps its existing permissions. Review or revoke them on
+that company's **Assistants** page. Information the assistant reads may go
+to its provider. Computer-wide file access granted to an assistant is
+separate from its Wanderbooks permissions.
 
 `wanderbooks serve` (a server with no window, for another computer) is for
 people who run it themselves: see `deploy/README.md`.

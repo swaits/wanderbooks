@@ -1,9 +1,16 @@
 # wanderbooks
 
-Canonical double-entry bookkeeping, rebuilt from scratch. The engine is
-verified against oracles, parity is tracked automatically, and the primary
-interface is AI-first: you talk to an agent, the agent drives the books
-through MCP. Self-hosted, no rent.
+Wanderbooks keeps double-entry books on your computer. The **desktop viewer**
+lets you inspect entries, receipts and reports. A connected assistant uses
+MCP to import files, prepare drafts and post entries with the permissions
+you grant. The viewer is read-only for bookkeeping.
+
+**Cost.** The software is free and open source. You can explore the sample
+company without an account. Your assistant provider may charge for a plan
+or usage. Check its terms before connecting.
+
+**Banking.** Wanderbooks records transactions and reconciles them to your
+statements. It cannot open a bank account, hold funds or move money.
 
 ## What it is
 
@@ -16,7 +23,7 @@ through MCP. Self-hosted, no rent.
   append-only, hash-chained JSONL journal; SQLite is a disposable
   projection rebuilt from it; receipts live in a content-addressed blob
   store. Drafts are durable, corrupt projections self-heal.
-- **`ledger-mcp`** — the AI-first interface. 122 MCP tools (2026-10-28), served by the
+- **`ledger-mcp`** — the assistant interface. Its tools are served by the
   books server (`wanderbooks server`) on the data root's local sockets and
   reached through the agents' bridge (`wanderbooks mcp --book ID`): draft →
   preview → post workflow, server-side receipt
@@ -59,61 +66,36 @@ oracles, never ship what they haven't demonstrated.
   proved, are the spec. Where any other program disagrees, we work out
   from principles who is right.
 
-## Status
+## Try the desktop preview
 
-Parity is 12 of 12 against the spreadsheet workflow it replaced
-(`docs/capability-parity.md`); the books cut over on 2026-10-20 and the
-Sheet is frozen as of 2026-10-11. The remaining work, its order and its
-hand-off are `plan/served.md` section 8.0; the destination is one
-installed app for Mac, Windows and Linux (P11), then the hosted service
-the plan describes and does not build. Today the agent path runs on
-Linux, macOS and Windows from a source build: tokens live in a file under
-the private data root (D-63), the data root is `%LOCALAPPDATA%\wanderbooks`
-with an owner-only access list on Windows (P11c, D-62), and the books'
-local channels are named pipes there. Windows is not yet packaged: no
-installer, no signing (P11a).
+1. [Download Wanderbooks for macOS, Windows or Linux](https://github.com/swaits/wanderbooks/releases).
+   Read the notes for the version you download. **Use sample data only in
+   the preview.** See the [installation guide](docs/install.md) for each platform.
+2. Explore Juniper Studio to see transactions, receipts and reports. To try
+   writing an entry, create separate test books with a distinctive short name
+   such as `studio-practice`. Choose their currency carefully. It is permanent.
+3. Open **Books → Connect an assistant…** in that company. Check the
+   company name and short name before sending a request. Ask the assistant
+   to show the accounts and amounts and wait for your approval before posting.
+4. Inspect the draft and its receipt in the viewer. After approval, check
+   the posted entry and the change in the report.
 
-See [`plan/STATUS.md`](plan/STATUS.md) for where things stand and
-[`plan/roadmap.md`](plan/roadmap.md) for where it's going.
+Each company has its own ledger and assistant permissions. Switching tabs
+changes your view. It does not change the company an existing assistant
+session can reach. Review that company's connections before sharing access.
+A local assistant with other permissions on your computer can have access
+outside MCP. Information the assistant reads may go to its provider.
 
-## Quickstart
-
-```bash
-cargo test                         # whole suite
-cargo test -p ledger-gui --features gpui-tests  # the viewer, headless tests included
-cargo run -p ledger-gui -- --demo  # the viewer, on a demo company
-```
-New books, one command (installs Rust and wanderbooks if needed, makes the
-books' private folder, starts books called `acme` and lets Claude Code reach
-them; nothing needs sudo):
-
-```bash
-curl -fsSL https://wanderbooks.ai/install.sh | sh -s -- acme
-```
-
-(Linux and macOS. On Windows build from source: `cargo install --path crates/ledger-cli`, then the three commands below.)
-
-Already installed, three commands: `wanderbooks setup`, `wanderbooks books
-create acme`, `wanderbooks connect claude --book acme` (or `connect codex`).
-Then talk to the agent; `wanderbooks gui acme` shows the books, and its
-Books menu backs them up, restores, starts new books and closes them. With
-no terminal (the AppImage, a menu entry), opening the app with no books
-shows a first-run page that does the same three steps (the private folder,
-an owner passphrase, the first books) and connects an agent; a panel along
-the bottom of the window then runs Claude Code or Codex in the books' own
-folder, `~/Documents/Wanderbooks/<id>` (optional: any agent can use the
-books).
-
-Updating: an AppImage, or a `wanderbooks` you put somewhere yourself, brings
-itself to the newest release with `wanderbooks update` (it checks the
-download against our release key, keeps the version it replaces, and the
-open books restart onto the new one when idle); `wanderbooks rollback` goes
-back, unless a book has since moved to a newer journal format. A `.deb`,
-`.rpm` or AUR install is updated by its package manager and `update` says
-so. The Linux packages are built here with `just package-linux`
-(docs/packaging.md); none is published yet.
+See [the assistant interface](docs/mcp-interface.md) for the tool contracts,
+[project status](plan/STATUS.md) and [the roadmap](plan/roadmap.md).
 
 ## Developing
+
+From a source checkout, `cargo run -p ledger-gui -- --demo` opens the
+sample company. The command-line installer for Linux and macOS also
+configures Claude Code when given a book name. Inspect [install.sh](install.sh)
+before running it. See [the self-hosting guide](deploy/README.md) for
+running the server without a window.
 
 Every tool the recipes use (Rust, just, Kani, Lean, cargo-mutants,
 cargo-fuzz, Node for deploys) is pinned in `mise.toml`:

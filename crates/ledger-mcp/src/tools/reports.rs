@@ -943,7 +943,7 @@ impl BooksServer {
     #[tool(
         name = "books.export",
         title = "Export a report",
-        description = "Export a report as a file and hand it over (run the download it returns; never its bytes). Reports: profit_and_loss, balance_sheet, cash_flow, trial_balance, members_equity, tax_summary, general_ledger, general_journal, fixed_asset_register, ar_aging, ap_aging. Formats: pdf and xlsx for statements, xlsx/csv/json for every report, iif for the journal. Dates: start/end for period reports (omitted: the fiscal year to date), as_of for point-in-time reports (omitted: today). Each report's contents and the IIF limits are in books.handbook section files-in-out.",
+        description = "Export a report as a file and hand it over (run the download it returns; never its bytes). Reports: profit_and_loss, balance_sheet, cash_flow, trial_balance, members_equity, tax_summary, general_ledger, general_journal, fixed_asset_register, ar_aging, ap_aging, reimbursements. Formats: pdf and xlsx for statements, xlsx/csv/json for every report, iif for the journal. Dates: start/end for period reports (omitted: the fiscal year to date), as_of for point-in-time reports (omitted: today). Each report's contents and the IIF limits are in books.handbook section files-in-out.",
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn export(&self, params: Parameters<ExportParams>) -> Result<Json<ExportOut>, String> {
@@ -1008,9 +1008,10 @@ impl BooksServer {
             }
             "ar_aging" => self.export_aging(&format, true, p.as_of.as_deref())?,
             "ap_aging" => self.export_aging(&format, false, p.as_of.as_deref())?,
+            "reimbursements" => self.export_reimbursements(&format, p.as_of.as_deref())?,
             _ => {
                 return Err(format!(
-                    "bad report {:?}: expected general_journal, general_ledger, trial_balance, profit_and_loss, balance_sheet, cash_flow, members_equity, tax_summary, fixed_asset_register, ar_aging, or ap_aging",
+                    "bad report {:?}: expected general_journal, general_ledger, trial_balance, profit_and_loss, balance_sheet, cash_flow, members_equity, tax_summary, fixed_asset_register, ar_aging, ap_aging, or reimbursements",
                     p.report
                 ));
             }
@@ -1496,9 +1497,14 @@ impl BooksServer {
                 ledger_package::aging_statement(ledger, false, self.as_of(p.as_of.as_deref())?)
                     .map_err(|e| e.to_string())?
             }
+            "reimbursements" => ledger_package::reimbursements_statement(
+                ledger,
+                self.as_of(p.as_of.as_deref())?,
+                &self.settings().roles.cash,
+            )?,
             _ => {
                 return Err(format!(
-                    "bad report {report:?}: expected profit_and_loss, balance_sheet, cash_flow, trial_balance, members_equity, tax_summary, ar_aging, or ap_aging"
+                    "bad report {report:?}: expected profit_and_loss, balance_sheet, cash_flow, trial_balance, members_equity, tax_summary, ar_aging, ap_aging, or reimbursements"
                 ));
             }
         })
@@ -1544,6 +1550,22 @@ impl BooksServer {
             return serde_json::to_string_pretty(&rows).map_err(|e| e.to_string());
         }
         ledger_package::aging_csv(store.ledger(), invoices, as_of)
+    }
+
+    /// Reimbursements report as CSV or JSON (WB-ledger-15).
+    fn export_reimbursements(&self, format: &str, as_of: Option<&str>) -> Result<String, String> {
+        let as_of = self.as_of(as_of)?;
+        let store = self.lock()?;
+        let cash = &self.settings().roles.cash;
+        if format == "json" {
+            let report = store
+                .ledger()
+                .reimbursements_report(as_of, cash)
+                .map_err(|e| e.to_string())?;
+            let out = super::evidence::reimbursements_out_from(&report);
+            return serde_json::to_string_pretty(&out).map_err(|e| e.to_string());
+        }
+        ledger_package::reimbursements_csv(store.ledger(), as_of, cash)
     }
 
     /// Render a report to XLSX bytes via ledger-import.

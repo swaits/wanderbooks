@@ -353,9 +353,10 @@ pub struct Ledger {
     /// The facts recorded about each filed file ([`crate::evidence`],
     /// `attachment.annotated`), by attachment id.
     annotations: std::collections::BTreeMap<u64, crate::evidence::Annotation>,
-    /// What each entry settles (`entry.settles`, plan P6): the one record
-    /// a member-paid entry's "reimbursed" is derived from (IZ-18).
-    entry_settles: std::collections::BTreeMap<EntryId, Vec<EntryId>>,
+    /// What each entry settles (`entry.settles`, plan P6 / exact
+    /// reimbursement allocations): the one record a member-paid entry's
+    /// reimbursement state is derived from (IZ-18, WB-ledger-15).
+    entry_settles: std::collections::BTreeMap<EntryId, crate::reimbursements::EntrySettlement>,
     /// What posted the entries the ledger's other state doesn't say
     /// ([`crate::evidence::Origin`]): an asset's disposal, a payroll tax
     /// remittance. Read by [`crate::evidence::requirement`].
@@ -5822,7 +5823,7 @@ impl Ledger {
     /// `books.cash_accounts` when set, else (as `ledger-store`'s
     /// reconciliation reads them) the asset accounts whose names say they
     /// hold cash.
-    fn account_is_cash(&self, account: AccountId) -> bool {
+    pub(crate) fn account_is_cash(&self, account: AccountId) -> bool {
         let Some(a) = self.chart.get(account) else {
             return false;
         };
@@ -8768,20 +8769,59 @@ impl Ledger {
         crate::parties::replaying(|| self.annotate_attachment(annotation))
     }
 
+    pub(crate) fn is_active_ap_or_payroll_withholding(&self, account: AccountId) -> bool {
+        let assigned = crate::PAYROLL[2..]
+            .iter()
+            .chain([&crate::PAYABLES])
+            .any(|c| self.role_assignment(c) == Some(account));
+        assigned || self.doc_accounts.iter().any(|(a, _)| *a == account)
+    }
+
+    /// Whether `account` is an owner liability account (postable liability
+    /// where a `Role::Member` party is `creditor_of` it, or when no creditors
+    /// are configured, its name contains `"due to"` / `"owed to"`).
+    pub fn is_owner_liability_account(&self, account: AccountId) -> bool {
+        crate::reimbursements::is_owner_liability_account(self, account)
+    }
+
     /// The entries `entry` records settling (`entry.settles`, plan P6).
+    /// Returns the distinct settled expense IDs for both legacy ID-only links
+    /// and explicit reimbursement allocations.
     pub fn entry_settles(&self, entry: EntryId) -> &[EntryId] {
-        self.entry_settles.get(&entry).map_or(&[], Vec::as_slice)
+        self.entry_settles
+            .get(&entry)
+            .map_or(&[], |s| s.ids.as_slice())
+    }
+
+    /// The explicit reimbursement allocations recorded on `entry`, if any.
+    /// Returns `None` for entries with no settlement or legacy ID-only links.
+    pub fn entry_reimbursement_allocations(
+        &self,
+        entry: EntryId,
+    ) -> Option<&[crate::reimbursements::ReimbursementAllocation]> {
+        self.entry_settles
+            .get(&entry)
+            .and_then(|s| s.allocations.as_deref())
+    }
+
+    /// Whether `entry` carries legacy ID-only `entry.settles` links (no
+    /// explicit amounts).
+    pub fn entry_has_legacy_settles(&self, entry: EntryId) -> bool {
+        self.entry_settles
+            .get(&entry)
+            .is_some_and(crate::reimbursements::EntrySettlement::is_legacy)
     }
 
     /// Whether any entry records settling `entry`: the one way a
     /// member-paid entry reads as reimbursed (IZ-18: no FIFO guess).
     pub fn settles_entry(&self, entry: EntryId) -> bool {
-        self.entry_settles.values().any(|s| s.contains(&entry))
+        self.entry_settles.values().any(|s| s.ids.contains(&entry))
     }
 
-    /// Record which entries `entry` settles (a reimbursement naming what
-    /// it pays back, plan P6 step 5). INVARIANT 3: every entry exists,
-    /// none is `entry` itself, none is named twice.
+    /// Record which entries `entry` settles using legacy ID-only links
+    /// (plan P6 step 5). INVARIANT 3: every entry exists, none is `entry`
+    /// itself, none is named twice. Refuses to overwrite explicit
+    /// reimbursement allocations with legacy ID-only links.
     pub fn set_entry_settles(
         &mut self,
         entry: EntryId,
@@ -8789,6 +8829,16 @@ impl Ledger {
     ) -> Result<(), LedgerError> {
         if !self.entries.contains_key(&entry) {
             return Err(LedgerError::UnknownEntry(entry));
+        }
+        if !crate::parties::is_replaying()
+            && self
+                .entry_settles
+                .get(&entry)
+                .is_some_and(|s| s.allocations.is_some())
+        {
+            return Err(LedgerError::InvalidEvidence(format!(
+                "entry {entry} has explicit reimbursement allocations; update or clear them with allocations instead of legacy ID-only settles"
+            )));
         }
         let mut seen = std::collections::BTreeSet::new();
         for s in &settles {
@@ -8806,7 +8856,14 @@ impl Ledger {
                 )));
             }
         }
-        self.entry_settles.insert(entry, settles);
+        if settles.is_empty() {
+            self.entry_settles.remove(&entry);
+        } else {
+            self.entry_settles.insert(
+                entry,
+                crate::reimbursements::EntrySettlement::legacy(settles),
+            );
+        }
         Ok(())
     }
 
@@ -8817,7 +8874,67 @@ impl Ledger {
         entry: EntryId,
         settles: Vec<EntryId>,
     ) -> Result<(), LedgerError> {
-        self.set_entry_settles(entry, settles)
+        crate::parties::replaying(|| self.set_entry_settles(entry, settles))
+    }
+
+    /// Record explicit reimbursement allocations `(expense_id, account_id, amount)`
+    /// for a posted standing payment entry as of `as_of` (WB-ledger-15).
+    /// Metadata only (`record` step): changes no balance.
+    pub fn set_entry_reimbursement_allocations(
+        &mut self,
+        payment: EntryId,
+        allocations: Vec<crate::reimbursements::ReimbursementAllocation>,
+        as_of: NaiveDate,
+        options: crate::reimbursements::AllocationReplaceOptions,
+    ) -> Result<(), LedgerError> {
+        crate::reimbursements::check_set_allocations(self, payment, &allocations, as_of, &options)?;
+        if allocations.is_empty() {
+            self.entry_settles.remove(&payment);
+        } else {
+            self.entry_settles.insert(
+                payment,
+                crate::reimbursements::EntrySettlement::explicit(allocations),
+            );
+        }
+        Ok(())
+    }
+
+    /// [`Self::set_entry_reimbursement_allocations`] as journaled
+    /// (`entry.settles` with `allocations`), for rewind-safe replay only (BS-entry-4).
+    pub fn replay_set_entry_reimbursement_allocations(
+        &mut self,
+        payment: EntryId,
+        allocations: Vec<crate::reimbursements::ReimbursementAllocation>,
+    ) -> Result<(), LedgerError> {
+        crate::reimbursements::check_replay_allocations(self, payment, &allocations)?;
+        if allocations.is_empty() {
+            self.entry_settles.remove(&payment);
+        } else {
+            self.entry_settles.insert(
+                payment,
+                crate::reimbursements::EntrySettlement::explicit(allocations),
+            );
+        }
+        Ok(())
+    }
+
+    /// Derive the full reimbursement report as of `as_of` (WB-ledger-15).
+    pub fn reimbursements_report(
+        &self,
+        as_of: NaiveDate,
+        cash_codes: &[String],
+    ) -> Result<crate::reimbursements::ReimbursementReport, LedgerError> {
+        crate::reimbursements::reimbursements_report(self, as_of, cash_codes)
+    }
+
+    /// Standing member-paid expenses that are unlinked (`Unpaid`) or partially
+    /// repaid (`Partial`) as of `as_of`, grouped by owner liability account.
+    pub fn unlinked_or_partial_member_expenses(
+        &self,
+        as_of: NaiveDate,
+        cash_codes: &[String],
+    ) -> Result<std::collections::BTreeMap<AccountId, Vec<EntryId>>, LedgerError> {
+        crate::reimbursements::unlinked_or_partial_member_expenses(self, as_of, cash_codes)
     }
 
     /// Check a convention before it is journaled: its id, text and

@@ -18,6 +18,181 @@ fn date_of(text: &str) -> Result<NaiveDate, String> {
         .map_err(|_| format!("{text:?} isn't a date: give YYYY-MM-DD"))
 }
 
+fn parse_alloc_params(
+    params: &[ReimbursementAllocationParam],
+) -> Result<Vec<ledger_core::ReimbursementAllocation>, String> {
+    let mut out = Vec::with_capacity(params.len());
+    for a in params {
+        let amount = a.amount.trim().parse::<Decimal>().map_err(|_| {
+            format!(
+                "{:?} isn't an amount: give a decimal string like \"40.00\"",
+                a.amount
+            )
+        })?;
+        out.push(ledger_core::ReimbursementAllocation {
+            expense_id: a.expense_id,
+            account_id: a.account_id,
+            amount,
+        });
+    }
+    Ok(out)
+}
+
+pub(super) fn entry_allocations_out(
+    ledger: &ledger_core::Ledger,
+    entry_id: u64,
+) -> Vec<ReimbursementAllocationOut> {
+    ledger
+        .entry_reimbursement_allocations(entry_id)
+        .unwrap_or(&[])
+        .iter()
+        .map(|a| {
+            let (account_code, account_name) = match ledger.chart().get(a.account_id) {
+                Some(ac) => (ac.code.clone(), ac.name.clone()),
+                None => (String::new(), format!("(no account {})", a.account_id)),
+            };
+            ReimbursementAllocationOut {
+                expense_id: a.expense_id,
+                account_id: a.account_id,
+                account_code,
+                account_name,
+                amount: money(a.amount),
+            }
+        })
+        .collect()
+}
+
+pub(super) fn settlement_kind_out(ledger: &ledger_core::Ledger, entry_id: u64) -> Option<String> {
+    if ledger.entry_reimbursement_allocations(entry_id).is_some() {
+        Some("explicit".to_string())
+    } else if ledger.entry_has_legacy_settles(entry_id) {
+        Some("legacy".to_string())
+    } else {
+        None
+    }
+}
+
+fn payer_out(p: &ledger_core::PayerResolution) -> ReimbursementPayerOut {
+    match p {
+        ledger_core::PayerResolution::Known { party_id, name } => ReimbursementPayerOut {
+            status: "known".into(),
+            party_id: Some(*party_id),
+            name: Some(name.clone()),
+            candidates: Vec::new(),
+        },
+        ledger_core::PayerResolution::Ambiguous { candidates } => ReimbursementPayerOut {
+            status: "ambiguous".into(),
+            party_id: None,
+            name: None,
+            candidates: candidates
+                .iter()
+                .map(|c| ReimbursementPayerCandidateOut {
+                    party_id: c.party_id,
+                    name: c.name.clone(),
+                })
+                .collect(),
+        },
+        ledger_core::PayerResolution::Unknown => ReimbursementPayerOut {
+            status: "unknown".into(),
+            party_id: None,
+            name: None,
+            candidates: Vec::new(),
+        },
+    }
+}
+
+pub(super) fn reimbursements_out_from(
+    report: &ledger_core::ReimbursementReport,
+) -> ReimbursementsOut {
+    ReimbursementsOut {
+        as_of: report.as_of.to_string(),
+        currency: report.currency.code().to_string(),
+        accounts: report
+            .accounts
+            .iter()
+            .map(|a| ReimbursementAccountSummaryOut {
+                account_id: a.account_id,
+                account_code: a.account_code.clone(),
+                account_name: a.account_name.clone(),
+                ledger_balance: money(a.ledger_balance),
+                expense_count: a.expense_count,
+                unpaid_count: a.unpaid_count,
+                partial_count: a.partial_count,
+                paid_count: a.paid_count,
+                overpaid_count: a.overpaid_count,
+                legacy_linked_count: a.legacy_linked_count,
+                total_expenses: money(a.total_expenses),
+                known_paid: money(a.known_paid),
+                known_open: money(a.known_open),
+                known_excess: money(a.known_excess),
+                unknown_legacy_expense_total: money(a.unknown_legacy_expense_total),
+            })
+            .collect(),
+        expenses: report
+            .expenses
+            .iter()
+            .map(|e| ReimbursementExpenseRowOut {
+                expense_id: e.expense_id,
+                date: e.date.to_string(),
+                description: e.description.clone(),
+                account_id: e.account_id,
+                account_code: e.account_code.clone(),
+                account_name: e.account_name.clone(),
+                payer: payer_out(&e.payer),
+                expense_amount: money(e.expense_amount),
+                paid: e.paid.map(money),
+                open: e.open.map(money),
+                excess: e.excess.map(money),
+                status: e.status.as_str().to_string(),
+                payments: e
+                    .payments
+                    .iter()
+                    .map(|p| ReimbursementExpensePaymentOut {
+                        payment_id: p.payment_id,
+                        date: p.date.to_string(),
+                        description: p.description.clone(),
+                        amount: p.amount.map(money),
+                        legacy: p.legacy,
+                    })
+                    .collect(),
+            })
+            .collect(),
+        payments: report
+            .payments
+            .iter()
+            .map(|p| ReimbursementPaymentRowOut {
+                payment_id: p.payment_id,
+                date: p.date.to_string(),
+                description: p.description.clone(),
+                account_id: p.account_id,
+                account_code: p.account_code.clone(),
+                account_name: p.account_name.clone(),
+                payer: payer_out(&p.payer),
+                capacity: money(p.capacity),
+                allocated: p.allocated.map(money),
+                unallocated: p.unallocated.map(money),
+                non_standing_allocated: money(p.non_standing_allocated),
+                legacy: p.legacy,
+                legacy_expense_ids: p.legacy_expense_ids.clone(),
+                allocations: p
+                    .allocations
+                    .iter()
+                    .map(|a| ReimbursementPaymentAllocOut {
+                        expense_id: a.expense_id,
+                        amount: money(a.amount),
+                        expense_stands: a.expense_stands,
+                    })
+                    .collect(),
+            })
+            .collect(),
+        total_expenses: money(report.total_expenses),
+        known_paid: money(report.known_paid),
+        known_open: money(report.known_open),
+        known_excess: money(report.known_excess),
+        unknown_legacy_expense_total: money(report.unknown_legacy_expense_total),
+    }
+}
+
 #[tool_router(router = evidence_router, vis = "pub(super)")]
 impl BooksServer {
     /// ```text
@@ -179,7 +354,7 @@ impl BooksServer {
     #[tool(
         name = "books.set_entry_settles",
         title = "Record what a payment settles",
-        description = "Replace the list of entries this payment settles. First read the payment with books.get_entry and retain existing matches unless correcting them. Link only verified expenses. Empty clears the list. This changes no amounts. Linked expenses leave Needs attention.",
+        description = "Record exact reimbursement allocations ({expense_id, account_id, amount}) or legacy ID-only settles on a payment. Read the payment with books.get_entry first and retain existing matches unless passing expected_allocations or replace=true. Changes no balances. Fully settled expenses leave Needs attention; partial ones stay until paid in full.",
         annotations(
             read_only_hint = false,
             destructive_hint = false,
@@ -191,15 +366,159 @@ impl BooksServer {
         params: Parameters<SetEntrySettlesParams>,
     ) -> Result<Json<SetEntrySettlesOut>, String> {
         let p = params.0;
-        let mut store = self.lock()?;
-        store
-            .set_entry_settles(p.entry_id, &p.settles)
+        match (&p.settles, &p.allocations) {
+            (Some(_), Some(_)) => {
+                return Err("give either settles or allocations, not both".into());
+            }
+            (None, None) => {
+                return Err("give either allocations (recommended) or settles".into());
+            }
+            (Some(settles), None) => {
+                if p.expected_allocations.is_some() || p.replace.is_some() || p.as_of.is_some() {
+                    return Err(
+                        "expected_allocations, replace and as_of apply to allocations, not legacy settles"
+                            .into(),
+                    );
+                }
+                let mut store = self.lock()?;
+                store
+                    .set_entry_settles(p.entry_id, settles)
+                    .map_err(|e| e.to_string())?;
+                let ledger = store.ledger();
+                Ok(Json(SetEntrySettlesOut {
+                    ok: true,
+                    entry_id: p.entry_id,
+                    settles: ledger.entry_settles(p.entry_id).to_vec(),
+                    allocations: entry_allocations_out(ledger, p.entry_id),
+                    settlement_kind: settlement_kind_out(ledger, p.entry_id),
+                }))
+            }
+            (None, Some(alloc_params)) => {
+                let allocs = parse_alloc_params(alloc_params)?;
+                let expected_allocations = match &p.expected_allocations {
+                    Some(exp) => Some(parse_alloc_params(exp)?),
+                    None => None,
+                };
+                let as_of = self.as_of(p.as_of.as_deref())?;
+                let options = ledger_core::AllocationReplaceOptions {
+                    expected_allocations,
+                    replace: p.replace.unwrap_or(false),
+                };
+                let mut store = self.lock()?;
+                store
+                    .set_entry_reimbursement_allocations(p.entry_id, &allocs, as_of, &options)
+                    .map_err(|e| e.to_string())?;
+                let ledger = store.ledger();
+                Ok(Json(SetEntrySettlesOut {
+                    ok: true,
+                    entry_id: p.entry_id,
+                    settles: ledger.entry_settles(p.entry_id).to_vec(),
+                    allocations: entry_allocations_out(ledger, p.entry_id),
+                    settlement_kind: settlement_kind_out(ledger, p.entry_id),
+                }))
+            }
+        }
+    }
+
+    #[tool(
+        name = "books.reimbursements",
+        title = "Member reimbursement report",
+        description = described(
+            "Report member-paid expenses, explicit reimbursement allocations, exact paid/open/excess balances (unclamped), legacy ID-only links (paid unknown), and payer resolution from party/creditor accounting. Filter by account_id, status (all, open, unpaid, partial, paid, overpaid, legacy_linked), or payer. Export as CSV/XLSX/JSON with books.export report reimbursements.",
+            ledger_core::calendar::PeriodKind::AsOf
+        ),
+        annotations(read_only_hint = true, open_world_hint = false)
+    )]
+    async fn reimbursements(
+        &self,
+        params: Parameters<ReimbursementsParams>,
+    ) -> Result<Json<ReimbursementsOut>, String> {
+        let p = params.0;
+        let as_of = self.as_of(p.as_of.as_deref())?;
+        let status_filter = p.status.as_deref().unwrap_or("all").trim().to_lowercase();
+        if ![
+            "all",
+            "open",
+            "unpaid",
+            "partial",
+            "paid",
+            "overpaid",
+            "legacy_linked",
+        ]
+        .contains(&status_filter.as_str())
+        {
+            return Err(format!(
+                "bad status {:?}: expected all, open, unpaid, partial, paid, overpaid, or legacy_linked",
+                p.status.unwrap_or_default()
+            ));
+        }
+        let store = self.lock()?;
+        let payer_id = match p.payer.as_deref() {
+            Some(who) => Some(resolve_party(&store, who)?),
+            None => None,
+        };
+        let mut report = store
+            .ledger()
+            .reimbursements_report(as_of, &self.settings().roles.cash)
             .map_err(|e| e.to_string())?;
-        Ok(Json(SetEntrySettlesOut {
-            ok: true,
-            entry_id: p.entry_id,
-            settles: p.settles,
-        }))
+
+        if let Some(acct_id) = p.account_id {
+            report.accounts.retain(|a| a.account_id == acct_id);
+            report.expenses.retain(|e| e.account_id == acct_id);
+            report.payments.retain(|pay| pay.account_id == acct_id);
+        }
+        if let Some(pid) = payer_id {
+            report
+                .expenses
+                .retain(|e| e.payer.known_party_id() == Some(pid));
+            report
+                .payments
+                .retain(|pay| pay.payer.known_party_id() == Some(pid));
+        }
+        if status_filter != "all" {
+            report.expenses.retain(|e| match status_filter.as_str() {
+                "open" => matches!(
+                    e.status,
+                    ledger_core::ReimbursementStatus::Unpaid
+                        | ledger_core::ReimbursementStatus::Partial
+                ),
+                other => e.status.as_str() == other,
+            });
+        }
+
+        // Recompute filtered grand totals via proven kernel helpers.
+        let mut total_expenses = Decimal::ZERO;
+        let mut known_paid = Decimal::ZERO;
+        let mut known_open = Decimal::ZERO;
+        let mut known_excess = Decimal::ZERO;
+        let mut unknown_legacy = Decimal::ZERO;
+        for row in &report.expenses {
+            total_expenses =
+                ledger_core::money::add_exact(total_expenses, row.expense_amount, "total expenses")
+                    .map_err(|e| e.to_string())?;
+            if let (Some(paid), Some(open), Some(excess)) = (row.paid, row.open, row.excess) {
+                known_paid = ledger_core::money::add_exact(known_paid, paid, "known paid")
+                    .map_err(|e| e.to_string())?;
+                known_open = ledger_core::money::add_exact(known_open, open, "known open")
+                    .map_err(|e| e.to_string())?;
+                known_excess = ledger_core::money::add_exact(known_excess, excess, "known excess")
+                    .map_err(|e| e.to_string())?;
+            } else {
+                unknown_legacy = ledger_core::money::add_exact(
+                    unknown_legacy,
+                    row.expense_amount,
+                    "unknown legacy expense total",
+                )
+                .map_err(|e| e.to_string())?;
+            }
+        }
+        report.total_expenses = total_expenses;
+        report.known_paid = known_paid;
+        report.known_open = known_open;
+        report.known_excess = known_excess;
+        report.unknown_legacy_expense_total = unknown_legacy;
+
+        Ok(Json(reimbursements_out_from(&report)))
     }
 
     /// ```text

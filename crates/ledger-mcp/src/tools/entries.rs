@@ -632,6 +632,8 @@ impl BooksServer {
             },
             reversal_of: entry.reversal_of(),
             settles: store.ledger().entry_settles(p.entry_id).to_vec(),
+            allocations: super::evidence::entry_allocations_out(store.ledger(), p.entry_id),
+            settlement_kind: super::evidence::settlement_kind_out(store.ledger(), p.entry_id),
             lines,
             total: total.as_ref().ok().map(|t| money(*t)),
             total_error: total.err().map(|e| e.to_string()),

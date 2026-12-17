@@ -30,6 +30,7 @@ mod iif;
 mod invoice;
 mod k1_tax;
 mod package;
+mod reimbursements;
 mod reports;
 mod text;
 mod tins;
@@ -46,6 +47,7 @@ pub use iif::export_iif;
 pub use invoice::{draft_invoice_document, invoice_document, issued_invoice_document};
 pub use k1_tax::{open_text, tax_basis_csv};
 pub use package::{Package, PackageRequest, build_package, package_file_name};
+pub use reimbursements::{REIMBURSEMENTS_CSV_HEADER, reimbursements_csv, reimbursements_statement};
 pub use reports::{
     Settings, as_of_date, bs_statement, cash_flow_for, cash_flow_statement, member_capitals,
     pnl_statement, report_members, report_meta, statement_range, year_earnings,

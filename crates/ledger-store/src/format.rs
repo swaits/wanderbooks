@@ -70,6 +70,7 @@ pub const KNOWN_FEATURES: &[&str] = &[
     SOURCE_REVISIONS,
     AUDITS,
     CALL_TRANSACTIONS,
+    REIMBURSEMENT_ALLOCATIONS,
 ];
 
 /// Feature: `period.closed` closes to members with `"rounding":
@@ -276,6 +277,14 @@ pub const AUDITS: &str = "audits";
 /// were whole; it stops at the declaration instead (BS-format-1). The
 /// books also take no tool write until they declare it (D-89).
 pub const CALL_TRANSACTIONS: &str = "call_transactions";
+
+/// Feature: `reimbursement_allocations` (WB-ledger-15): `entry.settles`
+/// carrying explicit reimbursement allocations
+/// (`allocations: [{expense_id, account_id, amount}]`). An older version
+/// reads only `settles: [entry_id]` and would silently ignore explicit
+/// accounts and amounts, treating partial allocations as opaque legacy
+/// links; it stops at the declaration instead (BS-format-1).
+pub const REIMBURSEMENT_ALLOCATIONS: &str = "reimbursement_allocations";
 
 /// The line type that declares the journal format.
 pub const FORMAT_SET: &str = "journal.format_set";
@@ -1289,6 +1298,39 @@ mod tests {
         ));
         let up = older.upgrade().expect("waits for it");
         assert_eq!(up.adds(), vec!["the journal feature schedule_minor_unit"]);
+    }
+
+    #[test]
+    fn reimbursement_allocations_is_its_own_feature() {
+        assert!(KNOWN_FEATURES.contains(&REIMBURSEMENT_ALLOCATIONS));
+        let before: Vec<&str> = KNOWN_FEATURES
+            .iter()
+            .copied()
+            .filter(|f| *f != REIMBURSEMENT_ALLOCATIONS)
+            .collect();
+        let l = line(
+            FORMAT_SET,
+            json!({"format": 2, "features": [ATTACHMENT_TEXT, REIMBURSEMENT_ALLOCATIONS]}),
+        );
+        match declared_knowing(&l, &before) {
+            Err(StoreError::NewerJournal { need, .. }) => {
+                assert_eq!(need, "journal features reimbursement_allocations")
+            }
+            other => panic!("expected NewerJournal, got {other:?}"),
+        }
+        let older = JournalFormat {
+            format: 2,
+            features: before.iter().map(|f| f.to_string()).collect(),
+        };
+        assert!(matches!(
+            older.require_feature(REIMBURSEMENT_ALLOCATIONS),
+            Err(StoreError::FormatUpgradePending { .. })
+        ));
+        let up = older.upgrade().expect("waits for it");
+        assert_eq!(
+            up.adds(),
+            vec!["the journal feature reimbursement_allocations"]
+        );
     }
 
     /// This version's format: the newest it reads, every feature it

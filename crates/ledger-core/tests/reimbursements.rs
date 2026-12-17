@@ -1,0 +1,1278 @@
+//! Exact reimbursement accounting tests (WB-ledger-15).
+//!
+//! Covers partial settlement, later payoff, account/payer/capacity/expense
+//! refusals, reversal reopening, reinstatement overpayment without clamping,
+//! splits, stale link replacement guards, legacy ID-only preservation,
+//! payer resolution without guessing, and replay/balance invariance.
+
+use chrono::NaiveDate;
+use ledger_core::{
+    AccountId, AccountType, AllocationReplaceOptions, Currency, EntryId, Ledger, LedgerError,
+    Money, PayerResolution, ReimbursementAllocation, ReimbursementStatus, Role, Side,
+    reports::snapshot,
+};
+use rust_decimal::Decimal;
+use std::str::FromStr;
+
+fn d(y: i32, m: u32, day: u32) -> NaiveDate {
+    NaiveDate::from_ymd_opt(y, m, day).unwrap()
+}
+
+fn dec(s: &str) -> Decimal {
+    Decimal::from_str(s).unwrap()
+}
+
+fn usd(s: &str) -> Money {
+    Money::new(dec(s), Currency::USD)
+}
+
+fn post(
+    l: &mut Ledger,
+    date: NaiveDate,
+    desc: &str,
+    lines: &[(AccountId, Side, Money)],
+) -> EntryId {
+    let e = l.create_entry(date, desc);
+    for (acct, side, amt) in lines {
+        l.add_line(e, *acct, *side, *amt).unwrap();
+    }
+    l.post_entry(e).unwrap();
+    e
+}
+
+fn alloc(expense_id: EntryId, account_id: AccountId, amount: &str) -> ReimbursementAllocation {
+    ReimbursementAllocation {
+        expense_id,
+        account_id,
+        amount: dec(amount),
+    }
+}
+
+struct Fixture {
+    l: Ledger,
+    cash: AccountId,
+    due_alice: AccountId,
+    due_bob: AccountId,
+    due_joint: AccountId,
+    supplies: AccountId,
+    software: AccountId,
+    visa: AccountId,
+}
+
+fn fixture() -> Fixture {
+    let mut l = Ledger::new(Currency::USD);
+    let cash = l
+        .add_account("1000", "Checking", AccountType::Asset, None, false)
+        .unwrap();
+    let due_alice = l
+        .add_account("2100", "Due to Alice", AccountType::Liability, None, false)
+        .unwrap();
+    let due_bob = l
+        .add_account("2160", "Due to Bob", AccountType::Liability, None, false)
+        .unwrap();
+    let due_joint = l
+        .add_account(
+            "2170",
+            "Due to Members",
+            AccountType::Liability,
+            None,
+            false,
+        )
+        .unwrap();
+    let supplies = l
+        .add_account("6100", "Supplies", AccountType::Expense, None, false)
+        .unwrap();
+    let software = l
+        .add_account("6200", "Software", AccountType::Expense, None, false)
+        .unwrap();
+    let visa = l
+        .add_account("2050", "Visa Card", AccountType::Liability, None, false)
+        .unwrap();
+    Fixture {
+        l,
+        cash,
+        due_alice,
+        due_bob,
+        due_joint,
+        supplies,
+        software,
+        visa,
+    }
+}
+
+#[test]
+fn partial_reimbursement_leaves_exact_open_then_later_payoff_closes_it() {
+    let mut f = fixture();
+    let exp = post(
+        &mut f.l,
+        d(2026, 1, 10),
+        "Hosting",
+        &[
+            (f.supplies, Side::Debit, usd("100.00")),
+            (f.due_alice, Side::Credit, usd("100.00")),
+        ],
+    );
+    let p1 = post(
+        &mut f.l,
+        d(2026, 1, 15),
+        "Partial reimburse",
+        &[
+            (f.due_alice, Side::Debit, usd("40.00")),
+            (f.cash, Side::Credit, usd("40.00")),
+        ],
+    );
+    let snap_before_p1 = snapshot(&f.l).unwrap();
+
+    // Unpaid before linking.
+    let r0 =
+        f.l.reimbursements_report(d(2026, 1, 15), &["1000".into()])
+            .unwrap();
+    assert_eq!(r0.expenses.len(), 1);
+    assert_eq!(r0.expenses[0].status, ReimbursementStatus::Unpaid);
+    assert_eq!(r0.expenses[0].paid, Some(dec("0")));
+    assert_eq!(r0.expenses[0].open, Some(dec("100.00")));
+
+    // Partial $40 on $100 leaves $60 open.
+    f.l.set_entry_reimbursement_allocations(
+        p1,
+        vec![alloc(exp, f.due_alice, "40.00")],
+        d(2026, 1, 15),
+        AllocationReplaceOptions::default(),
+    )
+    .unwrap();
+    assert_eq!(snapshot(&f.l).unwrap(), snap_before_p1);
+    let r1 =
+        f.l.reimbursements_report(d(2026, 1, 15), &["1000".into()])
+            .unwrap();
+    let row = &r1.expenses[0];
+    assert_eq!(row.expense_amount, dec("100.00"));
+    assert_eq!(row.paid, Some(dec("40.00")));
+    assert_eq!(row.open, Some(dec("60.00")));
+    assert_eq!(row.excess, Some(dec("0")));
+    assert_eq!(row.status, ReimbursementStatus::Partial);
+    assert_eq!(f.l.entry_settles(p1), &[exp]);
+    assert_eq!(
+        f.l.entry_reimbursement_allocations(p1),
+        Some(&[alloc(exp, f.due_alice, "40.00")][..])
+    );
+
+    // Partially repaid expense still appears in unlinked/partial review.
+    let need =
+        f.l.unlinked_or_partial_member_expenses(d(2026, 1, 15), &["1000".into()])
+            .unwrap();
+    assert_eq!(need.get(&f.due_alice).map(Vec::as_slice), Some(&[exp][..]));
+
+    // Later payoff of $60 closes the expense completely.
+    let p2 = post(
+        &mut f.l,
+        d(2026, 1, 20),
+        "Final reimburse",
+        &[
+            (f.due_alice, Side::Debit, usd("60.00")),
+            (f.cash, Side::Credit, usd("60.00")),
+        ],
+    );
+    let snap_before_p2 = snapshot(&f.l).unwrap();
+    f.l.set_entry_reimbursement_allocations(
+        p2,
+        vec![alloc(exp, f.due_alice, "60.00")],
+        d(2026, 1, 20),
+        AllocationReplaceOptions::default(),
+    )
+    .unwrap();
+    let r2 =
+        f.l.reimbursements_report(d(2026, 1, 20), &["1000".into()])
+            .unwrap();
+    let row = &r2.expenses[0];
+    assert_eq!(row.paid, Some(dec("100.00")));
+    assert_eq!(row.open, Some(dec("0.00")));
+    assert_eq!(row.excess, Some(dec("0")));
+    assert_eq!(row.status, ReimbursementStatus::Paid);
+    assert_eq!(row.payments.len(), 2);
+    assert!(
+        f.l.unlinked_or_partial_member_expenses(d(2026, 1, 20), &["1000".into()])
+            .unwrap()
+            .is_empty()
+    );
+    // Allocations are metadata (record step): no balance moves.
+    assert_eq!(snapshot(&f.l).unwrap(), snap_before_p2);
+}
+
+#[test]
+fn reversing_payment_reopens_and_reinstating_creates_unclamped_excess() {
+    let mut f = fixture();
+    let exp = post(
+        &mut f.l,
+        d(2026, 1, 10),
+        "Travel",
+        &[
+            (f.supplies, Side::Debit, usd("100.00")),
+            (f.due_alice, Side::Credit, usd("100.00")),
+        ],
+    );
+    let p1 = post(
+        &mut f.l,
+        d(2026, 1, 15),
+        "Pay 40",
+        &[
+            (f.due_alice, Side::Debit, usd("40.00")),
+            (f.cash, Side::Credit, usd("40.00")),
+        ],
+    );
+    let p2 = post(
+        &mut f.l,
+        d(2026, 1, 20),
+        "Pay 60",
+        &[
+            (f.due_alice, Side::Debit, usd("60.00")),
+            (f.cash, Side::Credit, usd("60.00")),
+        ],
+    );
+    f.l.set_entry_reimbursement_allocations(
+        p1,
+        vec![alloc(exp, f.due_alice, "40.00")],
+        d(2026, 1, 20),
+        AllocationReplaceOptions::default(),
+    )
+    .unwrap();
+    f.l.set_entry_reimbursement_allocations(
+        p2,
+        vec![alloc(exp, f.due_alice, "60.00")],
+        d(2026, 1, 20),
+        AllocationReplaceOptions::default(),
+    )
+    .unwrap();
+
+    // Reverse p1 on Jan 25 -> reopens $40.
+    let rev_p1 =
+        f.l.reverse_entry(p1, d(2026, 1, 25), "Bank bounced p1")
+            .unwrap();
+    let r_before =
+        f.l.reimbursements_report(d(2026, 1, 24), &["1000".into()])
+            .unwrap();
+    assert_eq!(r_before.expenses[0].status, ReimbursementStatus::Paid);
+    assert_eq!(r_before.expenses[0].open, Some(dec("0.00")));
+
+    let r_reopened =
+        f.l.reimbursements_report(d(2026, 1, 25), &["1000".into()])
+            .unwrap();
+    assert_eq!(r_reopened.expenses[0].status, ReimbursementStatus::Partial);
+    assert_eq!(r_reopened.expenses[0].paid, Some(dec("60.00")));
+    assert_eq!(r_reopened.expenses[0].open, Some(dec("40.00")));
+
+    // Replacement payment p3 covers the reopened $40 on Jan 26.
+    let p3 = post(
+        &mut f.l,
+        d(2026, 1, 26),
+        "Replacement 40",
+        &[
+            (f.due_alice, Side::Debit, usd("40.00")),
+            (f.cash, Side::Credit, usd("40.00")),
+        ],
+    );
+    f.l.set_entry_reimbursement_allocations(
+        p3,
+        vec![alloc(exp, f.due_alice, "40.00")],
+        d(2026, 1, 26),
+        AllocationReplaceOptions::default(),
+    )
+    .unwrap();
+    let r_covered =
+        f.l.reimbursements_report(d(2026, 1, 26), &["1000".into()])
+            .unwrap();
+    assert_eq!(r_covered.expenses[0].status, ReimbursementStatus::Paid);
+    assert_eq!(r_covered.expenses[0].paid, Some(dec("100.00")));
+    assert_eq!(r_covered.expenses[0].open, Some(dec("0.00")));
+
+    // Reinstate p1 on Jan 28 -> p1 + p2 + p3 = 140 on a 100 expense: Overpaid, open = -40 (no clamping!), excess = 40.
+    f.l.reverse_entry(rev_p1, d(2026, 1, 28), "Bank cleared p1")
+        .unwrap();
+    let r_over =
+        f.l.reimbursements_report(d(2026, 1, 28), &["1000".into()])
+            .unwrap();
+    let row = &r_over.expenses[0];
+    assert_eq!(row.status, ReimbursementStatus::Overpaid);
+    assert_eq!(row.paid, Some(dec("140.00")));
+    assert_eq!(row.open, Some(dec("-40.00")));
+    assert_eq!(row.excess, Some(dec("40.00")));
+    assert_eq!(r_over.known_paid, dec("140.00"));
+    assert_eq!(r_over.known_open, dec("-40.00"));
+    assert_eq!(r_over.known_excess, dec("40.00"));
+    // Conservation holds even on overpayment: paid + open == total_expenses.
+    assert_eq!(
+        ledger_core::money::add_exact(r_over.known_paid, r_over.known_open, "sum").unwrap(),
+        r_over.total_expenses
+    );
+}
+
+#[test]
+fn wrong_account_non_owner_liability_and_mismatched_accounts_refused() {
+    let mut f = fixture();
+    let exp_alice = post(
+        &mut f.l,
+        d(2026, 1, 10),
+        "Alice expense",
+        &[
+            (f.supplies, Side::Debit, usd("50.00")),
+            (f.due_alice, Side::Credit, usd("50.00")),
+        ],
+    );
+    let pay_bob = post(
+        &mut f.l,
+        d(2026, 1, 15),
+        "Pay Bob",
+        &[
+            (f.due_bob, Side::Debit, usd("50.00")),
+            (f.cash, Side::Credit, usd("50.00")),
+        ],
+    );
+    let pay_visa = post(
+        &mut f.l,
+        d(2026, 1, 15),
+        "Pay Visa",
+        &[
+            (f.visa, Side::Debit, usd("50.00")),
+            (f.cash, Side::Credit, usd("50.00")),
+        ],
+    );
+    let exp_visa = post(
+        &mut f.l,
+        d(2026, 1, 10),
+        "Visa purchase",
+        &[
+            (f.supplies, Side::Debit, usd("50.00")),
+            (f.visa, Side::Credit, usd("50.00")),
+        ],
+    );
+    let day = d(2026, 1, 20);
+    // Payment debits Bob, expense credits Alice -> refused under either account.
+    assert!(
+        f.l.set_entry_reimbursement_allocations(
+            pay_bob,
+            vec![alloc(exp_alice, f.due_alice, "50.00")],
+            day,
+            AllocationReplaceOptions::default(),
+        )
+        .is_err()
+    );
+    assert!(
+        f.l.set_entry_reimbursement_allocations(
+            pay_bob,
+            vec![alloc(exp_alice, f.due_bob, "50.00")],
+            day,
+            AllocationReplaceOptions::default(),
+        )
+        .is_err()
+    );
+    // Non-owner liability (Visa Card) refused.
+    assert!(
+        f.l.set_entry_reimbursement_allocations(
+            pay_visa,
+            vec![alloc(exp_visa, f.visa, "50.00")],
+            day,
+            AllocationReplaceOptions::default(),
+        )
+        .is_err()
+    );
+    // Expense account (Supplies) refused.
+    assert!(
+        f.l.set_entry_reimbursement_allocations(
+            pay_bob,
+            vec![alloc(exp_alice, f.supplies, "50.00")],
+            day,
+            AllocationReplaceOptions::default(),
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn splits_across_expenses_and_accounts_work_and_conserve_capacity() {
+    let mut f = fixture();
+    // Single expense split across two expense categories and two owner liabilities!
+    let split_exp = post(
+        &mut f.l,
+        d(2026, 2, 1),
+        "Shared retreat",
+        &[
+            (f.supplies, Side::Debit, usd("60.00")),
+            (f.software, Side::Debit, usd("40.00")),
+            (f.due_alice, Side::Credit, usd("60.00")),
+            (f.due_bob, Side::Credit, usd("40.00")),
+        ],
+    );
+    let exp_alice2 = post(
+        &mut f.l,
+        d(2026, 2, 2),
+        "Alice cables",
+        &[
+            (f.supplies, Side::Debit, usd("30.00")),
+            (f.due_alice, Side::Credit, usd("30.00")),
+        ],
+    );
+    // Single joint payment covering Alice $90 (60 + 30) and Bob $40.
+    let joint_pay = post(
+        &mut f.l,
+        d(2026, 2, 5),
+        "Joint reimbursement",
+        &[
+            (f.due_alice, Side::Debit, usd("90.00")),
+            (f.due_bob, Side::Debit, usd("40.00")),
+            (f.cash, Side::Credit, usd("130.00")),
+        ],
+    );
+    f.l.set_entry_reimbursement_allocations(
+        joint_pay,
+        vec![
+            alloc(split_exp, f.due_alice, "60.00"),
+            alloc(exp_alice2, f.due_alice, "30.00"),
+            alloc(split_exp, f.due_bob, "40.00"),
+        ],
+        d(2026, 2, 10),
+        AllocationReplaceOptions::default(),
+    )
+    .unwrap();
+    let rep =
+        f.l.reimbursements_report(d(2026, 2, 10), &["1000".into()])
+            .unwrap();
+    assert_eq!(rep.expenses.len(), 3);
+    assert!(
+        rep.expenses
+            .iter()
+            .all(|r| r.status == ReimbursementStatus::Paid)
+    );
+    assert_eq!(rep.total_expenses, dec("130.00"));
+    assert_eq!(rep.known_paid, dec("130.00"));
+    assert_eq!(rep.known_open, dec("0.00"));
+    assert_eq!(f.l.entry_settles(joint_pay), &[split_exp, exp_alice2]);
+}
+
+#[test]
+fn duplicate_overpayment_minor_unit_and_non_standing_refusals() {
+    let mut f = fixture();
+    let exp = post(
+        &mut f.l,
+        d(2026, 3, 1),
+        "Domain",
+        &[
+            (f.software, Side::Debit, usd("50.00")),
+            (f.due_alice, Side::Credit, usd("50.00")),
+        ],
+    );
+    let pay1 = post(
+        &mut f.l,
+        d(2026, 3, 2),
+        "Pay 30",
+        &[
+            (f.due_alice, Side::Debit, usd("30.00")),
+            (f.cash, Side::Credit, usd("30.00")),
+        ],
+    );
+    let pay2 = post(
+        &mut f.l,
+        d(2026, 3, 3),
+        "Pay 40",
+        &[
+            (f.due_alice, Side::Debit, usd("40.00")),
+            (f.cash, Side::Credit, usd("40.00")),
+        ],
+    );
+    let day = d(2026, 3, 10);
+
+    // Zero / negative / finer-than-minor-unit refused.
+    assert!(
+        f.l.set_entry_reimbursement_allocations(
+            pay1,
+            vec![alloc(exp, f.due_alice, "0.00")],
+            day,
+            AllocationReplaceOptions::default(),
+        )
+        .is_err()
+    );
+    assert!(
+        f.l.set_entry_reimbursement_allocations(
+            pay1,
+            vec![alloc(exp, f.due_alice, "-5.00")],
+            day,
+            AllocationReplaceOptions::default(),
+        )
+        .is_err()
+    );
+    assert!(matches!(
+        f.l.set_entry_reimbursement_allocations(
+            pay1,
+            vec![alloc(exp, f.due_alice, "10.005")],
+            day,
+            AllocationReplaceOptions::default(),
+        ),
+        Err(LedgerError::FinerThanMinorUnit { .. })
+    ));
+
+    // Duplicate (expense_id, account_id) refused.
+    assert!(
+        f.l.set_entry_reimbursement_allocations(
+            pay1,
+            vec![
+                alloc(exp, f.due_alice, "10.00"),
+                alloc(exp, f.due_alice, "10.00"),
+            ],
+            day,
+            AllocationReplaceOptions::default(),
+        )
+        .is_err()
+    );
+
+    // Over-allocating payment capacity refused (pay1 only has 30.00).
+    assert!(
+        f.l.set_entry_reimbursement_allocations(
+            pay1,
+            vec![alloc(exp, f.due_alice, "35.00")],
+            day,
+            AllocationReplaceOptions::default(),
+        )
+        .is_err()
+    );
+
+    // Allocate 30.00 from pay1, then try 25.00 from pay2 (30 + 25 = 55 > 50) -> refused!
+    f.l.set_entry_reimbursement_allocations(
+        pay1,
+        vec![alloc(exp, f.due_alice, "30.00")],
+        day,
+        AllocationReplaceOptions::default(),
+    )
+    .unwrap();
+    assert!(
+        f.l.set_entry_reimbursement_allocations(
+            pay2,
+            vec![alloc(exp, f.due_alice, "25.00")],
+            day,
+            AllocationReplaceOptions::default(),
+        )
+        .is_err()
+    );
+
+    // Draft entry refused.
+    let draft_pay = f.l.create_entry(d(2026, 3, 4), "Draft pay");
+    f.l.add_line(draft_pay, f.due_alice, Side::Debit, usd("10.00"))
+        .unwrap();
+    f.l.add_line(draft_pay, f.cash, Side::Credit, usd("10.00"))
+        .unwrap();
+    assert!(
+        f.l.set_entry_reimbursement_allocations(
+            draft_pay,
+            vec![alloc(exp, f.due_alice, "10.00")],
+            day,
+            AllocationReplaceOptions::default(),
+        )
+        .is_err()
+    );
+
+    // Reversal entry as payment refused.
+    let rev = f.l.reverse_entry(pay2, d(2026, 3, 5), "Reverse").unwrap();
+    assert!(
+        f.l.set_entry_reimbursement_allocations(
+            rev,
+            vec![alloc(exp, f.due_alice, "10.00")],
+            day,
+            AllocationReplaceOptions::default(),
+        )
+        .is_err()
+    );
+    // Reversed payment refused on day >= reversal date.
+    assert!(
+        f.l.set_entry_reimbursement_allocations(
+            pay2,
+            vec![alloc(exp, f.due_alice, "10.00")],
+            day,
+            AllocationReplaceOptions::default(),
+        )
+        .is_err()
+    );
+
+    // Pure cash loan refused as reimbursable expense.
+    let loan = post(
+        &mut f.l,
+        d(2026, 3, 1),
+        "Cash loan",
+        &[
+            (f.cash, Side::Debit, usd("100.00")),
+            (f.due_alice, Side::Credit, usd("100.00")),
+        ],
+    );
+    let pay3 = post(
+        &mut f.l,
+        d(2026, 3, 6),
+        "Repay loan",
+        &[
+            (f.due_alice, Side::Debit, usd("50.00")),
+            (f.cash, Side::Credit, usd("50.00")),
+        ],
+    );
+    assert!(
+        f.l.set_entry_reimbursement_allocations(
+            pay3,
+            vec![alloc(loan, f.due_alice, "50.00")],
+            day,
+            AllocationReplaceOptions::default(),
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn stale_link_replacement_guarded_and_expected_allocations_checked() {
+    let mut f = fixture();
+    let e1 = post(
+        &mut f.l,
+        d(2026, 4, 1),
+        "E1",
+        &[
+            (f.supplies, Side::Debit, usd("40.00")),
+            (f.due_alice, Side::Credit, usd("40.00")),
+        ],
+    );
+    let e2 = post(
+        &mut f.l,
+        d(2026, 4, 2),
+        "E2",
+        &[
+            (f.supplies, Side::Debit, usd("60.00")),
+            (f.due_alice, Side::Credit, usd("60.00")),
+        ],
+    );
+    let pay = post(
+        &mut f.l,
+        d(2026, 4, 3),
+        "Pay 100",
+        &[
+            (f.due_alice, Side::Debit, usd("100.00")),
+            (f.cash, Side::Credit, usd("100.00")),
+        ],
+    );
+    let day = d(2026, 4, 10);
+
+    // Initial allocation to E1.
+    f.l.set_entry_reimbursement_allocations(
+        pay,
+        vec![alloc(e1, f.due_alice, "40.00")],
+        day,
+        AllocationReplaceOptions::default(),
+    )
+    .unwrap();
+
+    // Dropping E1 without replace=true or expected_allocations -> refused!
+    assert!(
+        f.l.set_entry_reimbursement_allocations(
+            pay,
+            vec![alloc(e2, f.due_alice, "60.00")],
+            day,
+            AllocationReplaceOptions::default(),
+        )
+        .is_err()
+    );
+
+    // Additive update preserving E1 -> succeeds!
+    f.l.set_entry_reimbursement_allocations(
+        pay,
+        vec![
+            alloc(e1, f.due_alice, "40.00"),
+            alloc(e2, f.due_alice, "60.00"),
+        ],
+        day,
+        AllocationReplaceOptions::default(),
+    )
+    .unwrap();
+
+    // Stale expected_allocations -> refused!
+    assert!(
+        f.l.set_entry_reimbursement_allocations(
+            pay,
+            vec![alloc(e2, f.due_alice, "60.00")],
+            day,
+            AllocationReplaceOptions {
+                expected_allocations: Some(vec![alloc(e1, f.due_alice, "40.00")]),
+                replace: false,
+            },
+        )
+        .is_err()
+    );
+
+    // Exact expected_allocations -> succeeds!
+    f.l.set_entry_reimbursement_allocations(
+        pay,
+        vec![alloc(e2, f.due_alice, "60.00")],
+        day,
+        AllocationReplaceOptions {
+            expected_allocations: Some(vec![
+                alloc(e1, f.due_alice, "40.00"),
+                alloc(e2, f.due_alice, "60.00"),
+            ]),
+            replace: false,
+        },
+    )
+    .unwrap();
+    assert_eq!(f.l.entry_settles(pay), &[e2]);
+
+    // Downgrading explicit allocation to legacy ID-only settles -> refused!
+    assert!(f.l.set_entry_settles(pay, vec![e2]).is_err());
+
+    // Explicit replace=true clears it cleanly.
+    f.l.set_entry_reimbursement_allocations(
+        pay,
+        vec![],
+        day,
+        AllocationReplaceOptions {
+            expected_allocations: None,
+            replace: true,
+        },
+    )
+    .unwrap();
+    assert!(f.l.entry_settles(pay).is_empty());
+    assert!(f.l.entry_reimbursement_allocations(pay).is_none());
+}
+
+#[test]
+fn legacy_id_only_link_shows_unknown_paid_and_blocks_cross_payment_double_count() {
+    let mut f = fixture();
+    let exp = post(
+        &mut f.l,
+        d(2026, 5, 1),
+        "Legacy exp",
+        &[
+            (f.supplies, Side::Debit, usd("80.00")),
+            (f.due_alice, Side::Credit, usd("80.00")),
+        ],
+    );
+    let legacy_pay = post(
+        &mut f.l,
+        d(2026, 5, 2),
+        "Legacy pay",
+        &[
+            (f.due_alice, Side::Debit, usd("80.00")),
+            (f.cash, Side::Credit, usd("80.00")),
+        ],
+    );
+    let other_pay = post(
+        &mut f.l,
+        d(2026, 5, 3),
+        "Other pay",
+        &[
+            (f.due_alice, Side::Debit, usd("40.00")),
+            (f.cash, Side::Credit, usd("40.00")),
+        ],
+    );
+    // Legacy ID-only link.
+    f.l.set_entry_settles(legacy_pay, vec![exp]).unwrap();
+
+    let rep =
+        f.l.reimbursements_report(d(2026, 5, 10), &["1000".into()])
+            .unwrap();
+    assert_eq!(rep.expenses.len(), 1);
+    let row = &rep.expenses[0];
+    assert_eq!(row.status, ReimbursementStatus::LegacyLinked);
+    assert_eq!(row.paid, None, "must never invent a full payment");
+    assert_eq!(row.open, None, "open is unknown for legacy ID-only link");
+    assert_eq!(row.excess, None);
+    assert_eq!(row.payments.len(), 1);
+    assert!(row.payments[0].legacy);
+    assert_eq!(row.payments[0].amount, None);
+    assert_eq!(rep.unknown_legacy_expense_total, dec("80.00"));
+    assert_eq!(rep.known_paid, dec("0"));
+    assert_eq!(rep.known_open, dec("0"));
+
+    // Another payment trying to explicitly allocate to the legacy-linked expense is refused.
+    assert!(
+        f.l.set_entry_reimbursement_allocations(
+            other_pay,
+            vec![alloc(exp, f.due_alice, "40.00")],
+            d(2026, 5, 10),
+            AllocationReplaceOptions::default(),
+        )
+        .is_err()
+    );
+
+    // Upgrading the SAME payment from legacy ID-only to explicit allocation succeeds!
+    f.l.set_entry_reimbursement_allocations(
+        legacy_pay,
+        vec![alloc(exp, f.due_alice, "80.00")],
+        d(2026, 5, 10),
+        AllocationReplaceOptions::default(),
+    )
+    .unwrap();
+    let rep2 =
+        f.l.reimbursements_report(d(2026, 5, 10), &["1000".into()])
+            .unwrap();
+    assert_eq!(rep2.expenses[0].status, ReimbursementStatus::Paid);
+    assert_eq!(rep2.expenses[0].paid, Some(dec("80.00")));
+    assert_eq!(rep2.unknown_legacy_expense_total, dec("0"));
+}
+
+#[test]
+fn payer_resolution_uses_party_creditor_accounting_without_guessing() {
+    let mut f = fixture();
+    let alice = f.l.add_party("Alice", &[Role::Member]).unwrap();
+    let bob = f.l.add_party("Bob", &[Role::Member]).unwrap();
+    let vendor = f.l.add_party("Acme Host", &[Role::Contractor]).unwrap();
+    f.l.set_party_creditor(alice, f.due_alice, true).unwrap();
+    f.l.set_party_creditor(alice, f.due_joint, true).unwrap();
+    f.l.set_party_creditor(bob, f.due_joint, true).unwrap();
+
+    // 1. Sole member creditor (Due to Alice) with vendor tagged -> Known(Alice).
+    let e_alice = post(
+        &mut f.l,
+        d(2026, 6, 1),
+        "Alice hosting",
+        &[
+            (f.supplies, Side::Debit, usd("20.00")),
+            (f.due_alice, Side::Credit, usd("20.00")),
+        ],
+    );
+    f.l.set_entry_party(e_alice, Some(vendor)).unwrap();
+
+    // 2. Joint account (Alice & Bob creditors) with vendor tagged -> Ambiguous([Alice, Bob]).
+    let e_ambig = post(
+        &mut f.l,
+        d(2026, 6, 2),
+        "Joint untagged",
+        &[
+            (f.supplies, Side::Debit, usd("30.00")),
+            (f.due_joint, Side::Credit, usd("30.00")),
+        ],
+    );
+    f.l.set_entry_party(e_ambig, Some(vendor)).unwrap();
+
+    // 3. Joint account with Bob explicitly tagged -> Known(Bob).
+    let e_joint_bob = post(
+        &mut f.l,
+        d(2026, 6, 3),
+        "Joint Bob",
+        &[
+            (f.supplies, Side::Debit, usd("40.00")),
+            (f.due_joint, Side::Credit, usd("40.00")),
+        ],
+    );
+    f.l.set_entry_party(e_joint_bob, Some(bob)).unwrap();
+
+    // 4. Account with NO creditor_of configured (Due to Bob) -> Unknown (never guessed from name!).
+    let e_unknown = post(
+        &mut f.l,
+        d(2026, 6, 4),
+        "No creditor configured",
+        &[
+            (f.supplies, Side::Debit, usd("50.00")),
+            (f.due_bob, Side::Credit, usd("50.00")),
+        ],
+    );
+
+    let rep =
+        f.l.reimbursements_report(d(2026, 6, 10), &["1000".into()])
+            .unwrap();
+    let by_id = |id: EntryId| {
+        rep.expenses
+            .iter()
+            .find(|r| r.expense_id == id)
+            .unwrap()
+            .payer
+            .clone()
+    };
+    assert_eq!(
+        by_id(e_alice),
+        PayerResolution::Known {
+            party_id: alice,
+            name: "Alice".into()
+        }
+    );
+    assert!(matches!(
+        by_id(e_ambig),
+        PayerResolution::Ambiguous { candidates } if candidates.len() == 2
+    ));
+    assert_eq!(
+        by_id(e_joint_bob),
+        PayerResolution::Known {
+            party_id: bob,
+            name: "Bob".into()
+        }
+    );
+    assert_eq!(by_id(e_unknown), PayerResolution::Unknown);
+
+    // Payment on joint account tagged Alice cannot settle joint expense known to be Bob's!
+    let pay_alice_joint = post(
+        &mut f.l,
+        d(2026, 6, 5),
+        "Reimburse Alice",
+        &[
+            (f.due_joint, Side::Debit, usd("40.00")),
+            (f.cash, Side::Credit, usd("40.00")),
+        ],
+    );
+    f.l.set_entry_party(pay_alice_joint, Some(alice)).unwrap();
+    assert!(
+        f.l.set_entry_reimbursement_allocations(
+            pay_alice_joint,
+            vec![alloc(e_joint_bob, f.due_joint, "40.00")],
+            d(2026, 6, 10),
+            AllocationReplaceOptions::default(),
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn reversing_expense_removes_it_and_lets_payment_reallocate_cleanly() {
+    let mut f = fixture();
+    let e1 = post(
+        &mut f.l,
+        d(2026, 7, 1),
+        "Mistaken purchase",
+        &[
+            (f.supplies, Side::Debit, usd("40.00")),
+            (f.due_alice, Side::Credit, usd("40.00")),
+        ],
+    );
+    let p1 = post(
+        &mut f.l,
+        d(2026, 7, 2),
+        "Pay 40",
+        &[
+            (f.due_alice, Side::Debit, usd("40.00")),
+            (f.cash, Side::Credit, usd("40.00")),
+        ],
+    );
+    f.l.set_entry_reimbursement_allocations(
+        p1,
+        vec![alloc(e1, f.due_alice, "40.00")],
+        d(2026, 7, 2),
+        AllocationReplaceOptions::default(),
+    )
+    .unwrap();
+
+    // Reverse e1 on Jul 5 and post replacement e2.
+    f.l.reverse_entry(e1, d(2026, 7, 5), "Reverse mistake")
+        .unwrap();
+    let e2 = post(
+        &mut f.l,
+        d(2026, 7, 5),
+        "Corrected purchase",
+        &[
+            (f.supplies, Side::Debit, usd("40.00")),
+            (f.due_alice, Side::Credit, usd("40.00")),
+        ],
+    );
+    let rep =
+        f.l.reimbursements_report(d(2026, 7, 5), &["1000".into()])
+            .unwrap();
+    assert_eq!(rep.expenses.len(), 1);
+    assert_eq!(rep.expenses[0].expense_id, e2);
+    assert_eq!(rep.expenses[0].status, ReimbursementStatus::Unpaid);
+    // Payment row flags the non-standing allocation to reversed e1.
+    let prow = rep.payments.iter().find(|p| p.payment_id == p1).unwrap();
+    assert_eq!(prow.allocated, Some(dec("0")));
+    assert_eq!(prow.non_standing_allocated, dec("40.00"));
+    assert!(!prow.allocations[0].expense_stands);
+
+    // Reallocating p1 to e2 succeeds cleanly without replace=true because e1 no longer stands.
+    f.l.set_entry_reimbursement_allocations(
+        p1,
+        vec![alloc(e2, f.due_alice, "40.00")],
+        d(2026, 7, 5),
+        AllocationReplaceOptions::default(),
+    )
+    .unwrap();
+    let rep2 =
+        f.l.reimbursements_report(d(2026, 7, 5), &["1000".into()])
+            .unwrap();
+    assert_eq!(rep2.expenses[0].status, ReimbursementStatus::Paid);
+}
+
+#[test]
+fn member_creditor_account_without_due_to_name_and_jpy_minor_units() {
+    let mut l = Ledger::new(Currency::JPY);
+    let cash = l
+        .add_account("1000", "Cash", AccountType::Asset, None, false)
+        .unwrap();
+    let adv = l
+        .add_account(
+            "2180",
+            "Member Advances",
+            AccountType::Liability,
+            None,
+            false,
+        )
+        .unwrap();
+    let bank_note = l
+        .add_account(
+            "2200",
+            "Note Owed to Bank",
+            AccountType::Liability,
+            None,
+            false,
+        )
+        .unwrap();
+    let exp_acct = l
+        .add_account("6100", "Supplies", AccountType::Expense, None, false)
+        .unwrap();
+    let alice = l.add_party("Alice", &[Role::Member]).unwrap();
+    let bank = l.add_party("Harbor Bank", &[]).unwrap();
+    l.set_party_creditor(alice, adv, true).unwrap();
+    l.set_party_creditor(bank, bank_note, true).unwrap();
+
+    // Member creditor account is an owner liability; lender-only account is not (even with "owed to").
+    assert!(l.is_owner_liability_account(adv));
+    assert!(!l.is_owner_liability_account(bank_note));
+
+    let jpy = |s: &str| Money::new(dec(s), Currency::JPY);
+    let exp = post(
+        &mut l,
+        d(2026, 8, 1),
+        "Train ticket",
+        &[
+            (exp_acct, Side::Debit, jpy("1000")),
+            (adv, Side::Credit, jpy("1000")),
+        ],
+    );
+    let pay = post(
+        &mut l,
+        d(2026, 8, 2),
+        "Reimburse train",
+        &[
+            (adv, Side::Debit, jpy("1000")),
+            (cash, Side::Credit, jpy("1000")),
+        ],
+    );
+    // Fractional yen refused!
+    assert!(matches!(
+        l.set_entry_reimbursement_allocations(
+            pay,
+            vec![alloc(exp, adv, "500.5")],
+            d(2026, 8, 5),
+            AllocationReplaceOptions::default(),
+        ),
+        Err(LedgerError::FinerThanMinorUnit { .. })
+    ));
+    // Whole yen succeeds!
+    l.set_entry_reimbursement_allocations(
+        pay,
+        vec![alloc(exp, adv, "1000")],
+        d(2026, 8, 5),
+        AllocationReplaceOptions::default(),
+    )
+    .unwrap();
+    let rep = l
+        .reimbursements_report(d(2026, 8, 5), &["1000".into()])
+        .unwrap();
+    assert_eq!(rep.expenses.len(), 1);
+    assert_eq!(rep.expenses[0].status, ReimbursementStatus::Paid);
+    assert_eq!(
+        rep.expenses[0].payer,
+        PayerResolution::Known {
+            party_id: alice,
+            name: "Alice".into()
+        }
+    );
+}
+
+#[test]
+fn future_dated_self_settlement_and_replay_rewind_safety() {
+    let mut f = fixture();
+    let exp = post(
+        &mut f.l,
+        d(2026, 9, 10),
+        "Conference",
+        &[
+            (f.supplies, Side::Debit, usd("100.00")),
+            (f.due_alice, Side::Credit, usd("100.00")),
+        ],
+    );
+    let pay = post(
+        &mut f.l,
+        d(2026, 9, 15),
+        "Pay conference",
+        &[
+            (f.due_alice, Side::Debit, usd("100.00")),
+            (f.cash, Side::Credit, usd("100.00")),
+        ],
+    );
+    // Self-settlement refused.
+    assert!(
+        f.l.set_entry_reimbursement_allocations(
+            pay,
+            vec![alloc(pay, f.due_alice, "100.00")],
+            d(2026, 9, 20),
+            AllocationReplaceOptions::default(),
+        )
+        .is_err()
+    );
+    // Future-dated relative to as_of refused.
+    assert!(
+        f.l.set_entry_reimbursement_allocations(
+            pay,
+            vec![alloc(exp, f.due_alice, "100.00")],
+            d(2026, 9, 12),
+            AllocationReplaceOptions::default(),
+        )
+        .is_err()
+    );
+    // Replay door accepts valid journaled allocations regardless of date,
+    // and clearing via replay restores clean empty state.
+    f.l.replay_set_entry_reimbursement_allocations(pay, vec![alloc(exp, f.due_alice, "40.00")])
+        .unwrap();
+    assert_eq!(f.l.entry_settles(pay), &[exp]);
+    // Rewind as_of to Sep 12 (before payment date Sep 15): exp is unpaid!
+    let r_early =
+        f.l.reimbursements_report(d(2026, 9, 12), &["1000".into()])
+            .unwrap();
+    assert_eq!(r_early.expenses[0].status, ReimbursementStatus::Unpaid);
+    assert_eq!(r_early.expenses[0].paid, Some(dec("0")));
+    // Advance as_of to Sep 15: exp is partial ($40 paid, $60 open).
+    let r_on =
+        f.l.reimbursements_report(d(2026, 9, 15), &["1000".into()])
+            .unwrap();
+    assert_eq!(r_on.expenses[0].status, ReimbursementStatus::Partial);
+    assert_eq!(r_on.expenses[0].open, Some(dec("60.00")));
+    // Replay clear removes record cleanly.
+    f.l.replay_set_entry_reimbursement_allocations(pay, vec![])
+        .unwrap();
+    assert!(f.l.entry_settles(pay).is_empty());
+    assert!(f.l.entry_reimbursement_allocations(pay).is_none());
+}
+
+#[test]
+fn net_credit_and_net_debit_handle_multiple_and_offsetting_lines() {
+    let mut f = fixture();
+    // Expense with two credits (70 + 50) and one debit offset (20) on Due to Alice => net credit 100.00.
+    let exp = post(
+        &mut f.l,
+        d(2026, 10, 1),
+        "Offsetting member expense",
+        &[
+            (f.supplies, Side::Debit, usd("100.00")),
+            (f.due_alice, Side::Debit, usd("20.00")),
+            (f.due_alice, Side::Credit, usd("70.00")),
+            (f.due_alice, Side::Credit, usd("50.00")),
+        ],
+    );
+    // Payment with debit 80 and credit offset 20 on Due to Alice => net debit capacity 60.00.
+    let pay = post(
+        &mut f.l,
+        d(2026, 10, 2),
+        "Offsetting payment",
+        &[
+            (f.due_alice, Side::Debit, usd("80.00")),
+            (f.due_alice, Side::Credit, usd("20.00")),
+            (f.cash, Side::Credit, usd("60.00")),
+        ],
+    );
+    // Allocating 61.00 exceeds net debit capacity 60.00 -> refused!
+    assert!(
+        f.l.set_entry_reimbursement_allocations(
+            pay,
+            vec![alloc(exp, f.due_alice, "61.00")],
+            d(2026, 10, 5),
+            AllocationReplaceOptions::default(),
+        )
+        .is_err()
+    );
+    // Allocating 60.00 succeeds and leaves 40.00 open on the 100.00 net credit.
+    f.l.set_entry_reimbursement_allocations(
+        pay,
+        vec![alloc(exp, f.due_alice, "60.00")],
+        d(2026, 10, 5),
+        AllocationReplaceOptions::default(),
+    )
+    .unwrap();
+    let rep =
+        f.l.reimbursements_report(d(2026, 10, 5), &["1000".into()])
+            .unwrap();
+    assert_eq!(rep.expenses[0].expense_amount, dec("100.00"));
+    assert_eq!(rep.expenses[0].paid, Some(dec("60.00")));
+    assert_eq!(rep.expenses[0].open, Some(dec("40.00")));
+    assert_eq!(rep.payments[0].capacity, dec("60.00"));
+    assert_eq!(rep.payments[0].unallocated, Some(dec("0.00")));
+}
+
+#[test]
+fn single_payment_split_across_three_expenses_tracks_exact_unallocated_capacity() {
+    let mut f = fixture();
+    let e1 = post(
+        &mut f.l,
+        d(2026, 10, 10),
+        "E1",
+        &[
+            (f.supplies, Side::Debit, usd("25.00")),
+            (f.due_alice, Side::Credit, usd("25.00")),
+        ],
+    );
+    let e2 = post(
+        &mut f.l,
+        d(2026, 10, 11),
+        "E2",
+        &[
+            (f.supplies, Side::Debit, usd("35.00")),
+            (f.due_alice, Side::Credit, usd("35.00")),
+        ],
+    );
+    let e3 = post(
+        &mut f.l,
+        d(2026, 10, 12),
+        "E3",
+        &[
+            (f.supplies, Side::Debit, usd("30.00")),
+            (f.due_alice, Side::Credit, usd("30.00")),
+        ],
+    );
+    let pay = post(
+        &mut f.l,
+        d(2026, 10, 15),
+        "Batch pay 100",
+        &[
+            (f.due_alice, Side::Debit, usd("100.00")),
+            (f.cash, Side::Credit, usd("100.00")),
+        ],
+    );
+    f.l.set_entry_reimbursement_allocations(
+        pay,
+        vec![
+            alloc(e1, f.due_alice, "25.00"),
+            alloc(e2, f.due_alice, "35.00"),
+            alloc(e3, f.due_alice, "15.00"),
+        ],
+        d(2026, 10, 15),
+        AllocationReplaceOptions::default(),
+    )
+    .unwrap();
+    let rep =
+        f.l.reimbursements_report(d(2026, 10, 15), &["1000".into()])
+            .unwrap();
+    assert_eq!(rep.payments[0].capacity, dec("100.00"));
+    assert_eq!(rep.payments[0].allocated, Some(dec("75.00")));
+    assert_eq!(rep.payments[0].unallocated, Some(dec("25.00")));
+    assert_eq!(rep.known_paid, dec("75.00"));
+    assert_eq!(rep.known_open, dec("15.00"));
+}
+
+#[test]
+fn conflicting_member_tag_on_sole_creditor_account_reports_ambiguous_never_guesses() {
+    let mut f = fixture();
+    let alice = f.l.add_party("Alice", &[Role::Member]).unwrap();
+    let bob = f.l.add_party("Bob", &[Role::Member]).unwrap();
+    f.l.set_party_creditor(alice, f.due_alice, true).unwrap();
+
+    let exp = post(
+        &mut f.l,
+        d(2026, 10, 20),
+        "Conflicting tag",
+        &[
+            (f.supplies, Side::Debit, usd("15.00")),
+            (f.due_alice, Side::Credit, usd("15.00")),
+        ],
+    );
+    // Entry tags Bob on Alice's sole-creditor account -> Ambiguous([Alice, Bob]).
+    f.l.set_entry_party(exp, Some(bob)).unwrap();
+    let rep =
+        f.l.reimbursements_report(d(2026, 10, 20), &["1000".into()])
+            .unwrap();
+    assert!(matches!(
+        &rep.expenses[0].payer,
+        PayerResolution::Ambiguous { candidates } if candidates.len() == 2
+    ));
+}

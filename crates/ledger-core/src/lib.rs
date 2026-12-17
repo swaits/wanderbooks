@@ -40,6 +40,7 @@ pub mod payroll;
 pub mod periods;
 #[cfg(kani)]
 mod proofs;
+pub mod reimbursements;
 pub mod reports;
 pub mod rules;
 pub mod schedules;
@@ -91,6 +92,12 @@ pub use payroll::{PayrollLine, PayrollRun, PayrollRunId};
 pub use periods::{
     CloseTo, MemberClose, MemberCloseRecord, MemberRule, MemberSplit, MembersClosed, Period,
     PeriodId, PeriodStatus, RETAINED_EARNINGS_CODE,
+};
+pub use reimbursements::{
+    AllocationReplaceOptions, PayerCandidate, PayerResolution, ReimbursementAccountSummary,
+    ReimbursementAllocation, ReimbursementExpensePayment, ReimbursementExpenseRow,
+    ReimbursementPaymentAllocation, ReimbursementPaymentRow, ReimbursementReport,
+    ReimbursementStatus, reimbursements_report, resolve_payer, unlinked_or_partial_member_expenses,
 };
 pub use reports::{
     AssetRegister, AssetRegisterRow, BalanceSheet, BalanceSheetStatement, ClassProfitAndLoss,

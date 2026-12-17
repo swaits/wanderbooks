@@ -61,7 +61,7 @@ fn annotations_complete() {
     const D: Hints = (Some(false), Some(true), None);
     const WI: Hints = (Some(false), Some(false), Some(true));
     const DI: Hints = (Some(false), Some(true), Some(true));
-    let table: [(&str, Hints); 142] = [
+    let table: [(&str, Hints); 143] = [
         ("books.handbook", R),
         ("books.start", R),
         ("books.set_setting", DI),
@@ -188,6 +188,7 @@ fn annotations_complete() {
         ("books.find_attachment", R),
         ("books.annotate_attachment", W),
         ("books.set_entry_settles", W),
+        ("books.reimbursements", R),
         ("books.consolidate_duplicates", D),
         ("books.access_log", R),
         ("books.backup", R),
@@ -890,6 +891,11 @@ fn period_tools_describe_the_one_default() {
         ),
         (
             "books.ap_aging",
+            PeriodKind::AsOf,
+            &[("as_of", AS_OF_DOC)][..],
+        ),
+        (
+            "books.reimbursements",
             PeriodKind::AsOf,
             &[("as_of", AS_OF_DOC)][..],
         ),

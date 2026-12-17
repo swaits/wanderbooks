@@ -382,3 +382,23 @@ hand-verified golden land); no existing row moved, so the floor stands.
 | Area | Counterpart (a cross-check, not the spec) | Status | Notes |
 |---|---|---|---|
 | In-place draft line recategorization (`books.set_draft_line_account`; `Ledger::set_draft_line_account`; `Step.recategorize`) | Re-categorizing an unposted bank feed / draft line in QBO/Xero | partial | `entry.line_account_set` under journal feature `draft_line_account`; preserves entry id, amounts, sides, receipts, class, FX fields, draft state, and party tags; refuses stale `expected_account`, posted entries, closed periods, placeholder/control/unknown accounts, restricted entries, and inconsistent party shares; invalidates prior approvals and previews; tests in `ledger-core`, `ledger-store`, `ledger-gui`, and `ledger-cli` `tests/draft_line_account.rs` |
+
+## Exact reimbursement accounting over `entry.settles` (2026-12-16)
+
+No status moved and the floor stands. `entry.settles` extends with explicit
+reimbursement allocations `(payment, expense, owner liability account, amount)`
+behind the versioned journal feature `reimbursement_allocations` (record step,
+rewind-safe replay), preserving legacy ID-only links (`paid` and `open` shown
+as unknown, never inventing a full payment). Allocations enforce posted
+standing originals as of date on the same owner liability account, positive
+exact minor units, capacity and expense conservation, party/creditor payer
+consistency (never guessing in ambiguity), and stale-link replacement guards
+(`expected_allocations` / `replace`). Paid, unclamped open, excess, and status
+derive as of any date respecting reversals and reinstatements. Needs attention
+keeps unlinked and partially repaid expenses in `member_paid` and surfaces
+reinstated overpayments as `reimbursement_overpaid` Problems without mutating
+balances. `books.reimbursements` and `books.export` (`report: "reimbursements"`,
+CSV/XLSX/JSON) expose the full report and readable exports over MCP
+(`docs/spec/claims/ledger.md` WB-ledger-15, `docs/command-steps.md`,
+`docs/mcp-interface.md`, `ledger-core`/`ledger-store`/`ledger-package`/`ledger-cli`
+`tests/reimbursements.rs`).

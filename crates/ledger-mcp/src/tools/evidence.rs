@@ -351,7 +351,8 @@ impl BooksServer {
     ///   1. Journaled as `entry.settles`; a refusal journals nothing.
     ///   2. Every named entry exists, none is the paying entry itself, none
     ///      is named twice.
-    ///   3. An empty list clears the record.
+    ///   3. A recorded link is dropped only on purpose: allocations (empty
+    ///      to clear) with replace=true. A shorter settles list is refused.
     /// SCENARIOS:
     ///   1. IF the paying entry or a settled entry is unknown, or the list
     ///      names the paying entry or one twice: SHOULD refuse.

@@ -17,7 +17,8 @@
 //!      (expense, account) per payment, no payment capacity or expense
 //!      over-allocation on any recorded date, one matching member creditor,
 //!      no new payment beside an unknown link, and no implicit removal
-//!      of an existing allocation. Old links can be confirmed one at a time.
+//!      of an existing allocation, nor of a legacy link on any account its
+//!      payment and expense share. Old links can be confirmed one at a time.
 //!   3. For every confirmed standing expense row, paid + open == expense_amount
 //!      (exact conservation, no clamping when a reinstated payment creates
 //!      excess). Legacy ID-only rows report unknown paid/open (None).
@@ -866,13 +867,56 @@ fn check_replace_guard(
                 )));
             }
         }
-    } else if cur_legacy {
-        for &old_id in ledger.entry_settles(payment) {
-            if !new_allocations.iter().any(|a| a.expense_id == old_id) {
-                return Err(LedgerError::InvalidEvidence(format!(
-                    "stale link replacement: payment {payment} already has a legacy link to expense {old_id}; include it or set replace=true"
-                )));
+    } else {
+        check_legacy_links_kept(ledger, payment, |expense, account| {
+            new_allocations
+                .iter()
+                .any(|a| a.expense_id == expense && account.is_none_or(|id| a.account_id == id))
+        })?;
+    }
+    Ok(())
+}
+
+/// Refuse an update that would drop part of `payment`'s legacy ID-only
+/// links. Such a link stands for every account the payment debits and the
+/// expense credits, net, so `keeps` is asked about each of those pairs,
+/// standing or reversed; about the expense alone (`None`) when they share no
+/// account. A draft discarded since can't be named again and holds nothing.
+pub(crate) fn check_legacy_links_kept(
+    ledger: &Ledger,
+    payment: EntryId,
+    keeps: impl Fn(EntryId, Option<AccountId>) -> bool,
+) -> Result<(), LedgerError> {
+    if !ledger.entry_has_legacy_settles(payment) {
+        return Ok(());
+    }
+    let pay_entry = ledger
+        .get_entry(payment)
+        .ok_or(LedgerError::UnknownEntry(payment))?;
+    let paid: BTreeSet<AccountId> = pay_entry.lines().iter().map(|l| l.account).collect();
+    for &expense in ledger.entry_settles(payment) {
+        let Some(exp_entry) = ledger.get_entry(expense) else {
+            continue;
+        };
+        let mut shared = Vec::new();
+        for &account in &paid {
+            if entry_net_debit(pay_entry, account)? > Decimal::ZERO
+                && entry_net_credit(exp_entry, account)? > Decimal::ZERO
+            {
+                shared.push(Some(account));
             }
+        }
+        if shared.is_empty() {
+            shared.push(None);
+        }
+        if let Some(&lost) = shared.iter().find(|&&account| !keeps(expense, account)) {
+            let on = lost
+                .and_then(|id| ledger.chart().get(id))
+                .map(|a| format!(" on account {} {}", a.code, a.name))
+                .unwrap_or_default();
+            return Err(LedgerError::InvalidEvidence(format!(
+                "stale link replacement: payment {payment} already has a legacy link to expense {expense}{on}; include it, or drop it on purpose by sending allocations (empty to clear) with replace=true"
+            )));
         }
     }
     Ok(())

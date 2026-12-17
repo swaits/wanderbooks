@@ -473,7 +473,7 @@ fn reach_paging_multi_account_zero_net_filters_settle_and_clear_over_wire() {
     // Clearing the link restores both Bob expenses immediately.
     answer_of(&w.call(
         "books.set_entry_settles",
-        json!({"entry_id": bob_reimb, "settles": []}),
+        json!({"entry_id": bob_reimb, "allocations": [], "replace": true}),
     ))
     .unwrap();
     let bob_restored = answer_of(&w.call(

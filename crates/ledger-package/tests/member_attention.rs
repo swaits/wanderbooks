@@ -423,9 +423,16 @@ fn zero_one_fifty_one_zero_net_loans_and_settlement_lifecycle() {
         "{due_targets:?}"
     );
 
-    // Clearing the link restores Alice's and Bob's unlinked items immediately.
-    s.set_entry_settles(bob_pay, &[]).unwrap();
-    s.set_entry_settles(alice_pay, &[]).unwrap();
+    // Clearing the link on purpose restores Alice's and Bob's unlinked items immediately.
+    let clear = ledger_core::AllocationReplaceOptions {
+        replace: true,
+        ..Default::default()
+    };
+    for pay in [bob_pay, alice_pay] {
+        assert!(s.set_entry_settles(pay, &[]).is_err());
+        s.set_entry_reimbursement_allocations(pay, &[], today, &clear)
+            .unwrap();
+    }
     let restored = unlinked_member_entries(s.ledger(), &cash_codes, today);
     assert_eq!(restored.get(&alice), Some(&vec![a1, split_and_dup]));
     assert_eq!(restored.get(&bob), Some(&vec![split_and_dup]));

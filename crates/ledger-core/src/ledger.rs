@@ -8820,7 +8820,9 @@ impl Ledger {
     /// Record which entries `entry` settles using legacy ID-only links
     /// (plan P6 step 5). INVARIANT 3: every entry exists, none is `entry`
     /// itself, none is named twice. Refuses to overwrite explicit
-    /// reimbursement allocations with legacy ID-only links.
+    /// reimbursement allocations with legacy ID-only links, or to drop a
+    /// link already recorded: [`Self::set_entry_reimbursement_allocations`]
+    /// with `replace` does that on purpose.
     pub fn set_entry_settles(
         &mut self,
         entry: EntryId,
@@ -8867,6 +8869,11 @@ impl Ledger {
                     "entry {s} is settled twice by entry {entry}"
                 )));
             }
+        }
+        if !crate::parties::is_replaying() {
+            crate::reimbursements::check_legacy_links_kept(self, entry, |expense, _| {
+                settles.contains(&expense)
+            })?;
         }
         if settles.is_empty() {
             self.entry_settles.remove(&entry);

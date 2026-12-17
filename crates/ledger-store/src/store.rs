@@ -5157,7 +5157,9 @@ impl Store {
 
     /// Record explicit reimbursement allocations `(expense_id, account_id, amount)`
     /// on a posted standing payment entry (`entry.settles`, feature
-    /// `reimbursement_allocations`, WB-ledger-15).
+    /// `reimbursement_allocations`, WB-ledger-15). An empty list clears the
+    /// payment. Books without the feature can clear too: they hold only
+    /// ID-only links, and an empty ID-only list says it in their format.
     pub fn set_entry_reimbursement_allocations(
         &mut self,
         payment: EntryId,
@@ -5166,7 +5168,12 @@ impl Store {
         options: &ledger_core::AllocationReplaceOptions,
     ) -> Result<(), StoreError> {
         self.ensure_feature(crate::format::ATTACHMENT_TEXT)?;
-        self.ensure_feature(crate::format::REIMBURSEMENT_ALLOCATIONS)?;
+        let quantified = self
+            .format
+            .has_feature(crate::format::REIMBURSEMENT_ALLOCATIONS);
+        if !quantified && !allocations.is_empty() {
+            self.ensure_feature(crate::format::REIMBURSEMENT_ALLOCATIONS)?;
+        }
         self.rehearse(|l| {
             l.set_entry_reimbursement_allocations(
                 payment,
@@ -5175,10 +5182,12 @@ impl Store {
                 options.clone(),
             )
         })?;
-        let line = self.append_journal(
-            "entry.settles",
-            crate::meta::entry_settles_allocations(payment, allocations, as_of),
-        )?;
+        let payload = if quantified {
+            crate::meta::entry_settles_allocations(payment, allocations, as_of)
+        } else {
+            crate::meta::entry_settles(payment, &[])
+        };
+        let line = self.append_journal("entry.settles", payload)?;
         apply_line_to_sqlite(&self.conn, &line)?;
         self.ledger.set_entry_reimbursement_allocations(
             payment,

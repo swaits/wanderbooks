@@ -384,7 +384,7 @@ fn a_payment_shows_every_entry_it_settles() {
     assert_eq!(read(&mut w, entry)["settles"], json!([]));
     let r = w.call(
         "books.set_entry_settles",
-        json!({"entry_id": pay, "settles": []}),
+        json!({"entry_id": pay, "allocations": [], "replace": true}),
     );
     answer_of(&r).unwrap();
     assert_eq!(read(&mut w, pay), before);

@@ -403,8 +403,7 @@ test keeps conflicting names visible before, during and after a returned
 payment. Only the standing payment contributes to the paid amount.
 Repeating a former member's tag cannot transfer a purchase or payment.
 A merchant named on a repayment cannot settle a member's claim.
-Unconfirmed
-credits appear separately from expenses in the CSV. An unresolved asset
+Unconfirmed credits appear separately from expenses in the CSV. An unresolved asset
 debit or possible card payment needs review even with other cards on file. The read-only
 viewer shows the purchase, the payments and the remaining amount
 (`ledger-gui/tests/reimbursement_view.rs`). MCP exports CSV, JSON, XLSX
@@ -412,4 +411,8 @@ and PDF. The CPA package uses the same CSV for books with purchases
 or payments. The report and viewer flag unmatched payments before
 showing an amount as payable. The golden includes a $15 unmatched payment
 beside $75 open and a $60 liability. The wire tests also cover a zero
-balance with a $100 payment and an unlinked $100 purchase.
+balance with a $100 payment and an unlinked $100 purchase. In the other
+direction, a shared account can have a $100 balance with zero confirmed
+open amounts. All eight MCP status filters disclose unresolved purchases
+and payments they omit and the balances affected, even with a payer filter
+(`ledger-cli/tests/reimbursements.rs`).

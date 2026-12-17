@@ -452,8 +452,9 @@ INVARIANTS:
      date (BS-ledger-5, BS-ledger-6). Report the signed remainder,
      gross positive open amounts and excess separately. Identify
      unmatched payment amounts and the actual liability balance, also
-     in exports. Never infer a match or advise a second payment. A payer
-     filter discloses omitted unresolved credits and debits. Unconfirmed
+     in exports. Never infer a match or advise a second payment. Payer and
+     status filters disclose omitted unresolved credits, debits and
+     whole account balances even when nothing matches. Unconfirmed
      credits stay out of the amounts owed. Needs attention groups unlinked and
      partly repaid expenses by account, asks for missing legacy amounts
      and flags known excess. Never allocate by date order or guess.

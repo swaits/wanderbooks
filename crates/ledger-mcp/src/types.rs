@@ -6338,18 +6338,31 @@ pub struct ReimbursementAccountSummaryOut {
     pub unknown_legacy_expense_total: String,
 }
 
+/// A whole account whose unresolved rows a reimbursement filter omitted.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct ExcludedReimbursementAccountOut {
+    /// Owner liability account id.
+    pub account_id: u64,
+    /// Account code.
+    pub account_code: String,
+    /// Whole ledger balance. This does not assign a debt to a member.
+    pub ledger_balance: String,
+}
+
 /// Result of `books.reimbursements`.
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct ReimbursementsOut {
-    /// Purchase rows omitted by a payer filter because no unique member was established.
+    /// Balances of accounts with unresolved rows outside the payer or status filter.
+    pub excluded_unresolved_accounts: Vec<ExcludedReimbursementAccountOut>,
+    /// Credits with no confirmed payer or open amount excluded by these filters.
     pub excluded_unresolved_count: usize,
     /// Net owner credits on those omitted rows, not an amount owed.
     pub excluded_unresolved_credits: String,
-    /// Payment rows a payer filter excluded because the member is uncertain.
+    /// Omitted debits with an uncertain recipient, unknown allocation or unmatched amount.
     pub excluded_unresolved_payment_count: usize,
     /// Full liability debits on the excluded payment rows.
     pub excluded_unresolved_debits: String,
-    /// Why an open balance may already have been repaid.
+    /// What to check before interpreting an outstanding total, including a zero.
     pub payment_review: Option<String>,
     /// As-of date, YYYY-MM-DD.
     pub as_of: String,

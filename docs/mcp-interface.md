@@ -2256,13 +2256,22 @@ checks the text blob's presence and hash.
   - `status` accepts `all`, `open`, `unpaid`, `partial`, `paid`, `overpaid`,
     `legacy_linked` and `needs_review`. `payer` accepts a party id or name.
     Filtered totals include only selected expenses. Each `ledger_balance`
-    covers the entire account. A payer filter also shows
-    `excluded_unresolved_count` and `excluded_unresolved_credits` for
-    purchases that could not be assigned to a payer. For skipped payments
-    it shows `excluded_unresolved_payment_count` and
-    `excluded_unresolved_debits`. Read the report without `payer` to
-    inspect those entries. Open-purchase filters keep unmatched payments
-    on those accounts. `needs_review` also finds unassigned payments.
+    covers the entire account. When `payer` or `status` hides a purchase
+    with an uncertain payer or open amount, `excluded_unresolved_count`
+    and `excluded_unresolved_credits` give the count and credit total.
+    `excluded_unresolved_payment_count` and `excluded_unresolved_debits`
+    give the count and full debits of omitted payments with an uncertain
+    recipient, an unknown allocation or an unmatched amount. Each row
+    counts once even when both filters apply. `excluded_unresolved_accounts`
+    lists the affected accounts and their whole ledger balances.
+    Remove `payer` and `status` to inspect the entries. `account_id`
+    still limits the report to that account.
+  - An empty `open` result can coexist with a balance. If two members
+    share an account with $140 of purchases and a $40 payment linked
+    without an amount, the account balance is $100. A zero confirmed
+    `outstanding` tells you neither member's individual share. Check
+    `payment_review` before paying. Open purchases keep unmatched payments
+    on their accounts in view. `needs_review` also finds unassigned payments.
   - Check unregistered asset purchases and company card payments made by
     a member. An incomplete cash-account list cannot establish what the
     member bought. A change of creditor after posting requires review

@@ -679,6 +679,118 @@ fn payer_and_status_filters_keep_subtotals_and_disclose_unresolved_credits() {
 }
 
 #[test]
+fn status_filters_disclose_a_shared_balance_even_when_no_open_amount_is_known() {
+    let books = Books::with("reimb-shared", "USD", Some(SETTINGS));
+    let mut w = books.session("shared");
+    add_account(&mut w, "1000", "Checking", "asset");
+    let joint = add_account(&mut w, "2170", "Due to members", "liability");
+    let separate = add_account(&mut w, "2190", "Due to Alice", "liability");
+    add_account(&mut w, "6100", "Supplies", "expense");
+    for (name, accounts) in [("Alice", vec!["2170", "2190"]), ("Bob", vec!["2170"])] {
+        let id = ok(
+            &mut w,
+            "books.add_party",
+            json!({"name":name,"roles":["member"]}),
+        )["party_id"]
+            .to_string();
+        ok(
+            &mut w,
+            "books.update_party",
+            json!({"party":id,"creditor_of":accounts}),
+        );
+    }
+    let purchase = post_entry(
+        &mut w,
+        "2026-01-02",
+        "Paper",
+        &[("6100", "debit", "40.00"), ("2170", "credit", "40.00")],
+    );
+    post_entry(
+        &mut w,
+        "2026-01-02",
+        "Ink",
+        &[("6100", "debit", "100.00"), ("2170", "credit", "100.00")],
+    );
+    let before_payment = ok(
+        &mut w,
+        "books.reimbursements",
+        json!({"as_of":"2026-01-02"}),
+    );
+    let payment = post_entry(
+        &mut w,
+        "2026-01-03",
+        "Paid one bill",
+        &[("2170", "debit", "40.00"), ("1000", "credit", "40.00")],
+    );
+    ok(
+        &mut w,
+        "books.set_entry_settles",
+        json!({"entry_id":payment,"settles":[purchase]}),
+    );
+    let before = books.journal_raw();
+    for status in ["open", "unpaid", "partial", "paid", "overpaid"] {
+        for payer in [None, Some("Alice"), Some("Bob")] {
+            let r = ok(
+                &mut w,
+                "books.reimbursements",
+                json!({"status":status,"payer":payer,"as_of":"2026-01-03"}),
+            );
+            assert_eq!(r["expenses"], json!([]));
+            assert_eq!(r["payments"], json!([]));
+            assert_eq!(r["outstanding"], "0.00");
+            assert_eq!(r["excluded_unresolved_count"], 2, "{status} {payer:?}");
+            assert_eq!(r["excluded_unresolved_credits"], "140.00");
+            assert_eq!(r["excluded_unresolved_payment_count"], 1);
+            assert_eq!(r["excluded_unresolved_debits"], "40.00");
+            assert_eq!(
+                r["excluded_unresolved_accounts"],
+                json!([{"account_id":joint,"account_code":"2170","ledger_balance":"100.00"}])
+            );
+            let warning = r["payment_review"].as_str().unwrap();
+            assert!(warning.contains("zero") && warning.contains("before paying"));
+        }
+    }
+    assert!(
+        before_payment["payment_review"]
+            .as_str()
+            .unwrap()
+            .contains("zero")
+    );
+    for status in ["all", "needs_review", "legacy_linked"] {
+        let r = ok(
+            &mut w,
+            "books.reimbursements",
+            json!({"status":status,"account_id":joint,"as_of":"2026-01-03"}),
+        );
+        let legacy_only = status == "legacy_linked";
+        assert_eq!(r["excluded_unresolved_count"], usize::from(legacy_only));
+        assert_eq!(
+            r["excluded_unresolved_credits"],
+            if legacy_only { "100.00" } else { "0.00" }
+        );
+        assert_eq!(r["excluded_unresolved_payment_count"], 0);
+        assert_eq!(
+            r["excluded_unresolved_accounts"].as_array().unwrap().len(),
+            usize::from(legacy_only)
+        );
+        assert_eq!(r["accounts"][0]["ledger_balance"], "100.00");
+    }
+    let empty = ok(
+        &mut w,
+        "books.reimbursements",
+        json!({"account_id":separate,"status":"open","as_of":"2026-01-03"}),
+    );
+    assert_eq!(empty["excluded_unresolved_count"], 0);
+    assert_eq!(empty["excluded_unresolved_payment_count"], 0);
+    assert_eq!(empty["excluded_unresolved_accounts"], json!([]));
+    assert!(empty["payment_review"].is_null());
+    assert_eq!(before, books.journal_raw());
+    println!(
+        "Shared credits 140.00, linked payment 40.00, ledger balance 100.00. No confirmed individual amount. Every status discloses unresolved rows."
+    );
+}
+
+#[test]
 fn open_expenses_keep_unmatched_payments_in_sight_even_on_a_shared_account() {
     let books = Books::with("reimb-review", "USD", Some(SETTINGS));
     let mut w = books.session("review");

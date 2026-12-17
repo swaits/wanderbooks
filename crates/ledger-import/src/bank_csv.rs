@@ -10,7 +10,7 @@
 //!   1. Two layouts, by column count (Intuit): 3 columns Date, Description,
 //!      Amount (a payment negative, a deposit positive); 4 columns Date,
 //!      Description, then money out, then money in, each positive with the
-//!      other cell blank. Intuit heads those two "Credit, Debit" (its example
+//!      other cell blank or zero. Intuit heads those two "Credit, Debit" (its example
 //!      puts the payment under Credit and the deposit under Debit); bank
 //!      exports often head them "Debit, Credit" in the bank's sense; both
 //!      put money out third, so the columns are read by position.
@@ -35,7 +35,6 @@
 
 use chrono::NaiveDate;
 use rust_decimal::Decimal;
-use std::str::FromStr;
 use thiserror::Error;
 
 /// One parsed bank transaction.
@@ -70,6 +69,11 @@ pub enum BankCsvError {
     /// An amount did not parse, or isn't whole cents.
     #[error("bad amount {0:?}: expected a number of dollars and cents")]
     BadAmount(String),
+    /// A negative magnitude contradicts the direction column.
+    #[error(
+        "row {0}: money out and money in must not be negative. Use positive amounts in the appropriate column."
+    )]
+    NegativeColumn(u64),
     /// The file's slash dates read month-first in one place and day-first
     /// in another.
     #[error("the dates disagree: {0:?} must be day first, {1:?} month first")]
@@ -204,28 +208,15 @@ fn parse_rows(
         if first && fields[0].eq_ignore_ascii_case("date") {
             continue; // a header row
         }
+        let line = crate::line_of(text, &record, idx + 1);
         let amount = match fields.len() {
-            3 => parse_amount(fields[2])?,
-            4 => {
-                // Money out in the third column, money in in the fourth.
-                match (!fields[2].is_empty(), !fields[3].is_empty()) {
-                    (true, false) => ledger_core::money::neg(parse_amount(fields[2])?),
-                    (false, true) => parse_amount(fields[3])?,
-                    (false, false) => Decimal::ZERO,
-                    (true, true) => {
-                        return Err(BankCsvError::Csv(format!(
-                            "row {} has both money out and money in",
-                            idx + 1
-                        )));
-                    }
-                }
-            }
+            3 => signed(fields[2])?,
+            4 => split(line, fields[2], fields[3])?,
             n => return Err(BankCsvError::BadColumnCount(n)),
         };
         if amount.is_zero() {
             continue; // zero-amount rows carry no money
         }
-        let line = crate::line_of(text, &record, idx + 1);
         rows.push((line, fields[0].to_string(), fields[1].to_string(), amount));
     }
     let order = date_order(rows.iter().map(|r| r.1.as_str()), order)?;
@@ -307,24 +298,86 @@ pub(crate) fn parse_date(s: &str, order: DateOrder) -> Result<NaiveDate, BankCsv
     NaiveDate::parse_from_str(&format!("{rest}/{full}"), four).map_err(|_| bad())
 }
 
-pub(crate) fn parse_amount(s: &str) -> Result<Decimal, BankCsvError> {
+/// A signed amount, with withdrawals negative and deposits positive.
+pub(crate) fn signed(cell: &str) -> Result<Decimal, BankCsvError> {
+    let (neg, amount) = parse_amount(cell)?;
+    Ok(if neg {
+        ledger_core::money::neg(amount)
+    } else {
+        amount
+    })
+}
+
+/// A direction column supplies the sign. Refuse even a written negative
+/// zero before extracting the magnitude (BS-entry-7).
+pub(crate) fn split(line: u64, out: &str, incoming: &str) -> Result<Decimal, BankCsvError> {
+    let magnitude = |cell: &str| {
+        if cell.is_empty() {
+            return Ok(Decimal::ZERO);
+        }
+        match parse_amount(cell)? {
+            (false, amount) => Ok(amount),
+            (true, _) => Err(BankCsvError::NegativeColumn(line)),
+        }
+    };
+    let out = magnitude(out)?;
+    let incoming = magnitude(incoming)?;
+    match (out.is_zero(), incoming.is_zero()) {
+        (true, _) => Ok(incoming),
+        (false, true) => Ok(ledger_core::money::neg(out)),
+        (false, false) => Err(BankCsvError::Csv(format!(
+            "row {line} has both money out and money in"
+        ))),
+    }
+}
+
+/// Preserve the written sign even for zero.
+fn parse_amount(s: &str) -> Result<(bool, Decimal), BankCsvError> {
     let bad = || BankCsvError::BadAmount(s.to_string());
-    let cleaned: String = s.trim().replace(['$', ','], "");
+    let s = s.trim();
     // Parentheses mean negative: (123.45). Inside them, no sign.
-    let (neg, inner) = match cleaned.strip_prefix('(').and_then(|t| t.strip_suffix(')')) {
+    let (mut neg, inner) = match s.strip_prefix('(').and_then(|t| t.strip_suffix(')')) {
         Some(inner) if inner.starts_with(['-', '+']) => return Err(bad()),
         Some(inner) => (true, inner),
-        None => (false, cleaned.as_str()),
+        None => (false, s),
     };
-    let mut amount = Decimal::from_str(inner).map_err(|_| bad())?;
+    // At most one sign (none inside parentheses) and one dollar sign, in
+    // either order, ahead of the digits.
+    let (mut body, mut signed, mut dollar) = (inner, neg, false);
+    while let Some(c) = body.chars().next() {
+        match c {
+            '-' | '+' if !signed => {
+                neg = c == '-';
+                signed = true;
+            }
+            '$' if !dollar => dollar = true,
+            _ => break,
+        }
+        body = &body[1..];
+    }
+    // Commas only group thousands: one to three digits, then groups of three.
+    let (whole, frac) = body
+        .split_once('.')
+        .map_or((body, None), |(w, f)| (w, Some(f)));
+    let grouped = match whole.split(',').collect::<Vec<_>>().as_slice() {
+        [only] => !only.is_empty() || frac.is_some(),
+        [first, rest @ ..] => (1..=3).contains(&first.len()) && rest.iter().all(|g| g.len() == 3),
+        [] => false,
+    };
+    if !grouped || !whole.bytes().all(|b| b.is_ascii_digit() || b == b',') {
+        return Err(bad());
+    }
+    let plain = whole.replace(',', "");
+    let digits = match frac {
+        Some(f) => format!("{}.{f}", if plain.is_empty() { "0" } else { &plain }),
+        None => plain,
+    };
+    let amount = ledger_core::settings::decimal(&digits).ok_or_else(bad)?;
     // Whole cents only: a bank moves no fraction of one.
     if amount.normalize().scale() > 2 {
         return Err(bad());
     }
-    if neg {
-        amount = ledger_core::money::neg(amount);
-    }
-    Ok(amount)
+    Ok((neg, amount))
 }
 
 #[cfg(test)]

@@ -13,14 +13,14 @@
 //!      (`money_out` and `money_in`), require distinct column indices,
 //!      reject ambiguous duplicate header names, and refuse `positive_purchases`
 //!      on split columns.
-//!   3. All amount parsing reuses `bank_csv::parse_amount`; all sign flips
+//!   3. All amounts use the same signed and split parsers as `bank_csv`; all sign flips
 //!      and in/out/net totals go through `ledger_core::money` / `kernel`.
 //!   4. Every kept description, header, and extra cell has printed TIN
 //!      shapes masked to the last four digits; raw descriptions stay in
 //!      `as_written` for rule matching only.
 //! ```
 
-use crate::bank_csv::{BankCsvError, DateOrder, MaskedCell, date_order, parse_amount, parse_date};
+use crate::bank_csv::{BankCsvError, DateOrder, MaskedCell, date_order, parse_date, signed, split};
 use chrono::NaiveDate;
 use ledger_core::money;
 use rust_decimal::Decimal;
@@ -391,40 +391,28 @@ fn resolve_selector(
 
 fn parse_split_cells(
     line: u64,
-    out_raw: &str,
-    in_raw: &str,
-    strict_non_negative: bool,
+    out: &str,
+    incoming: &str,
 ) -> Result<Option<Decimal>, BankCsvMapError> {
-    let out_amt = if out_raw.is_empty() {
-        None
-    } else {
-        let parsed = parse_amount(out_raw)?;
-        if strict_non_negative && parsed < Decimal::ZERO {
-            return Err(BankCsvMapError::Mapping(format!(
-                "row {line}: money_out column must not be negative ({out_raw:?})"
-            )));
+    let amount = split(line, out, incoming).map_err(|e| match e {
+        BankCsvError::NegativeColumn(_) => BankCsvMapError::Mapping(e.to_string()),
+        other => other.into(),
+    })?;
+    Ok((!amount.is_zero()).then_some(amount))
+}
+
+fn parse_signed_cell(
+    cell: &str,
+    positive_purchases: bool,
+) -> Result<Option<Decimal>, BankCsvMapError> {
+    let amount = signed(cell)?;
+    Ok((!amount.is_zero()).then(|| {
+        if positive_purchases {
+            money::neg(amount)
+        } else {
+            amount
         }
-        if parsed.is_zero() { None } else { Some(parsed) }
-    };
-    let in_amt = if in_raw.is_empty() {
-        None
-    } else {
-        let parsed = parse_amount(in_raw)?;
-        if strict_non_negative && parsed < Decimal::ZERO {
-            return Err(BankCsvMapError::Mapping(format!(
-                "row {line}: money_in column must not be negative ({in_raw:?})"
-            )));
-        }
-        if parsed.is_zero() { None } else { Some(parsed) }
-    };
-    match (out_amt, in_amt) {
-        (Some(o), None) => Ok(Some(money::neg(o))),
-        (None, Some(i)) => Ok(Some(i)),
-        (None, None) => Ok(None),
-        (Some(_), Some(_)) => {
-            Err(BankCsvError::Csv(format!("row {line} has both money out and money in")).into())
-        }
-    }
+    }))
 }
 
 fn parse_legacy(
@@ -516,18 +504,8 @@ fn parse_legacy(
             return Err(BankCsvError::BadColumnCount(fields.len()).into());
         }
         let amount_opt = match col_count {
-            3 => {
-                let mut amt = parse_amount(&fields[2])?;
-                if amt.is_zero() {
-                    None
-                } else {
-                    if positive_purchases {
-                        amt = money::neg(amt);
-                    }
-                    Some(amt)
-                }
-            }
-            4 => parse_split_cells(line, &fields[2], &fields[3], false)?,
+            3 => parse_signed_cell(&fields[2], positive_purchases)?,
+            4 => parse_split_cells(line, &fields[2], &fields[3])?,
             n => return Err(BankCsvError::BadColumnCount(n).into()),
         };
         match amount_opt {
@@ -801,22 +779,7 @@ fn parse_explicit(
                 column,
                 positive_purchases,
                 ..
-            } => {
-                let raw = &fields[*column - 1];
-                if raw.is_empty() {
-                    None
-                } else {
-                    let mut amt = parse_amount(raw)?;
-                    if amt.is_zero() {
-                        None
-                    } else {
-                        if *positive_purchases {
-                            amt = money::neg(amt);
-                        }
-                        Some(amt)
-                    }
-                }
-            }
+            } => parse_signed_cell(&fields[*column - 1], *positive_purchases)?,
             ResolvedAmountMode::Split {
                 money_out_column,
                 money_in_column,
@@ -825,7 +788,6 @@ fn parse_explicit(
                 line,
                 &fields[*money_out_column - 1],
                 &fields[*money_in_column - 1],
-                true,
             )?,
         };
         let Some(amount) = amount_opt else {

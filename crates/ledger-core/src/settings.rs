@@ -694,9 +694,13 @@ pub enum ApprovalMode {
     Enforce,
 }
 
-/// A decimal string as the books take one: exactly `-?digits[.digits]`.
-/// The decimal parser alone also takes "1_000", "+5", ".5", and
-/// exponents ("1e3"); a setting or tool argument never means those.
+/// A decimal string as the books take one: exactly `-?digits[.digits]`,
+/// read whole or not at all (BS-entry-7). The decimal parser alone also
+/// takes "1_000", "+5", ".5", and exponents ("1e3"), and rounds a number
+/// with more than 28 places to fit; a setting or tool argument never means
+/// those, so a value that would lose a digit (a place past the 28th that is
+/// not zero, a coefficient past 96 bits) is `None`, never a rounded one. The
+/// zeros a fraction was written with are kept up to 28 places.
 pub fn decimal(s: &str) -> Option<Decimal> {
     let digits = s.strip_prefix('-').unwrap_or(s);
     let (whole, frac) = match digits.split_once('.') {
@@ -707,7 +711,25 @@ pub fn decimal(s: &str) -> Option<Decimal> {
     if !all_digits(whole) || frac.is_some_and(|f| !all_digits(f)) {
         return None;
     }
-    s.parse().ok()
+    // The value without the zeros it was written with: leading zeros of the
+    // whole part and trailing zeros of the fraction carry no digit, so a
+    // long run of either is no reason to refuse it.
+    let (neg, whole) = (s.len() != digits.len(), whole.trim_start_matches('0'));
+    let spelled = |frac: &str| {
+        format!(
+            "{}{}{}{frac}",
+            if neg { "-" } else { "" },
+            if whole.is_empty() { "0" } else { whole },
+            if frac.is_empty() { "" } else { "." },
+        )
+    };
+    let kept = frac.map_or("", |f| f.trim_end_matches('0'));
+    // The zeros of a fraction are kept up to 28 places as far as the
+    // coefficient has room for them (the value is the same either way).
+    let zeros = frac.map_or(kept, |f| &f[..f.len().min(28).max(kept.len())]);
+    Decimal::from_str_exact(&spelled(zeros))
+        .or_else(|_| Decimal::from_str_exact(&spelled(kept)))
+        .ok()
 }
 
 /// Whether `text` holds a number that reads as a full TIN (INVARIANT 4):

@@ -42,6 +42,8 @@ pub struct State {
     /// The grouped member-paid item whose entries are listed, by its
     /// account (stable while the list changes under it).
     pub reviewing: Option<ledger_core::AccountId>,
+    /// The practice guide's step whose prompt was last copied.
+    pub practice_copied: Option<crate::practice::Step>,
 }
 
 /// The Overview page.
@@ -89,6 +91,7 @@ pub fn render(pc: &PageCx<'_>, cx: &mut Context<WbApp>) -> AnyElement {
             pc.narrow,
             &p,
         ))
+        .when(pc.practice, |d| d.child(super::practice::card(pc, cx)))
         .child(kpis(b, p, pc.width, cx))
         .child(attention(pc, state, cx))
         .child(kit::titled_card(
@@ -342,7 +345,13 @@ fn attention(pc: &PageCx<'_>, state: &State, cx: &mut Context<WbApp>) -> impl In
     let hidden = b.attention.len() - shown;
     let body = div().flex().flex_col().w_full();
     let body = if b.attention.is_empty() {
-        let msg = "All clear: nothing is missing or overdue.";
+        // A company with nothing recorded has nothing to be clear about.
+        let fresh = b.entries.is_empty();
+        let msg = if fresh {
+            "Nothing to check yet: no entries have been recorded in this company."
+        } else {
+            "All clear: nothing is missing or overdue."
+        };
         body.child(
             div()
                 .id("attention-empty")
@@ -352,7 +361,11 @@ fn attention(pc: &PageCx<'_>, state: &State, cx: &mut Context<WbApp>) -> impl In
                 .flex_row()
                 .items_center()
                 .gap(px(8.0))
-                .child(kit::icon(icon::CHECK_CIRCLE, 18.0, p.positive))
+                .child(if fresh {
+                    kit::icon(icon::INFO, 18.0, p.muted)
+                } else {
+                    kit::icon(icon::CHECK_CIRCLE, 18.0, p.positive)
+                })
                 .child(div().text_size(px(13.5)).text_color(p.muted).child(msg)),
         )
     } else {

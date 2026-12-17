@@ -44,6 +44,8 @@ pub struct PageCx<'a> {
     pub book: Option<&'a str>,
     /// Whether the front company's in-app assistant is running and ready for prompts.
     pub dock_active: bool,
+    /// The company is a practice company (crate::practice INVARIANT 1).
+    pub practice: bool,
 }
 
 impl PageCx<'_> {

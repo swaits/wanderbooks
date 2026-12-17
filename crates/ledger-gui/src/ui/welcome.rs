@@ -48,6 +48,9 @@ pub struct WelcomeUi {
     pub pass_later: bool,
     pub agents: Vec<(Agent, Result<Vec<String>, String>)>,
     pub agent_later: bool,
+    /// The id of the practice company this page is making or has made and
+    /// not yet marked (crate::practice INVARIANT 1).
+    pub practice: Option<String>,
     job: Option<(String, Option<Agent>, Receiver<Done>)>,
     pub said: Option<Result<Vec<String>, String>>,
 }
@@ -59,6 +62,8 @@ pub enum Step {
     SetPassphrase,
     PassphraseLater,
     MakeBooks,
+    /// Make a clearly marked, separate practice company.
+    MakePractice,
     Connect(Agent),
     OwnAssistant,
     Open,
@@ -107,6 +112,7 @@ impl WelcomeUi {
             pass_later: false,
             agents: Vec::new(),
             agent_later: false,
+            practice: None,
             job: None,
             said: None,
         }
@@ -161,6 +167,15 @@ impl WelcomeUi {
                     self.agents.retain(|(a, _)| *a != agent);
                     self.agents.push((agent, done.clone()));
                 }
+                if done.is_err()
+                    && !self
+                        .state
+                        .books
+                        .iter()
+                        .any(|b| Some(b) == self.practice.as_ref())
+                {
+                    self.practice = None;
+                }
                 self.said = Some(done);
                 true
             }
@@ -213,6 +228,20 @@ pub fn act(app: &mut WbApp, step: Step, cx: &mut Context<WbApp>) {
                         make_books(o, &id, &cur)
                     });
                 }
+            }
+            Step::MakePractice if w.state.root && w.state.books.is_empty() => {
+                // Its id is made here, never typed or matched by name, and
+                // is never one that exists (crate::practice INVARIANT 2).
+                let today = w.today.unwrap_or_else(|| chrono::Local::now().date_naive());
+                let id = crate::practice::fresh_id(&w.state.books, today);
+                w.practice = Some(id.clone());
+                w.run(
+                    "Making the practice company",
+                    None,
+                    &owner,
+                    wake,
+                    move |o| make_books(o, &id, crate::practice::CURRENCY),
+                );
             }
             Step::Connect(agent) => {
                 if let Some(b) = w.state.books.first().cloned() {
@@ -470,6 +499,19 @@ pub fn page(w: &WelcomeUi, p: &Palette, cx: &mut Context<WbApp>) -> AnyElement {
                     cx,
                     Step::MakeBooks,
                 )]),
+                text(
+                    "New here? Try it first in a practice company: separate, made-up, and clearly marked. Your assistant sets it up, records an example expense and a sample receipt, and nothing posts until you say so.",
+                    p,
+                ),
+                row(vec![go(
+                    "welcome-make-practice",
+                    "Start with a practice company".into(),
+                    !busy,
+                    Tone::Plain,
+                    p,
+                    cx,
+                    Step::MakePractice,
+                )]),
             ]
         },
     );
@@ -535,7 +577,11 @@ pub fn page(w: &WelcomeUi, p: &Palette, cx: &mut Context<WbApp>) -> AnyElement {
     let open = have_books.then(|| {
         row(vec![go(
             "welcome-open",
-            format!("{} Open the books", icon::BOOK_OPEN),
+            if w.practice.is_some() {
+                format!("{} Open the practice company", icon::BOOK_OPEN)
+            } else {
+                format!("{} Open the books", icon::BOOK_OPEN)
+            },
             !busy,
             Tone::Accent,
             p,

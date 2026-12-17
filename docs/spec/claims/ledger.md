@@ -432,7 +432,11 @@ INVARIANTS:
      Directory edits alone cannot transfer an old debt, collapse a
      split to one person, or make one member inherit a shared purchase.
      On a shared or reassigned account, an explicit correction identifying
-     one member creditor can resolve the payer. Clearing the tag restores
+     one member creditor can resolve the payer. Repeating a tag after
+     removing a membership or creditor relationship must not cause the
+     liability to fall to someone else. A purchase can name the merchant
+     on a dedicated account. A payment naming a merchant does not
+     establish repayment to the member. Clearing the tag restores
      the account evidence. Even retagging both sides cannot change the
      recorded recipient of an allocation. Conflicting names require
      review even before a payment's date or after its return. Only

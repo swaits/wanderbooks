@@ -400,7 +400,10 @@ cannot reassign an old purchase or settle an ambiguous one. A $40 share
 cannot identify a member as the payer of $100. Separate $60 and $40
 liability accounts support the corresponding split. The MCP restart
 test keeps conflicting names visible before, during and after a returned
-payment. Only the standing payment contributes to the paid amount. Unconfirmed
+payment. Only the standing payment contributes to the paid amount.
+Repeating a former member's tag cannot transfer a purchase or payment.
+A merchant named on a repayment cannot settle a member's claim.
+Unconfirmed
 credits appear separately from expenses in the CSV. An unresolved asset
 debit or possible card payment needs review even with other cards on file. The read-only
 viewer shows the purchase, the payments and the remaining amount

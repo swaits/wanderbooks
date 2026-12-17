@@ -357,6 +357,10 @@ pub struct Ledger {
     /// reimbursement allocations): the one record a member-paid entry's
     /// reimbursement state is derived from (IZ-18, WB-ledger-15).
     entry_settles: std::collections::BTreeMap<EntryId, crate::reimbursements::EntrySettlement>,
+    /// A former owner or creditor must never silently become a merchant
+    /// when an entry's existing tag is repeated. Rebuilt from removals.
+    former_members: std::collections::BTreeSet<crate::PartyId>,
+    former_creditors: std::collections::BTreeSet<(AccountId, crate::PartyId)>,
     /// Directory evidence for posted lines, reconstructed in journal order.
     member_history: HashMap<(EntryId, AccountId), crate::reimbursements::PayerHistory>,
     /// What posted the entries the ledger's other state doesn't say
@@ -432,6 +436,8 @@ impl Ledger {
             conventions: crate::conventions::Conventions::default(),
             annotations: std::collections::BTreeMap::new(),
             entry_settles: std::collections::BTreeMap::new(),
+            former_members: Default::default(),
+            former_creditors: Default::default(),
             member_history: HashMap::new(),
             entry_origins: std::collections::BTreeMap::new(),
             posted_seq: std::collections::BTreeMap::new(),
@@ -880,7 +886,9 @@ impl Ledger {
             ("entry_settles", self.entry_settles == other.entry_settles),
             (
                 "member_history",
-                self.member_history == other.member_history,
+                self.member_history == other.member_history
+                    && self.former_members == other.former_members
+                    && self.former_creditors == other.former_creditors,
             ),
             ("posted_seq", self.posted_seq == other.posted_seq),
             ("entry_origins", self.entry_origins == other.entry_origins),
@@ -5166,6 +5174,9 @@ impl Ledger {
     ) -> Result<(), LedgerError> {
         self.check_set_party_role(id, role, on)?;
         if role == crate::Role::Member && self.parties[&id].roles.contains(&role) != on {
+            if !on {
+                self.former_members.insert(id);
+            }
             let accounts = &self.parties[&id].creditor_of;
             let entries: Vec<_> = self
                 .posted_entries()
@@ -5334,6 +5345,9 @@ impl Ledger {
     ) -> Result<(), LedgerError> {
         self.check_set_party_creditor(id, account, on)?;
         if self.parties[&id].creditor_of.contains(&account) != on {
+            if !on {
+                self.former_creditors.insert((account, id));
+            }
             let entries: Vec<_> = self
                 .posted_entries()
                 .filter(|e| e.lines().iter().any(|l| l.account == account))
@@ -9033,6 +9047,10 @@ impl Ledger {
                 }
             }
         }
+    }
+
+    pub(crate) fn had_payer_role(&self, party: crate::PartyId, account: AccountId) -> bool {
+        self.former_members.contains(&party) || self.former_creditors.contains(&(account, party))
     }
 
     pub(crate) fn payer_history(

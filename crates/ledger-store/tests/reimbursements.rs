@@ -994,3 +994,125 @@ mod payer_history {
         }
     }
 }
+
+#[test]
+fn resending_a_past_members_name_cannot_pay_another_or_drop_a_joint_claim() {
+    use ledger_core::{Ledger, PartyShare, Role, resolve_payer};
+    for (creditor, member, early_tag, joint, payment_tag) in [
+        (true, true, true, false, false),
+        (false, true, true, false, false),
+        (false, true, false, false, false),
+        (true, true, true, true, false),
+        (true, false, false, false, false),
+        (false, true, false, false, true),
+        (false, false, false, false, true), // A payment to a merchant.
+        (true, true, true, true, true),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let book = dir.path().join("member-exit");
+        let mut s = Store::create(&book, Currency::USD).unwrap();
+        let due = s
+            .add_account("2180", "Advances", AccountType::Liability, None, false)
+            .unwrap();
+        let expense = s
+            .add_account("6100", "Supplies", AccountType::Expense, None, false)
+            .unwrap();
+        let bank = s
+            .add_account("1000", "Checking", AccountType::Asset, None, false)
+            .unwrap();
+        let alice = s.add_party("Alice", &[Role::Member]).unwrap();
+        let bob = s
+            .add_party("Other payee", if member { &[Role::Member] } else { &[] })
+            .unwrap();
+        s.set_party_creditor(alice, due, true).unwrap();
+        let day = d(2026, 4, 9);
+        let purchase = post(
+            &mut s,
+            day,
+            "Supplies",
+            &[(expense, Side::Debit, "100"), (due, Side::Credit, "100")],
+        );
+        let payment = post(
+            &mut s,
+            day,
+            "Payee",
+            &[(due, Side::Debit, "100"), (bank, Side::Credit, "100")],
+        );
+        let tagged = if payment_tag { payment } else { purchase };
+        let tag = |s: &mut Store| {
+            if joint {
+                s.set_entry_parties(tagged, &[PartyShare::whole(alice), PartyShare::whole(bob)])
+                    .unwrap();
+            } else {
+                s.set_entry_party(tagged, Some(bob)).unwrap();
+            }
+        };
+        if creditor {
+            s.set_party_creditor(bob, due, true).unwrap();
+        }
+        if early_tag {
+            tag(&mut s);
+        }
+        if creditor {
+            s.set_party_creditor(bob, due, false).unwrap();
+        }
+        if member {
+            s.set_party_role(bob, Role::Member, false).unwrap();
+        }
+        tag(&mut s);
+        let verify = |l: &Ledger| {
+            assert_eq!(
+                resolve_payer(l, tagged, due).known_party_id(),
+                None,
+                "creditor={creditor} member={member} early={early_tag} joint={joint} payment={payment_tag}"
+            );
+            let r = l.reimbursements_report(day, &[]).unwrap();
+            assert_eq!(r.known_paid, Decimal::ZERO);
+            assert_eq!(
+                r.outstanding,
+                if payment_tag {
+                    dec("100")
+                } else {
+                    Decimal::ZERO
+                }
+            );
+            assert_eq!(
+                r.review_credits,
+                if payment_tag {
+                    Decimal::ZERO
+                } else {
+                    dec("100")
+                }
+            );
+            assert_eq!(r.unallocated_payments, dec("100"));
+        };
+        let link = |s: &mut Store| {
+            s.set_entry_reimbursement_allocations(
+                payment,
+                &[alloc(purchase, due, "100")],
+                day,
+                &Default::default(),
+            )
+        };
+        let before = journal_bytes(&book);
+        verify(s.ledger());
+        assert!(link(&mut s).is_err());
+        drop(s);
+        let mut s = Store::open(&book).unwrap();
+        verify(s.ledger());
+        verify(Snapshot::load(&book).unwrap().ledger());
+        assert!(link(&mut s).is_err());
+        assert_eq!(journal_bytes(&book), before);
+        s.verify().unwrap();
+        // Correcting the tag to the member, with evidence, is still possible.
+        s.set_entry_party(tagged, Some(alice)).unwrap();
+        link(&mut s).unwrap();
+        assert_eq!(
+            s.ledger()
+                .reimbursements_report(day, &[])
+                .unwrap()
+                .known_paid,
+            dec("100")
+        );
+    }
+}

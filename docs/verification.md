@@ -1017,9 +1017,13 @@ has no rule of its own for the journal.
     belongs to Rust. `directory_changes_cannot_transfer_a_claim_without_a_new_tag`
     exercises 98,304 transitions on a shared account. It checks the four
     possible sets of named members against every sequence of six edits to
-    two member roles and two creditor links. The store tests reproduce
-    post-then-tag, split shares, corrections, exits and reopen. These checks
-    test how the software treats a record. They cannot identify the person
+    two member roles and two creditor links. Another 98,304 transitions
+    cover untagged purchases and different orders of setting up creditors.
+    On a dedicated account, 4,096 six-step histories check both the purchase
+    and the payment after each step. Repeating a former owner's tag cannot
+    give a claim to the remaining owner, and a payment to a merchant cannot
+    settle that owner's claim. Store and MCP tests repeat the checks after
+    reopening the book. These tests cannot identify the person
     who actually paid. The `record` step alone says only that writing
     allocation evidence moves no ledger balance.
 

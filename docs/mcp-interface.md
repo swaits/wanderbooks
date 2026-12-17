@@ -2248,7 +2248,11 @@ checks the text blob's presence and hash.
     identify the payer of the entire purchase. For a split purchase
     use separate member liabilities with matching shares. Adding a
     creditor leaves earlier purchases on a dedicated account with
-    the original creditor while they remain eligible.
+    the original creditor while they remain eligible. Repeating a tag
+    for a former member leaves the conflict in review. A purchase may name
+    the shop on a dedicated account. Check who received the payment before
+    linking it. A payment tagged to the shop cannot establish repayment to
+    the member.
   - `status` accepts `all`, `open`, `unpaid`, `partial`, `paid`, `overpaid`,
     `legacy_linked` and `needs_review`. `payer` accepts a party id or name.
     Filtered totals include only selected expenses. Each `ledger_balance`

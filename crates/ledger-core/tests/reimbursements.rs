@@ -1983,3 +1983,56 @@ fn untagged_claims_follow_the_original_directory_in_every_setup_order() {
         }
     }
 }
+
+/// Exercise repeated metadata calls on an initially dedicated account.
+/// Once Bob is named, his membership or creditor status may make him
+/// ineligible, but that can never designate Alice by elimination.
+#[test]
+fn a_former_member_is_not_a_shop_when_the_same_tag_is_sent_again() {
+    use ledger_core::{PartyShare, Role, resolve_payer};
+    let mut f = named_fixture();
+    let due = f.due_alice;
+    let alice = f.l.creditors_of(due)[0];
+    let bob = f.l.creditors_of(f.due_bob)[0];
+    let buy = f.record(1, f.supplies, due, "100");
+    let pay = f.record(2, due, f.cash, "100");
+    let mut checked = 0;
+    for edits in 0..4_u32.pow(6) {
+        let mut l = f.l.clone();
+        let (mut member, mut creditor, mut tagged, mut joint) = (true, false, false, false);
+        for pos in 0..6 {
+            let edit = (edits >> (2 * pos)) & 3;
+            match edit {
+                0 => {
+                    member = !member;
+                    l.set_party_role(bob, Role::Member, member).unwrap();
+                }
+                1 => {
+                    creditor = !creditor;
+                    l.set_party_creditor(bob, due, creditor).unwrap();
+                }
+                _ => {
+                    tagged = true;
+                    joint = edit == 3;
+                    let both = [PartyShare::whole(bob), PartyShare::whole(alice)];
+                    for entry in [buy, pay] {
+                        l.set_entry_parties(entry, if joint { &both } else { &both[..1] })
+                            .unwrap();
+                    }
+                }
+            }
+            for entry in [buy, pay] {
+                let actual = resolve_payer(&l, entry, due).known_party_id();
+                if !tagged {
+                    assert_eq!(actual, Some(alice));
+                } else if joint || !member || !creditor {
+                    assert_eq!(actual, None, "edits={edits} at {pos}");
+                } else if edit == 2 || actual.is_some() {
+                    assert_eq!(actual, Some(bob));
+                }
+                checked += 1;
+            }
+        }
+    }
+    assert_eq!(checked, 49_152);
+}

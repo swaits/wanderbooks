@@ -516,12 +516,21 @@ fn entry_payer(ledger: &Ledger, entry: EntryId, account: AccountId) -> PayerReso
         candidates.extend(&h.at_post);
         candidates.extend(&h.later);
     }
+    // A purchase can name a merchant. A payment naming someone else
+    // cannot settle this member's claim, even on a dedicated account.
+    // Removing a role does not turn a former member into a merchant.
+    let purchase = !parties.is_empty()
+        && ledger
+            .get_entry(entry)
+            .and_then(|e| entry_net_credit(e, account).ok())
+            .is_some_and(|credit| credit > Decimal::ZERO);
     let named: Vec<_> = parties
         .iter()
         .filter(|p| {
-            is_member(ledger, p.party)
+            !purchase
+                || is_member(ledger, p.party)
                 || candidates.contains(&p.party)
-                || previous.is_some_and(|ids| ids.contains_key(&p.party))
+                || ledger.had_payer_role(p.party, account)
         })
         .collect();
     let inferred = inferred_creditor(&creditors, history);

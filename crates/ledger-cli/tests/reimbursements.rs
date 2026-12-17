@@ -868,3 +868,94 @@ fn a_return_cannot_silently_reassign_a_purchase_in_an_assistant_report() {
     verify(&mut books.session("reopened"));
     assert_eq!(before, books.journal_raw());
 }
+
+#[test]
+fn an_assistant_cannot_turn_a_former_owner_or_a_shop_into_a_repayment() {
+    let books = Books::with("reimb-past", "USD", Some(SETTINGS));
+    let mut w = books.session("past");
+    add_account(&mut w, "1000", "Checking", "asset");
+    add_account(&mut w, "6100", "Purchases", "expense");
+    let due = add_account(&mut w, "2170", "Advances", "liability");
+    for (name, role) in [
+        ("Alice", "member"),
+        ("Bob", "member"),
+        ("Shop", "contractor"),
+    ] {
+        ok(
+            &mut w,
+            "books.add_party",
+            json!({"name":name,"roles":[role]}),
+        );
+    }
+    let creditor = |w: &mut Wire, name: &str, codes: Vec<&str>| {
+        ok(
+            w,
+            "books.update_party",
+            json!({"party":name,"creditor_of":codes}),
+        );
+    };
+    let tag = |w: &mut Wire, id: u64, name: &str| {
+        ok(
+            w,
+            "books.set_entry_party",
+            json!({"entry_id":id,"party":name}),
+        );
+    };
+    creditor(&mut w, "Alice", vec!["2170"]);
+    let purchase = post_entry(
+        &mut w,
+        "2026-04-01",
+        "Books",
+        &[("6100", "debit", "100.00"), ("2170", "credit", "100.00")],
+    );
+    let payment = post_entry(
+        &mut w,
+        "2026-04-02",
+        "Payment",
+        &[("2170", "debit", "100.00"), ("1000", "credit", "100.00")],
+    );
+    creditor(&mut w, "Bob", vec!["2170"]);
+    tag(&mut w, purchase, "Bob");
+    let report = |w: &mut Wire| ok(w, "books.reimbursements", json!({"as_of":"2026-04-03"}));
+    assert_eq!(report(&mut w)["expenses"][0]["payer"]["name"], "Bob");
+    creditor(&mut w, "Bob", vec![]);
+    ok(
+        &mut w,
+        "books.set_party_roles",
+        json!({"party":"Bob","remove":["member"]}),
+    );
+    tag(&mut w, purchase, "Bob");
+    let link = json!({"entry_id":payment,"as_of":"2026-04-03",
+        "allocations":[{"expense_id":purchase,"account_id":due,"amount":"100.00"}]});
+    let refused = |w: &mut Wire| {
+        let before = books.journal_raw();
+        assert!(answer_of(&w.call("books.set_entry_settles", link.clone())).is_err());
+        assert_eq!(books.journal_raw(), before);
+    };
+    for pass in 0..2 {
+        if pass == 1 {
+            drop(w);
+            books.restart();
+            w = books.session("reopened");
+        }
+        let r = report(&mut w);
+        assert_eq!(r["review_credits"], "100.00");
+        assert_eq!(r["outstanding"], "0.00");
+        assert!(r["expenses"][0]["open"].is_null());
+        refused(&mut w);
+    }
+    // A shop on the purchase is evidence about where Alice spent her money.
+    // A shop on the payment cannot confirm that the company paid Alice.
+    tag(&mut w, purchase, "Shop");
+    tag(&mut w, payment, "Shop");
+    let r = report(&mut w);
+    assert_eq!(r["outstanding"], "100.00");
+    assert_eq!(r["expenses"][0]["payer"]["name"], "Alice");
+    assert_ne!(r["payments"][0]["payer"]["status"], "known");
+    refused(&mut w);
+    tag(&mut w, payment, "Alice");
+    ok(&mut w, "books.set_entry_settles", link);
+    let r = report(&mut w);
+    assert_eq!(r["outstanding"], "0.00");
+    assert_eq!(r["known_paid"], "100.00");
+}

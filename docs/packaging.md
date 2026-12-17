@@ -91,14 +91,11 @@ What the trial found, each of which is built around now:
    `an_update_never_replaces_another_apps_appimage`). Still not run
    against a real image mount: the first trial of a built AppImage checks
    that `update` and a restart find the image there.
-8. **Onboarding with no terminal does not exist yet.** The unit's Done-when
-   (1) says an AppImage "opens, onboards and posts an entry with no
-   terminal". The AppImage opens (a bare launch is the viewer), but the viewer
-   opens only an existing book (`ledger_gui::book_in_root`), and a data root
-   and a first book come from `wanderbooks setup` and `books create`, which
-   need a terminal. A first-run path in the viewer ("New books…" is in its
-   menu, but the menu is not reachable until a book is open) is not in P11a's
-   steps. It is the gap between this wave's AppImage and Done-when (1).
+8. **First run.** The original P11a AppImage required a terminal for
+   setup. The 0.1.2 viewer can create the private folder, a separate
+   practice company and a local assistant connection. The assistant
+   still needs to be installed and configured. It handles drafting and
+   posting over MCP. See [the desktop setup steps](install.md#try-a-draft-with-an-assistant).
 
 By hand, on this machine, against a throwaway release folder made by `just
 local-release` (a key from `cargo packager signer generate`; the feed

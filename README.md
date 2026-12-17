@@ -14,12 +14,12 @@ statements. It cannot open a bank account, hold funds or move money.
 
 ## Try the desktop preview
 
-1. [Download Wanderbooks for macOS, Windows or Linux](https://github.com/swaits/wanderbooks/releases).
+1. [Get the 0.1.2 preview for macOS, Windows or Linux](https://github.com/swaits/wanderbooks/releases/tag/v0.1.2).
    **Use sample data only in the preview.** Follow the
    [installation guide](docs/install.md) and the notes for your version.
-2. Explore Juniper Studio to see transactions, receipts and reports. To try
-   writing an entry, choose **Start with a practice company** if offered.
-   Otherwise create separate test books and give them a distinctive short
+2. On first launch choose **Set it up**, then **Start with a practice
+   company** under **Your first books**. Already have books? Use
+   **Books → New books…** and give the test company a distinctive short
    name such as `studio-practice`. The currency is permanent.
 3. Open **Books → Connect an assistant…** in that company. Check the
    company name and short name before sending a request. Ask the assistant
@@ -31,14 +31,12 @@ statements. It cannot open a bank account, hold funds or move money.
 A draft leaves profit unchanged. Posting the sample lowers profit and
 checking by $29.
 
-**Which version has which features?** The [0.1.1 preview](https://github.com/swaits/wanderbooks/releases/tag/v0.1.1)
-can connect to Claude Code or Codex. It already supports importing a
-standard bank CSV as drafts through an assistant. The practice guide,
+**Returning from an earlier preview?** The 0.1.2 Mac app is signed and
+notarized. All three platforms include the new practice guide,
 [card CSV preview](docs/practice.md#try-a-card-preview-without-importing),
-in-place draft category changes and itemized reimbursement report require
-a newer build from `main`. Ask your assistant to show you each amount
-and its direction before importing. It can flag possible duplicates and
-ask about mixed personal and business charges.
+in-place draft category changes and itemized reimbursement report.
+Try the [sample retest](docs/preview-retest.md) with your assistant.
+For a read-only tour without an assistant, [open Juniper Studio](docs/install.md#explore-juniper-studio).
 
 Each company has its own ledger and assistant permissions. Switching tabs
 changes your view. It does not change the company an existing assistant

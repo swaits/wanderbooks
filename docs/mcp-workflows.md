@@ -6,6 +6,11 @@
 
 ---
 
+**Using preview 0.1.2?** The cost estimates and missing features below
+describe an older revision. For current instructions, see the
+[practice guide](practice.md), [bank and card imports](../crates/ledger-mcp/handbook/files-in-out.md)
+and [member reimbursements](../crates/ledger-mcp/handbook/evidence-and-receipts.md).
+
 **Update since the review.** The onboarding guidance in D1 is fixed.
 `books.start` and the `onboard` prompt now ask for approval before
 `books.set_setting` saves the proposed values. The tool still saves immediately.
@@ -66,7 +71,7 @@ Every workflow table separates five orthogonal cost dimensions so gains on one a
    - `books.post_entry` and `books.discard_draft` hash **only the target draft's canonical state + `settings_seq`**. Unrelated posts by other sessions (or confirming Draft #1 before Draft #2) do **not** invalidate Draft #2's preview.
    - **All 13 other `PostWhenConfirmed` tools** (`reverse_entry`, `run_schedules`, `dispose_asset`, `close_period`, `reconcile`, `purge_tin`, `create_invoice`, `create_bill`, `receive_payment`, `pay_bill`, `write_off_invoice`, `consolidate_duplicates`, `audit`) use `Preview::operation` (`helpers.rs:854-865`), which hashes **`head_seq`**. Therefore, **confirming item #1 immediately invalidates previews #2..N with `stale_preview`**, forcing a strict `preview -> human confirm -> confirm` cycle **one item at a time** (or re-previewing after every single confirm).
 3. **D-46 File Ingress/Egress Dance (`crates/ledger-mcp/src/tools/files.rs:41-64,176-331`)**: Five legacy inline arguments (`content_base64`, `sha256` outside `begin_upload`/`find_attachment`, `csv_text`, `w9_content_base64`, `w9_sha256`) are hard-refused before dispatch. Every new file ingress requires **4 steps** (`sha256sum`/size -> `books.begin_upload` -> `wanderbooks upload` -> filing tool) and **3 inference rounds** (2 if `existing_attachment_id` deduplicates). Every file egress (`export`, `export_cpa_package`, `asset_labels`, `vendor_1099(csv=true)`, `get_w9`, `document(pdf=true)`, `workpaper`, `get_receipt(view=page_image|bytes)`) returns a `wanderbooks download` CLI command valid for 15 minutes.
-4. **No Draft Line Editing (`crates/ledger-core/src/ledger.rs`, `crates/ledger-mcp/src/tools/entries.rs`)**: `Ledger` has `create_entry`, `add_line`, `set_line_class` (not exposed as an MCP tool), `discard_draft`, `post_entry`, and `reverse_entry` — **no `remove_line` or `edit_line`**. Changing an offset account or class on an existing draft (e.g., after `books.import_bank_csv` or `books.run_recurring`) requires discarding the draft (2 calls: preview + confirm) and re-drafting it from scratch (`draft_entry` + `L`×`add_line`).
+4. **Draft line changes at the baseline.** The baseline had no general `remove_line` or `edit_line`. Changing an offset account required discarding the draft (preview and confirm) and re-drafting it (`draft_entry` and `L` calls to `add_line`). In 0.1.2, use `books.set_draft_line_account` to change an account and `books.preview_entry` to review the change.
 5. **Instruction / Prompt / Code Drifts Discovered by Static Analysis**:
 
 | # | Location | Stated Behavior | Actual Source Behavior | Impact |
@@ -181,7 +186,7 @@ Let `L` = entry lines (`≥ 2`), `E` = entries in a batch, `R_new` = 1 if receip
 | **Worst (6-line split FX expense, new vendor + new account + receipt + approval rule + `set_entry_settles` + previewed before receipt causing `stale_preview`)** | Tools / ParReads / Rounds / CLI / Human | `15 + L = 21` / `2` / `13–15` / `2` / `3` (confirm + approver + settle check) | `12` / `2` / `8` / `2` / `3` |
 
 - **Unsupported steps (honest limits):**
-  - **No line editing/removal on a draft**: if the human asks to adjust one line after seeing the preview, the agent must `books.discard_draft` (2 calls) and rebuild from scratch (`1 + L` calls).
+  - **Baseline cost for changing a line.** This model charged two calls to discard the draft and `1 + L` calls to rebuild it. The 0.1.2 account change takes one call before a fresh preview.
   - **No batch `books.post_entries`**: confirming `E` drafts requires `E` separate `books.post_entry` calls (though `post_entry`'s entry-scoped digest allows confirming them in one turn without `stale_preview`!).
 
 ---
@@ -232,19 +237,27 @@ Let `F` = receipts ingested, `P` = pages inspected on a scanned PDF (`P=0` if te
 
 ### W4. Bank Import and Categorization
 
+> **Available in 0.1.2.** Use `books.preview_bank_csv` for a read-only
+> review with mapped columns, totals and possible duplicate matches.
+> For a signed card column specify `positive_purchases`. Resolve flags and
+> review every page before calling `books.import_bank_csv` with the current
+> `preview_digest`. Use `books.set_draft_line_account` to correct an
+> account in place and preview the changed draft again. These tools
+> address points 2, 3 (account changes) and 5 in the historical review below.
+
 - **Scope:** Archiving a bank/credit-card CSV export (`import_source`), importing transactions as draft entries with categorization rules, resolving ambiguous slash dates (`date_order`) and TIN-masked bank descriptions, re-categorizing unmapped drafts (`default_offset_code`), deduplicating overlapping exports, tagging parties/instruments/projects, attaching receipts where required, and posting the batch.
 - **Source refs:** `tools/entries.rs:709-880`, `tools/attachments.rs:143-204`, `tools/files.rs:78-83,254-331`, `tools/drafts.rs:114-256`, `handbook/files-in-out.md:10-12`, `handbook/attachments.md:6`, `mcp_journeys.rs:2514-2581`, `oracle_mcp.rs:3149-3216`.
 - **Exact existing tools:** `books.chart`, `books.conventions`, `books.parties`, `books.instruments`, `books.begin_upload`, `books.file_document`, `books.import_bank_csv`, `books.list_drafts`, `books.get_entry`, `books.discard_draft`, `books.draft_entry`, `books.add_line`, `books.set_entry_party`, `books.set_entry_instrument`, `books.attach_receipt`, `books.set_draft_state`, `books.post_entry`, `books.digest`.
 - **Needed inputs & dependencies — Major Friction Points Discovered in Source:**
   1. **Double-upload of the exact same CSV file!** `books.file_document` requires `purpose: "document"` (`files.rs:79`), whereas `books.import_bank_csv` requires `purpose: "import"` (`files.rs:81`). Because uploads are single-use (`files::filed(claim)`), obeying `handbook/attachments.md:6` ("File a bank export before importing it and pass `source_attachment_id`") requires **two `begin_upload` calls and two `wanderbooks upload` executions of the exact same CSV bytes**!
-  2. **No dry-run preview & no duplicate detection:** `import_bank_csv` immediately creates `N` drafts all-or-none (`entries.rs:797-843`). It checks closed periods, **not** whether a row was already posted or drafted in a prior import.
-  3. **No in-place draft re-categorization:** Every row falling into `default_offset_code` (say `U` unmapped rows) **cannot** have its offset account changed or a project `class` added! Each unmapped row requires `books.discard_draft` (preview + confirm = 2 calls) + `books.draft_entry` + `2 × books.add_line` (3 calls) = **5 calls per recategorized row**!
+  2. **At the baseline there was no dry run or duplicate detection.** `import_bank_csv` immediately created `N` drafts all-or-none (`entries.rs:797-843`). It checked closed periods and missed rows already posted or drafted in a prior import.
+  3. **The original workflow rebuilt each recategorized draft.** Discarding it (preview and confirm), calling `books.draft_entry` and adding two lines took five calls per row. The figures below use that historical cost.
   4. **No `party`, `instrument`, or `class` rules on `import_bank_csv`:** Every imported draft that survives must still be tagged with `books.set_entry_party` (mandatory under `parties = "require"`) and optionally `books.set_entry_instrument` (for card/debit 1099 exclusion).
-  5. **No `invert_signs` flag for credit-card CSVs:** `entries.rs:803-807` hard-codes negative = money out (`Credit` bank/card, `Debit` offset) and positive = money in (`Debit` bank/card, `Credit` offset). Credit-card exports that report purchases as positive numbers must be rewritten outside Wanderbooks before upload.
+  5. **The original reader assumed negative purchases.** This forced a separate conversion for card exports with positive purchases. In 0.1.2, map the original file and set `positive_purchases: true` for these cards.
 
-#### Real Current Trace vs Proposed Trace (W4 Typical: Monthly Bank CSV with `N=25` Rows, `U=5` Unmapped/Recategorized, `D=2` Overlap Duplicates, 10 Need Receipts, `parties="require"`)
+#### Historical Baseline vs Proposal (W4 Typical: Monthly Bank CSV with `N=25` Rows, `U=5` Unmapped/Recategorized, `D=2` Overlap Duplicates, 10 Need Receipts, `parties="require"`)
 
-- **Current trace:**
+- **Baseline at `e9bd65b9a`**
   1. Parallel reads: `books.chart()`, `books.conventions(kind="mapping")`, `books.parties()`, `books.instruments()` [R1] + shell `sha256sum` [CLI1].
   2. **First upload (archive):** `books.begin_upload(purpose="document")` [R2] -> `wanderbooks upload` [CLI2] -> `books.file_document(category="import_source")` [R3] -> `source_attachment_id`.
   3. **Second upload (import):** `books.begin_upload(purpose="import")` [R4] -> `wanderbooks upload` [CLI3] -> `books.import_bank_csv(upload_id, bank_account_code, default_offset_code, rules, source_attachment_id)` [R5] -> creates 25 drafts (no parties/instruments).

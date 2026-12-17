@@ -149,7 +149,7 @@ footer { padding: 72px 0 48px; color: var(--faint); font-size: 14px; display: fl
     <div class="eyebrow">Free and open source</div>
     <h1>Turn Claude or Codex into a full bookkeeping system.</h1>
     <p class="lede">Keep double-entry books on your computer. Ask your assistant to draft an expense, then check the accounts, amount and receipt in the read-only viewer. <b>Wanderbooks is free.</b> Your assistant provider may charge for a plan or usage.</p>
-    <a class="download" href="https://github.com/swaits/wanderbooks/releases">Get the desktop preview</a>
+    <a class="download" href="https://github.com/swaits/wanderbooks/releases/tag/v0.1.2">Get the desktop preview</a>
     <p class="note">Mac, Windows and Linux · Use sample data only in the preview. Explore Juniper Studio without an account or an assistant.</p>
     <div class="equation">
       <div class="term"><div class="t">Claude Code or Codex</div><div class="d">the AI you already use</div></div>
@@ -195,7 +195,7 @@ footer { padding: 72px 0 48px; color: var(--faint); font-size: 14px; display: fl
     <p class="sub">Ask for a draft first. Check it against the receipt or statement before you approve a posting.</p>
     <div class="grid">
       <div class="card ask"><div class="say">Draft the $84.17 Apple charge and show me the receipt.</div><p>Share the receipt with your assistant or give it access to the source. Check the proposed date, amount, company and accounts.</p></div>
-      <div class="card ask"><div class="say">Check this sample card CSV before importing it.</div><p>On the latest source build, preview purchases, refunds, possible duplicates and totals. Decide which rows to keep before creating drafts.</p></div>
+      <div class="card ask"><div class="say">Check this sample card CSV before importing it.</div><p>Preview purchases, refunds, categories, possible duplicates and totals. Check which way the money moved before creating drafts.</p></div>
       <div class="card ask"><div class="say">The domain renewal went to the wrong account. Show me the correction.</div><p>Review the category before posting. A posted mistake needs a reversal and a corrected entry so the history stays visible.</p></div>
       <div class="card ask"><div class="say">Show me every Adobe charge this year.</div><p>Finds the charges. Click View to open the search, then select a charge to see its receipt.</p></div>
       <div class="card ask"><div class="say">Why did software spending jump in March?</div><p>Traces the increase to the entries and receipts behind it and explains what changed.</p></div>
@@ -289,13 +289,13 @@ footer { padding: 72px 0 48px; color: var(--faint); font-size: 14px; display: fl
 
   <section id="install">
     <h2>Install</h2>
-    <p class="sub">Choose your download on the <a href="https://github.com/swaits/wanderbooks/releases">desktop releases page</a> and follow the instructions for that version. Use sample data in the preview.</p>
+    <p class="sub">Choose your download on the <a href="https://github.com/swaits/wanderbooks/releases/tag/v0.1.2">0.1.2 release page</a> and follow the instructions for your system. Use sample data in the preview.</p>
     <div class="grid">
-      <div class="card"><h3>macOS</h3><p>Drag Wanderbooks from the disk image into Applications. The <a href="https://github.com/swaits/wanderbooks/releases/tag/v0.1.1">0.1.1 preview</a> lacks Apple notarization. Follow its download checks if macOS warns you.</p></div>
+      <div class="card"><h3>macOS</h3><p>Drag Wanderbooks from the disk image into Applications and open it there. The universal app for Apple silicon and Intel is signed and notarized.</p></div>
       <div class="card"><h3>Windows</h3><p>Open the x64 installer. When it finishes, choose Wanderbooks from Start.</p></div>
       <div class="card"><h3>Linux</h3><p>Install the package for your distribution, or make the AppImage executable and open it.</p></div>
     </div>
-    <p>Explore Juniper Studio to see sample transactions. To try a draft, choose <b>Start with a practice company</b> if available. In older versions, create separate sample books with a distinctive short name. Open <b>Books → Connect an assistant…</b> in that company. Ask which company it can see before you share a sample receipt.</p>
+    <p>On first launch, choose <b>Start with a practice company</b>. Already have books? Choose <b>Books → New books…</b> for a separate test company. Open <b>Books → Connect an assistant…</b> in that company. Check the short name against the one on the tab, then <a href="https://github.com/swaits/wanderbooks/blob/v0.1.2/docs/practice.md">try a $29 sample expense</a> with a receipt and review it before posting.</p>
     <details><summary>Build from source on Linux or macOS</summary>
     <p>Review the <a href="install.sh">installer</a> first. It installs Rust if needed and sets up Wanderbooks. Then run <code class="inline">wanderbooks gui</code> to choose your sample company and connect your assistant.</p>
     <div class="install">
@@ -311,7 +311,7 @@ footer { padding: 72px 0 48px; color: var(--faint); font-size: 14px; display: fl
     <details><summary>What does it cost?</summary><p>Wanderbooks has no subscription, account fee or per-company charge. You can view the demo for free. Your assistant provider sets the price of its own plan or usage.</p></details>
     <details><summary>Does it replace my bank?</summary><p>No. Use your bank to send money, receive payments and get statements. Use Wanderbooks to record and reconcile that activity.</p></details>
     <details><summary>What does MCP do?</summary><p>MCP connects your assistant to Wanderbooks. It lets the assistant request a report, create a draft or attach a receipt. You choose which company and permissions it gets.</p></details>
-    <details><summary>Do I need a terminal?</summary><p>You can install the desktop preview and explore the sample books with clicks. For bookkeeping, choose a supported assistant in the app. Its own setup may need an account or additional software.</p></details>
+    <details><summary>Do I need a terminal?</summary><p>You can install the desktop preview and create a practice company with clicks. Assistant setup varies. To explore the <a href="https://github.com/swaits/wanderbooks/blob/v0.1.2/docs/install.md#explore-juniper-studio">Juniper Studio demo</a>, run the command for your system.</p></details>
     <details><summary>How does it find my receipts?</summary><p>Share a sample receipt with your assistant and ask it to attach the file to a draft. Email access is separate and depends on the assistant and the permissions you grant.</p></details>
     <details><summary>Where are my books and what can an assistant see?</summary><p>The journal and receipts stay on your computer. Each company has its own assistant connections. Check the company and permissions before sharing a file. Data the assistant reads may go to its provider. Other access you grant to files or email is separate.</p></details>
     <details><summary>What if the AI gets something wrong?</summary><p>Ask to review the draft and its receipt before posting. Correct a posted mistake with a reversing entry so both the original and correction remain visible.</p></details>

@@ -1210,6 +1210,166 @@ fn guard_reinstated_payment_is_again_an_overlap() {
     );
 }
 
+/// Reverse posted entry `target`, and give the reversal's id.
+fn reverse(w: &mut Wire, target: u64, date: &str, reason: &str) -> u64 {
+    let mut args = json!({"entry_id": target, "date": date, "description": reason});
+    let p = answer_of(&w.call("books.reverse_entry", args.clone())).unwrap();
+    args["confirmed"] = json!(true);
+    args["preview"] = p["preview"].clone();
+    let r = answer_of(&w.call("books.reverse_entry", args)).unwrap();
+    r["reversal_id"]
+        .as_u64()
+        .or_else(|| r["entry_id"].as_u64())
+        .unwrap_or_else(|| panic!("{r}"))
+}
+
+/// A payment out of checking on `dates[0]`, then a chain of reversals, each
+/// of the one before. Gives every entry's id in order.
+fn paid_then_reversed(w: &mut Wire, amount: &str, dates: &[&str]) -> Vec<u64> {
+    let first = draft_entry(
+        w,
+        dates[0],
+        "Deposit to landlord",
+        "1000",
+        "credit",
+        "6030",
+        amount,
+    );
+    post_entry(w, first);
+    let mut ids = vec![first];
+    for (i, date) in dates.iter().enumerate().skip(1) {
+        let reason = if i % 2 == 1 {
+            "Payment returned by bank"
+        } else {
+            "Payment went through again"
+        };
+        ids.push(reverse(w, ids[i - 1], date, reason));
+    }
+    ids
+}
+
+#[test]
+fn guard_a_returned_payment_and_its_return_are_both_already_booked() {
+    let (books, mut w) = setup("returned-payment");
+    let ids = paid_then_reversed(&mut w, "500.00", &["2026-03-03", "2026-04-01"]);
+    let mut args = standard_csv(
+        &mut w,
+        b"Date,Description,Amount\n2026-03-03,Deposit to landlord,-500.00\n\
+          2026-04-01,Payment returned by bank,500.00\n",
+    );
+    let p = preview(&mut w, &args);
+    let posted = |id: u64, ok: bool| [("existing_posted".to_string(), Some(id), ok)];
+    assert_eq!(flags(&p, 0), posted(ids[0], false), "{p}");
+    assert_eq!(flags(&p, 1), posted(ids[1], false), "{p}");
+    assert_eq!(p["ready_to_import"], false);
+
+    // A plain call, with no preview, is refused whole too.
+    let refusal = refused_whole(&books, &mut w, args.clone());
+    assert!(refusal.contains("books.preview_bank_csv"), "{refusal}");
+
+    // Each row answers for its own entry: the other's id settles nothing.
+    args["row_decisions"] = json!([
+        {"source_row": 2, "action": "import", "accept_entry_ids": [ids[1]]},
+        {"source_row": 3, "action": "skip"},
+    ]);
+    let p = preview(&mut w, &args);
+    assert_eq!(p["ready_to_import"], false, "{p}");
+    assert!(flags(&p, 0).contains(&("accepted_entry_not_matched".into(), Some(ids[1]), false)));
+
+    // Separate transactions, said by name: both kept, once per request_key.
+    args["row_decisions"] = json!([
+        {"source_row": 2, "action": "import", "accept_entry_ids": [ids[0]]},
+        {"source_row": 3, "action": "import", "accept_entry_ids": [ids[1]]},
+    ]);
+    let p = preview(&mut w, &args);
+    assert_eq!(p["ready_to_import"], true, "{p}");
+    args["preview_digest"] = p["preview_digest"].clone();
+    args["request_key"] = json!("returned-payment-1");
+    let once = answer_of(&w.call("books.import_bank_csv", args.clone())).unwrap();
+    assert_eq!(once["count"], 2);
+    let journal = books.journal_raw();
+    let again = answer_of(&w.call("books.import_bank_csv", args)).unwrap();
+    assert_eq!(again["imported"], once["imported"]);
+    assert_eq!(books.journal_raw(), journal, "a retry wrote");
+}
+
+/// Every chain shape: which of its entries the bank's own rows for those
+/// dates must be matched to. Entries of one chain on one date cancel in
+/// pairs, and what is left over moved money on that date.
+#[test]
+fn guard_every_dated_movement_of_a_reversal_chain_is_an_overlap() {
+    let (_books, mut w) = setup("reversal-chains");
+    const A: &str = "2026-03-03";
+    const B: &str = "2026-04-01";
+    const C: &str = "2026-05-06";
+    const D: &str = "2026-06-09";
+    // Chain dates, then the positions in it still matched.
+    let chains: [(&[&str], &[usize]); 10] = [
+        (&[A], &[0]),
+        (&[A, A], &[]),           // a mistake voided the same day
+        (&[A, B], &[0, 1]),       // returned later
+        (&[A, A, A], &[0]),       // voided and restored the same day
+        (&[A, B, B], &[0]),       // the return itself was a mistake
+        (&[A, B, C], &[0, 1, 2]), // returned, then paid again later
+        (&[A, A, B], &[2]),       // voided the same day, restored later
+        (&[A, B, B, B], &[0, 1]), // the return voided and restored
+        (&[A, B, B, C], &[0, 3]), // a mistaken return, a real one later
+        (&[A, B, C, D], &[0, 1, 2, 3]),
+    ];
+    for (n, (dates, kept)) in chains.iter().enumerate() {
+        let amount = format!("{}.00", 100 + n);
+        let ids = paid_then_reversed(&mut w, &amount, dates);
+        // One bank row for every date and direction the chain touches.
+        let mut rows: Vec<(&str, bool)> = Vec::new();
+        for (i, date) in dates.iter().enumerate() {
+            if !rows.contains(&(*date, i % 2 == 1)) {
+                rows.push((*date, i % 2 == 1));
+            }
+        }
+        let mut csv = String::from("Date,Description,Amount\n");
+        for (date, money_in) in &rows {
+            let sign = if *money_in { "" } else { "-" };
+            // Worded unlike the books, so only date, side and amount match.
+            csv.push_str(&format!("{date},ACH 77,{sign}{amount}\n"));
+        }
+        let args = standard_csv(&mut w, csv.as_bytes());
+        let p = preview(&mut w, &args);
+        for (r, (date, money_in)) in rows.iter().enumerate() {
+            let want: Vec<_> = kept
+                .iter()
+                .filter(|&&i| dates[i] == *date && (i % 2 == 1) == *money_in)
+                .map(|&i| ("existing_posted".to_string(), Some(ids[i]), false))
+                .collect();
+            assert!(want.len() <= 1);
+            assert_eq!(flags(&p, r), want, "chain {dates:?}, row {r}: {p}");
+        }
+        assert_eq!(p["ready_to_import"], kept.is_empty(), "chain {dates:?}");
+    }
+}
+
+#[test]
+fn guard_a_reversed_payment_takes_one_row_and_keeps_the_match_windows() {
+    let (_books, mut w) = setup("reversed-one-to-one");
+    let ids = paid_then_reversed(&mut w, "500.00", &["2026-03-03", "2026-04-01"]);
+    // Two like payments in the file, one booked: one match, one repeat. The
+    // bank's dates differ from the books' by a day or two.
+    let args = standard_csv(
+        &mut w,
+        b"Date,Description,Amount\n2026-03-04,Deposit to landlord,-500.00\n\
+          2026-03-04,Deposit to landlord,-500.00\n\
+          2026-04-03,RETURNED PAYMENT,500.00\n\
+          2026-04-20,Payment returned by bank,500.00\n\
+          2026-04-01,Payment,500.01\n",
+    );
+    let p = preview(&mut w, &args);
+    let posted = |id: u64| ("existing_posted".to_string(), Some(id), false);
+    assert_eq!(flags(&p, 0), [posted(ids[0])], "{p}");
+    assert_eq!(flags(&p, 1), [("repeated_source_row".into(), None, false)]);
+    assert_eq!(flags(&p, 2), [posted(ids[1])], "{p}");
+    assert_eq!(flags(&p, 3), [], "19 days is too far: {p}");
+    assert_eq!(flags(&p, 4), [], "another amount: {p}");
+}
+
 // ------------------------------------------------- review guards
 
 /// What a refused import must leave alone: the journal, and the upload.

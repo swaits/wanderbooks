@@ -22,13 +22,16 @@
 //!      unambiguous legacy 3/4-column calls keep working unchanged.
 //!   5. Legitimate duplicates are never silently discarded: repeated rows or
 //!      overlapping rows are flagged and kept when explicitly marked `import`.
-//!   6. A kept row that matches standing entries is resolved only by naming
+//!   6. A kept row that matches booked entries is resolved only by naming
 //!      each one in `accept_entry_ids`. No other decision on the row, and no
 //!      earlier acceptance, covers an entry that appeared since.
 //!   7. A signed amount column into a liability account always needs an
 //!      explicit `positive_purchases`: no count of signs settles it.
 //!   8. `source_attachment_id` is a current `import_source` whose recorded
 //!      SHA-256 is the upload's.
+//!   9. A reversal dated after its original hides neither: both moved money
+//!      on their own dates, so a row can match each. Entries of one reversal
+//!      chain on one date cancel in pairs, and an odd one left over matches.
 //! ```
 
 use super::*;
@@ -46,7 +49,7 @@ const SAME_DESCRIPTION_DAYS: i64 = 10;
 const MATCHES_LISTED: usize = 10;
 
 /// How matches are found, told in every preview.
-const MATCHING_NOTE: &str = "A bank row is compared with drafts and standing posted entries on the same account, for exactly the same amount. Flagged: any entry on the same date and side; one within 3 days whose description is similar (shares a word, or contains the other); one within 10 days whose description is the same. An entry on the opposite side is flagged only on the same date with a similar description. Reversed entries are left out. A match is a question, not proof of a duplicate, and no flag is not proof there is none: an entry further away, for another amount (a fee, a tip, a split or combined payment), in another account, or reworded and on another date is not found.";
+const MATCHING_NOTE: &str = "A bank row is compared with drafts and posted entries on the same account, for exactly the same amount. Flagged: any entry on the same date and side; one within 3 days whose description is similar (shares a word, or contains the other); one within 10 days whose description is the same. An entry on the opposite side is flagged only on the same date with a similar description. An entry and its reversal on different dates are each compared on their own date, since a payment may be returned later. On the same date they cancel, and neither is compared. A match is a question, not proof of a duplicate, and no flag is not proof there is none: an entry further away, for another amount (a fee, a tip, a split or combined payment), in another account, or reworded and on another date is not found.";
 
 fn format_entry_description(desc: &str) -> String {
     format!("Bank import — {desc}")
@@ -92,13 +95,38 @@ fn descriptions_similar(na: &str, nb: &str) -> bool {
 /// amount (positive = money in), normalized description.
 type RowKey = (chrono::NaiveDate, Decimal, String);
 
-/// One standing line on the bank account.
+/// One draft or posted line on the bank account.
 struct LedgerBankLine {
     entry_id: u64,
     status: &'static str,
     side: Side,
     /// As a bank row of it would read.
     key: RowKey,
+}
+
+/// The posted entries whose bank lines a statement may show, whatever was
+/// reversed since. A reversal on its original's date voids it, so a run of a
+/// chain on one date cancels in pairs; an odd one leaves its first entry. A
+/// reversal on a later date (a returned payment) is a movement of its own.
+fn posted_movements(ledger: &Ledger, bank: ledger_core::AccountId) -> Vec<&JournalEntry> {
+    let mut movements = Vec::new();
+    for original in ledger
+        .posted_entries()
+        .filter(|e| e.reversal_of().is_none() && e.lines().iter().any(|line| line.account == bank))
+    {
+        let chain: Vec<&JournalEntry> = ledger
+            .reversal_chain(original.id())
+            .into_iter()
+            .filter_map(|id| ledger.get_entry(id))
+            .collect();
+        movements.extend(
+            chain
+                .chunk_by(|a, b| a.date() == b.date())
+                .filter(|run| !run.len().is_multiple_of(2))
+                .map(|run| run[0]),
+        );
+    }
+    movements
 }
 
 /// The matches this row answers for. Of `n` identical rows each takes one
@@ -447,16 +475,14 @@ fn plan_bank_csv(store: &Store, csv: &str, req: &PlanRequest<'_>) -> Result<Bank
         }
     }
 
-    // Collect existing active drafts and non-reversed posted entries touching `bank_id`.
+    // Collect the drafts and posted movements touching `bank_id`.
     let base = store.ledger().base_currency();
     let ledger = store.ledger();
     // Searched by amount and date window.
-    // A reversal can itself be reversed. Check the full chain as it stands.
     let mut existing_lines: BTreeMap<_, Vec<LedgerBankLine>> = BTreeMap::new();
     let drafts = ledger.drafts().into_iter().map(|e| (e, "draft"));
-    let posted = ledger
-        .posted_entries()
-        .filter(|e| e.reversal_of().is_none() && ledger.stands_on(e.id(), chrono::NaiveDate::MAX))
+    let posted = posted_movements(ledger, bank.0)
+        .into_iter()
         .map(|e| (e, "posted"));
     for (e, status) in drafts.chain(posted) {
         for line in e.lines() {
@@ -470,10 +496,7 @@ fn plan_bank_csv(store: &Store, csv: &str, req: &PlanRequest<'_>) -> Result<Bank
                         side: line.side,
                         key: (
                             e.date(),
-                            match line.side {
-                                Side::Debit => line.amount.amount,
-                                Side::Credit => -line.amount.amount,
-                            },
+                            ledger_core::money::on_side(Side::Debit, line.side, line.amount.amount),
                             normalize_desc(e.description()),
                         ),
                     });

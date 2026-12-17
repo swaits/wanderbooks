@@ -739,7 +739,7 @@ pub fn decimal(s: &str) -> Option<Decimal> {
 /// reading gave it (rounded to the places a `Decimal` holds), so an old
 /// line replays to the same figure (BS-entry-4, WB-entry-1). The grammar is
 /// the same strict one. For replay only; intake uses [`decimal`].
-fn journaled_decimal(s: &str) -> Option<Decimal> {
+pub(crate) fn journaled_decimal(s: &str) -> Option<Decimal> {
     decimal(s).or_else(|| {
         let digits = s.strip_prefix('-').unwrap_or(s);
         let (whole, frac) = digits.split_once('.').unwrap_or((digits, "0"));

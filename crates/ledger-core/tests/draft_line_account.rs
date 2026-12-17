@@ -346,3 +346,177 @@ fn recategorize_rejects_inconsistent_multi_member_derived_capital_shares() {
     assert!(matches!(err, LedgerError::InvalidParty(_)), "got {err:?}");
     assert_eq!(l.get_entry(e).unwrap().lines()[2].account, cap_b);
 }
+
+// ---- a recategorization never erases the transaction it recategorizes ----
+
+/// A draft with the given `(account, side, cents)` lines, in that order.
+fn draft_of(l: &mut Ledger, lines: &[(u64, Side, i64)]) -> u64 {
+    let e = l
+        .try_create_entry(d(2026, 4, 11), "Office supplies")
+        .unwrap();
+    for (account, side, cents) in lines {
+        l.add_line(e, *account, *side, usd(*cents)).unwrap();
+    }
+    e
+}
+
+/// The accounts of an entry's lines, in order.
+fn accounts_of(l: &Ledger, e: u64) -> Vec<u64> {
+    l.get_entry(e)
+        .unwrap()
+        .lines()
+        .iter()
+        .map(|line| line.account)
+        .collect()
+}
+
+/// Dr expense 50 / Cr cash 50, the expense line set to cash: both sides on
+/// one account, every account nets to zero, the purchase is gone. Refused
+/// from either side, with the draft untouched.
+#[test]
+fn recategorize_refuses_to_put_both_sides_of_a_two_line_draft_on_one_account() {
+    let (mut l, cash, _uncat, software, ..) = setup();
+    let e = draft_of(
+        &mut l,
+        &[(software, Side::Debit, 5000), (cash, Side::Credit, 5000)],
+    );
+    for (index, from, to) in [(0, software, cash), (1, cash, software)] {
+        let err = l.set_draft_line_account(e, index, from, to).unwrap_err();
+        assert!(
+            matches!(&err, LedgerError::InvalidDraft(m) if m.contains("nets to nothing")),
+            "{err:?}"
+        );
+        assert_eq!(accounts_of(&l, e), vec![software, cash], "draft untouched");
+    }
+}
+
+/// A split: Dr expense 50 / Cr cash 30 / Cr cash 20 collapses the same way,
+/// though no line is alone on its account.
+#[test]
+fn recategorize_refuses_a_collapse_of_a_split_draft() {
+    let (mut l, cash, _uncat, software, ..) = setup();
+    let e = draft_of(
+        &mut l,
+        &[
+            (software, Side::Debit, 5000),
+            (cash, Side::Credit, 3000),
+            (cash, Side::Credit, 2000),
+        ],
+    );
+    let err = l.set_draft_line_account(e, 0, software, cash).unwrap_err();
+    assert!(matches!(err, LedgerError::InvalidDraft(_)), "{err:?}");
+    // Dr software 30 / Dr travel 20 / Cr travel 20 / Cr cash 30: setting the
+    // cash line to software leaves every account at zero.
+    let (mut l, cash, _uncat, software, travel, ..) = setup();
+    let e = draft_of(
+        &mut l,
+        &[
+            (software, Side::Debit, 3000),
+            (travel, Side::Debit, 2000),
+            (travel, Side::Credit, 2000),
+            (cash, Side::Credit, 3000),
+        ],
+    );
+    let err = l.set_draft_line_account(e, 3, cash, software).unwrap_err();
+    assert!(matches!(err, LedgerError::InvalidDraft(_)), "{err:?}");
+    assert_eq!(accounts_of(&l, e), vec![software, travel, travel, cash]);
+}
+
+/// Ordinary recategorization is untouched: a split that keeps a net
+/// movement, a line moved between two other accounts, an unfinished draft
+/// with one line or with two lines on the same side.
+#[test]
+fn recategorize_still_allows_what_keeps_a_net_movement() {
+    let (mut l, cash, uncat, software, travel, ..) = setup();
+    // Dr software 30 / Dr travel 20 / Cr cash 50: software -> cash leaves
+    // cash at Cr 20 and travel at Dr 20.
+    let e = draft_of(
+        &mut l,
+        &[
+            (software, Side::Debit, 3000),
+            (travel, Side::Debit, 2000),
+            (cash, Side::Credit, 5000),
+        ],
+    );
+    l.set_draft_line_account(e, 0, software, cash).unwrap();
+    assert_eq!(accounts_of(&l, e), vec![cash, travel, cash]);
+    // The ordinary retag.
+    let e = draft_of(
+        &mut l,
+        &[(uncat, Side::Debit, 5000), (cash, Side::Credit, 5000)],
+    );
+    l.set_draft_line_account(e, 0, uncat, software).unwrap();
+    assert_eq!(accounts_of(&l, e), vec![software, cash]);
+    // One unfinished line.
+    let e = draft_of(&mut l, &[(uncat, Side::Debit, 5000)]);
+    l.set_draft_line_account(e, 0, uncat, cash).unwrap();
+    assert_eq!(accounts_of(&l, e), vec![cash]);
+    // Two unfinished debits: both on one account is a debit of 100, not nothing.
+    let e = draft_of(
+        &mut l,
+        &[(software, Side::Debit, 3000), (travel, Side::Debit, 2000)],
+    );
+    l.set_draft_line_account(e, 1, travel, software).unwrap();
+    assert_eq!(accounts_of(&l, e), vec![software, software]);
+}
+
+/// A draft that already nets to nothing can still be recategorized: the
+/// refusal is for causing the collapse, not for a draft already in it.
+#[test]
+fn recategorize_allows_a_draft_that_already_nets_to_nothing() {
+    let (mut l, cash, _uncat, software, ..) = setup();
+    let e = draft_of(
+        &mut l,
+        &[
+            (software, Side::Debit, 5000),
+            (software, Side::Credit, 5000),
+        ],
+    );
+    l.set_draft_line_account(e, 1, software, cash).unwrap();
+    assert_eq!(accounts_of(&l, e), vec![software, cash]);
+}
+
+/// Every refusal this command already had still wins where a collapse is
+/// also in play: a stale expectation, a posted entry, a no-op.
+#[test]
+fn recategorize_keeps_its_earlier_refusals_ahead_of_the_collapse_check() {
+    let (mut l, cash, _uncat, software, travel, ..) = setup();
+    let e = draft_of(
+        &mut l,
+        &[(software, Side::Debit, 5000), (cash, Side::Credit, 5000)],
+    );
+    assert!(matches!(
+        l.set_draft_line_account(e, 0, travel, cash).unwrap_err(),
+        LedgerError::DraftLineAccountMismatch { .. }
+    ));
+    assert!(matches!(
+        l.set_draft_line_account(e, 9, software, cash).unwrap_err(),
+        LedgerError::LineIndexOutOfRange(9, _)
+    ));
+    let err = l
+        .set_draft_line_account(e, 0, software, software)
+        .unwrap_err();
+    assert!(
+        matches!(&err, LedgerError::InvalidDraft(m) if m.contains("nothing to recategorize")),
+        "{err:?}"
+    );
+    l.post_entry(e).unwrap();
+    assert!(matches!(
+        l.set_draft_line_account(e, 0, software, cash).unwrap_err(),
+        LedgerError::PostedEntryImmutable
+    ));
+}
+
+/// Replay takes the journal as written: an old collapsing line still
+/// replays, so no history becomes unreadable.
+#[test]
+fn replaying_an_old_collapsing_recategorization_still_applies() {
+    let (mut l, cash, _uncat, software, ..) = setup();
+    let e = draft_of(
+        &mut l,
+        &[(software, Side::Debit, 5000), (cash, Side::Credit, 5000)],
+    );
+    l.replay_set_draft_line_account(e, 0, software, cash)
+        .unwrap();
+    assert_eq!(accounts_of(&l, e), vec![cash, cash]);
+}

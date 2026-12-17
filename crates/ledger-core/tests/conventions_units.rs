@@ -357,3 +357,168 @@ fn a_template_drafts_up_to_a_lines_most() {
         Err(LedgerError::AmountOutOfRange)
     ));
 }
+
+// ---- history the journal already holds, read as the version that wrote it ----
+
+/// A share written with more places than the exact reading takes whole, as
+/// versions before it journaled one: replay gives the figure those versions
+/// gave it, so the template still drafts the split it always drafted.
+const LONG_THIRD: &str = "0.3333333333333333333333333333333";
+const LONG_TWO_THIRDS: &str = "0.6666666666666666666666666666667";
+
+/// Journal a convention as replay does: unchecked, exactly as written.
+fn replay_convention(l: &mut Ledger, c: NewConvention, seq: u64) {
+    l.apply_convention(c, seq).unwrap();
+}
+
+fn two_accounts() -> Ledger {
+    let mut l = Ledger::new(Currency::USD);
+    for (code, t) in [
+        ("6000", AccountType::Expense),
+        ("6100", AccountType::Expense),
+        ("1000", AccountType::Asset),
+    ] {
+        l.add_account(code, code, t, None, false).unwrap();
+    }
+    l
+}
+
+#[test]
+fn a_journaled_extra_precision_share_still_drafts_its_split() {
+    let mut l = two_accounts();
+    replay_convention(
+        &mut l,
+        template(vec![
+            line("1000", "debit", "1"),
+            line("6000", "credit", LONG_THIRD),
+            line("6100", "credit", LONG_TWO_THIRDS),
+        ]),
+        1,
+    );
+    let (_, lines) = l.template_lines("t", dec("100"), &BTreeMap::new()).unwrap();
+    let parts: Vec<(Side, Decimal)> = lines.iter().map(|(_, s, m)| (*s, m.amount)).collect();
+    assert_eq!(
+        parts,
+        vec![
+            (Side::Debit, dec("100")),
+            (Side::Credit, dec("33.33")),
+            (Side::Credit, dec("66.67")),
+        ]
+    );
+}
+
+/// New intake stays strict: the same long share is refused when it is
+/// offered now, and a plain one is accepted and drafts exactly.
+#[test]
+fn a_new_template_still_takes_only_a_share_it_can_read_whole() {
+    let long = template(vec![
+        line("1000", "debit", "1"),
+        line("6000", "credit", LONG_THIRD),
+        line("6100", "credit", LONG_TWO_THIRDS),
+    ]);
+    assert!(refusal(&long).contains("share"), "{}", refusal(&long));
+    let mut l = two_accounts();
+    set_convention(
+        &mut l,
+        &template(vec![
+            line("1000", "debit", "1"),
+            line("6000", "credit", "0.25"),
+            line("6100", "credit", "0.75"),
+        ]),
+        1,
+    );
+    let (_, lines) = l.template_lines("t", dec("100"), &BTreeMap::new()).unwrap();
+    let credits: Vec<Decimal> = lines
+        .iter()
+        .filter(|(_, s, _)| *s == Side::Credit)
+        .map(|(_, _, m)| m.amount)
+        .collect();
+    assert_eq!(credits, vec![dec("25"), dec("75")]);
+}
+
+/// A share no version could read is an error that names the share, never a
+/// zero that quietly changes what the split means.
+#[test]
+fn an_unreadable_journaled_share_is_refused_by_name() {
+    let mut l = two_accounts();
+    replay_convention(
+        &mut l,
+        template(vec![
+            line("1000", "debit", "1"),
+            line("6000", "credit", "one half"),
+            line("6100", "credit", "0.5"),
+        ]),
+        1,
+    );
+    let err = l
+        .template_lines("t", dec("100"), &BTreeMap::new())
+        .unwrap_err();
+    assert!(
+        matches!(&err, LedgerError::InvalidConvention(m) if m.contains("one half") && m.contains("share")),
+        "{err:?}"
+    );
+}
+
+/// An approval threshold written with more places than the exact reading
+/// takes still means that threshold: an entry at it is not covered, one a
+/// cent over is, as before.
+#[test]
+fn a_journaled_extra_precision_threshold_is_still_a_threshold() {
+    let (mut l, exp, bank) = enforcing();
+    replay_convention(
+        &mut l,
+        convention(
+            "big",
+            ConventionKind::ApprovalRule,
+            Some(json!({"approver": "B", "amount_over": "500.00000000000000000000000000001"})),
+        ),
+        2,
+    );
+    let at = draft(
+        &mut l,
+        &[(exp, Side::Debit, "500"), (bank, Side::Credit, "500")],
+    );
+    assert!(
+        l.approvals_missing(at).unwrap().is_empty(),
+        "exactly the threshold is not over it"
+    );
+    let over = draft(
+        &mut l,
+        &[(exp, Side::Debit, "500.01"), (bank, Side::Credit, "500.01")],
+    );
+    assert_eq!(
+        l.approvals_missing(over).unwrap(),
+        vec![("big".to_string(), "B".to_string())]
+    );
+}
+
+/// A threshold nobody could read covers every entry, as an unreadable rule
+/// does; a rule with no threshold is by accounts alone, as before; and a
+/// new threshold is still taken only whole.
+#[test]
+fn an_unreadable_threshold_covers_everything_and_a_new_one_stays_strict() {
+    let (mut l, exp, bank) = enforcing();
+    replay_convention(
+        &mut l,
+        convention(
+            "odd",
+            ConventionKind::ApprovalRule,
+            Some(json!({"approver": "B", "amount_over": "five hundred"})),
+        ),
+        2,
+    );
+    let small = draft(
+        &mut l,
+        &[(exp, Side::Debit, "1"), (bank, Side::Credit, "1")],
+    );
+    assert_eq!(
+        l.approvals_missing(small).unwrap(),
+        vec![("odd".to_string(), "B".to_string())]
+    );
+    let long = convention(
+        "new",
+        ConventionKind::ApprovalRule,
+        Some(json!({"approver": "B", "amount_over": "500.00000000000000000000000000001"})),
+    );
+    assert!(refusal(&long).contains("amount_over"), "{}", refusal(&long));
+}

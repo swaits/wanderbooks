@@ -520,24 +520,37 @@ fn member(ledger: &Ledger, entry: EntryId, account: AccountId) -> PayerResolutio
     current
 }
 
-fn cash_account_set(ledger: &Ledger, cash_codes: &[String]) -> HashSet<AccountId> {
-    let configured: HashSet<AccountId> = cash_codes
-        .iter()
-        .filter_map(|c| ledger.chart().find_by_code(c).map(|a| a.id))
-        .collect();
-    if !configured.is_empty() {
-        return configured;
+/// The absence of a bank designation is not proof of an asset purchase.
+/// The asset register is independent evidence of what the entry bought.
+struct PurchaseAccounts {
+    cash: HashSet<AccountId>,
+    cards: HashSet<AccountId>,
+    acquisitions: HashSet<(EntryId, AccountId)>,
+}
+
+impl PurchaseAccounts {
+    fn new(ledger: &Ledger, cash_codes: &[String]) -> Self {
+        let cash = ledger
+            .chart()
+            .all()
+            .filter(|a| {
+                if cash_codes.is_empty() {
+                    ledger.account_is_cash(a.id)
+                } else {
+                    cash_codes.contains(&a.code)
+                }
+            })
+            .map(|a| a.id)
+            .collect();
+        Self {
+            cash,
+            cards: crate::parties::card_accounts(ledger).into_iter().collect(),
+            acquisitions: ledger
+                .registered_assets()
+                .filter_map(|a| Some((a.acquired_by?, a.cost_account)))
+                .collect(),
+        }
     }
-    let from_settings: HashSet<AccountId> = ledger
-        .settings()
-        .cash_accounts()
-        .iter()
-        .filter_map(|c| ledger.chart().find_by_code(c).map(|a| a.id))
-        .collect();
-    if !from_settings.is_empty() {
-        return from_settings;
-    }
-    crate::parties::money_accounts(ledger, &[], &[]).cash
 }
 
 /// A distribution, transfer or loan is not a purchase. If both kinds of
@@ -548,12 +561,14 @@ enum Purchase {
     None,
     Clear,
     Mixed,
+    UnconfirmedAsset,
+    CardPayment,
 }
 
 fn purchase(
     ledger: &Ledger,
     entry: &JournalEntry,
-    cash: &HashSet<AccountId>,
+    accounts: &PurchaseAccounts,
 ) -> Result<Purchase, LedgerError> {
     let mut bought = false;
     let mut other = false;
@@ -573,8 +588,19 @@ fn purchase(
             .ok_or(LedgerError::UnknownAccount(id))?;
         match account.account_type {
             AccountType::Expense => bought = true,
-            AccountType::Asset if !cash.contains(&id) && ledger.control_role_of(id).is_none() => {
-                bought = true
+            AccountType::Asset if ledger.control_role_of(id).is_none() => {
+                if accounts.acquisitions.contains(&(entry.id(), id)) {
+                    bought = true;
+                } else if accounts.cash.contains(&id) {
+                    other = true;
+                } else {
+                    return Ok(Purchase::UnconfirmedAsset);
+                }
+            }
+            AccountType::Liability
+                if accounts.cards.contains(&id) && !is_owner_liability_account(ledger, id) =>
+            {
+                return Ok(Purchase::CardPayment);
             }
             _ => other = true,
         }
@@ -706,7 +732,7 @@ pub(crate) fn check_set_allocations(
     let closings = ledger.closing_entry_ids();
     let mut seen_pairs: BTreeSet<(EntryId, AccountId)> = BTreeSet::new();
     let mut available_by_account = BTreeMap::new();
-    let cash = cash_account_set(ledger, &[]);
+    let purchase_accounts = PurchaseAccounts::new(ledger, &[]);
 
     for a in allocations {
         if a.expense_id == payment {
@@ -770,7 +796,7 @@ pub(crate) fn check_set_allocations(
                 "account {label} is not an owner liability account"
             )));
         }
-        if purchase(ledger, exp_entry, &cash)? != Purchase::Clear {
+        if purchase(ledger, exp_entry, &purchase_accounts)? != Purchase::Clear {
             return Err(LedgerError::InvalidEvidence(format!(
                 "entry {} must identify a purchase separately from cash loans, transfers and distributions",
                 a.expense_id
@@ -931,7 +957,7 @@ pub fn reimbursements_report(
         .map(|a| a.id)
         .collect();
     let owner_set: HashSet<AccountId> = owner_accounts.iter().copied().collect();
-    let cash = cash_account_set(ledger, cash_codes);
+    let purchase_accounts = PurchaseAccounts::new(ledger, cash_codes);
     let closings = ledger.closing_entry_ids();
 
     // Index standing explicit allocations by (expense_id, account_id) and
@@ -1005,7 +1031,7 @@ pub fn reimbursements_report(
             continue;
         }
 
-        let purchase = purchase(ledger, e, &cash)?;
+        let purchase = purchase(ledger, e, &purchase_accounts)?;
 
         for account_id in touched_owner_accounts {
             let acct = ledger.chart().get(account_id).expect("account exists");
@@ -1033,6 +1059,10 @@ pub fn reimbursements_report(
                         };
                     }
                     Some("The payment recipient and the payer no longer agree. Check both entries.")
+                } else if purchase == Purchase::UnconfirmedAsset {
+                    Some("Check whether the member bought an asset or advanced cash. Verify the asset register and the company's cash accounts.")
+                } else if purchase == Purchase::CardPayment {
+                    Some("Check who paid the company card bill and whether the member was already repaid for the purchases.")
                 } else if purchase != Purchase::Clear {
                     Some("Separate the purchase from the loan, transfer or distribution before allocating a payment.")
                 } else if payer.known_party_id().is_none() {

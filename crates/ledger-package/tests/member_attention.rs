@@ -325,9 +325,15 @@ fn zero_one_fifty_one_zero_net_loans_and_settlement_lifecycle() {
         unlinked_member_entries(s.ledger(), &cash_codes, today),
         BTreeMap::from([(alice, vec![a1])])
     );
-    // With empty cash_codes, fallback money_accounts treats non-control Assets as cash ->
-    // Equipment debit is treated as cash, so a1 is excluded; a normal Expense is included.
-    assert!(unlinked_member_entries(s.ledger(), &[], today).is_empty());
+    // Missing cash settings must not make the equipment purchase disappear.
+    // It is a review candidate, never an inferred amount to pay.
+    assert_eq!(
+        unlinked_member_entries(s.ledger(), &[], today),
+        BTreeMap::from([(alice, vec![a1])])
+    );
+    let report = s.ledger().reimbursements_report(today, &[]).unwrap();
+    assert_eq!(report.review_count, 1);
+    assert_eq!(report.expenses[0].open, None);
 
     let items = find(&s, today, &settings);
     let member: Vec<_> = items.iter().filter(|a| a.kind == "member_paid").collect();
@@ -363,7 +369,7 @@ fn zero_one_fifty_one_zero_net_loans_and_settlement_lifecycle() {
     assert_eq!(map.get(&bob), Some(&vec![split_and_dup]));
     // Empty cash_codes still sees the Expense-debited entry on both accounts.
     let fallback_map = unlinked_member_entries(s.ledger(), &[], today);
-    assert_eq!(fallback_map.get(&alice), Some(&vec![split_and_dup]));
+    assert_eq!(fallback_map.get(&alice), Some(&vec![a1, split_and_dup]));
     assert_eq!(fallback_map.get(&bob), Some(&vec![split_and_dup]));
 
     // 0 net balance with unlinked items: reimburse Bob $25.00 WITHOUT entry.settles.

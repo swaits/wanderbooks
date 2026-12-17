@@ -414,7 +414,10 @@ INVARIANTS:
      be posted originals standing on the stated date. Each needs the
      same identified member creditor. A name alone, a shared account
      without a unique member, and a mix of purchase and financing need
-     review. Loans, transfers and distributions alone are excluded.
+     review. Review unconfirmed asset debits and member payments on a
+     company card. Check the entry against the registered acquisition
+     before treating an asset debit as a purchase. Identified cash loans,
+     transfers between members and distributions alone are excluded.
      The member identified at the original posting is reconstructed in
      journal order. Changing a creditor cannot transfer an old purchase
      or payment to another person, even before the first allocation.

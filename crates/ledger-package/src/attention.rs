@@ -1967,8 +1967,8 @@ fn date(d: NaiveDate) -> String {
 /// repaid), grouped by owner liability account. Count only purchases and
 /// payments that are still in effect on `today`. IDs are deduplicated per
 /// account in stable ascending order; cash-only debits (member loans or
-/// contributions) are excluded using configured cash codes or
-/// `money_accounts` cash semantics.
+/// contributions) are excluded using cash settings or the ledger's cash
+/// identification. Other unconfirmed asset debits stay in review.
 pub fn unlinked_member_entries(
     ledger: &Ledger,
     cash_codes: &[String],

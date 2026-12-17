@@ -1644,3 +1644,46 @@ fn allocations_agree_with_bookspec() {
         "Bookspec reimbursement decisions and both balances agreed on {accepted} accepted cases and {refused} refusals"
     );
 }
+
+#[test]
+fn uncertain_owner_financing_must_be_reviewed_even_without_cash_settings() {
+    let mut f = named_fixture();
+    let savings =
+        f.l.add_account("1010", "Savings", AccountType::Asset, None, false)
+            .unwrap();
+    let equipment =
+        f.l.add_account("1500", "Equipment", AccountType::Asset, None, false)
+            .unwrap();
+    let loan = f.record(1, savings, f.due_alice, "900");
+    let equipment_entry = f.record(1, equipment, f.due_bob, "1500");
+    let card = f.record(1, f.visa, f.due_alice, "500");
+    let pay = f.record(2, f.due_alice, f.cash, "900");
+    let pay_bob = f.record(2, f.due_bob, f.cash, "1500");
+    let report =
+        |f: &Fixture, codes: &[String]| f.l.reimbursements_report(d(2026, 2, 15), codes).unwrap();
+    let partial = report(&f, &["1000".into()]);
+    assert_eq!(partial.outstanding, Decimal::ZERO);
+    assert_eq!(partial.review_credits, dec("2900"));
+    for (codes, id) in [
+        (&[][..], equipment_entry),
+        (&[], card),
+        (&["1000".into()][..], loan),
+    ] {
+        let r = report(&f, codes);
+        let row = r
+            .expenses
+            .iter()
+            .find(|r| r.expense_id == id)
+            .expect("review this advance");
+        assert_eq!(row.status, ReimbursementStatus::NeedsReview);
+        assert!(row.review_reason.is_some());
+        assert_eq!(row.open, None);
+    }
+    for (p, e, account) in [
+        (pay, loan, f.due_alice),
+        (pay, card, f.due_alice),
+        (pay_bob, equipment_entry, f.due_bob),
+    ] {
+        assert!(f.link(p, e, account, "100", 2).is_err());
+    }
+}

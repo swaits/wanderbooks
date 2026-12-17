@@ -394,7 +394,8 @@ The feature `reimbursement_allocations` extends `entry.settles` with
 the liability, exact amount and validation date. The live check covers
 all dates when the entries stand. Replay remembers the member known
 at posting, even on an unpaid purchase. A changed creditor needs review. Unassigned
-credits, missing amounts and excesses stay visible. The read-only
+credits, missing amounts and excesses stay visible. An unresolved asset
+debit or payment of a company card bill requires review. The read-only
 viewer shows the purchase, the payments and the remaining amount
 (`ledger-gui/tests/reimbursement_view.rs`). MCP exports CSV, JSON, XLSX
 and PDF. The CPA package uses the same CSV for books with expense rows.

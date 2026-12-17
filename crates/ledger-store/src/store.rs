@@ -5099,8 +5099,7 @@ impl Store {
     }
 
     /// Record which entries an entry settles (`entry.settles`, plan P6
-    /// step 5): what a reimbursement names, and the only source of a
-    /// member-paid entry's "reimbursed" (IZ-18).
+    /// step 5): legacy ID-only links (IZ-18).
     pub fn set_entry_settles(
         &mut self,
         entry: EntryId,
@@ -5112,6 +5111,40 @@ impl Store {
             self.append_journal("entry.settles", crate::meta::entry_settles(entry, settles))?;
         apply_line_to_sqlite(&self.conn, &line)?;
         self.ledger.set_entry_settles(entry, settles.to_vec())?;
+        Ok(())
+    }
+
+    /// Record explicit reimbursement allocations `(expense_id, account_id, amount)`
+    /// on a posted standing payment entry (`entry.settles`, feature
+    /// `reimbursement_allocations`, WB-ledger-15).
+    pub fn set_entry_reimbursement_allocations(
+        &mut self,
+        payment: EntryId,
+        allocations: &[ledger_core::ReimbursementAllocation],
+        as_of: NaiveDate,
+        options: &ledger_core::AllocationReplaceOptions,
+    ) -> Result<(), StoreError> {
+        self.ensure_feature(crate::format::ATTACHMENT_TEXT)?;
+        self.ensure_feature(crate::format::REIMBURSEMENT_ALLOCATIONS)?;
+        self.rehearse(|l| {
+            l.set_entry_reimbursement_allocations(
+                payment,
+                allocations.to_vec(),
+                as_of,
+                options.clone(),
+            )
+        })?;
+        let line = self.append_journal(
+            "entry.settles",
+            crate::meta::entry_settles_allocations(payment, allocations),
+        )?;
+        apply_line_to_sqlite(&self.conn, &line)?;
+        self.ledger.set_entry_reimbursement_allocations(
+            payment,
+            allocations.to_vec(),
+            as_of,
+            options.clone(),
+        )?;
         Ok(())
     }
 
@@ -7898,10 +7931,17 @@ fn replay_line(
         "period.attested" => {
             crate::meta::attestation_of(line)?;
         }
-        "entry.settles" => {
-            let (entry, settles) = crate::meta::entry_settles_of(p)?;
-            ledger.replay_set_entry_settles(entry, settles)?;
-        }
+        "entry.settles" => match crate::meta::entry_settles_of(p)? {
+            crate::meta::EntrySettlesEvent::Legacy { entry_id, settles } => {
+                ledger.replay_set_entry_settles(entry_id, settles)?;
+            }
+            crate::meta::EntrySettlesEvent::Allocations {
+                entry_id,
+                allocations,
+            } => {
+                ledger.replay_set_entry_reimbursement_allocations(entry_id, allocations)?;
+            }
+        },
         "payroll.taxes_remitted" => {
             // Names the remittance entry (rebuilt by the entry events just
             // before it): the ledger keeps what posted it (plan P4), so

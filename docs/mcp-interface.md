@@ -982,7 +982,10 @@ written"; every read works as ever. No tool can give the go-ahead.
 - `books.get_entry { entry_id }` → full entry with lines (each `{
   account_id, code, name, side, amount, class_id?, project? }`: a tagged
   line's project, its id and name), receipts, `settles` (the entry IDs
-  this payment explicitly settles, empty if none), and
+  this payment explicitly settles, empty if none), `allocations` (explicit
+  `{ expense_id, account_id, account_code, account_name, amount }`
+  allocations when recorded), `settlement_kind` (`"explicit"`, `"legacy"`, or
+  null), and
   its `vendor`, `party_id`, and `party` (the party's label, when it names
   exactly one) tags, `parties` / `parties_error` as in the `post_entry`
   preview, and `no_party_reason` when it is marked as having no
@@ -2188,21 +2191,38 @@ checks the text blob's presence and hash.
   `attachment.annotated`. `next_receipt_number` is one past the highest
   number annotated, so numbers run without reuse. At least one field or
   the note is required; an unknown or withdrawn attachment is refused.
-- `books.set_entry_settles { entry_id, settles }` → `{ ok, entry_id,
-  settles }`. Records which entries an entry pays back (a reimbursement
-  settling the expenses a member paid personally), journaled as
-  `entry.settles`. This replaces the full list. Read the payment with
-  `books.get_entry` first and keep the existing links unless correcting
-  them. An empty list clears it. Every named entry must exist,
-  none may be the paying entry itself or be named twice. It changes no
-  amount. A payment's links remain in its history even if it is reversed.
-  Needs attention applies only links from payments that still stand and
-  never guesses a match (IZ-18). It groups unlinked member-paid expenses into
-  one `member_paid` item per owner liability account (showing the unlinked
-  count and separate exact current ledger balance, with read-only drilldown
-  via `books.search_entries { account_id, unlinked_member_expenses: true }`,
-  and suppressing any duplicate `due_to_owners` balance item while unlinked
-  expenses remain).
+- `books.set_entry_settles { entry_id, settles?, allocations?,
+  expected_allocations?, replace?, as_of? }` → `{ ok, entry_id, settles,
+  allocations, settlement_kind }`. Records what a payment pays back,
+  journaled as `entry.settles`. Pass `allocations: [{ expense_id, account_id,
+  amount }]` (recommended; requires journal feature
+  `reimbursement_allocations`) for exact reimbursement accounting on posted
+  standing original entries as of `as_of` (default today): expense net credit
+  and payment net debit must share the same owner liability account, amounts
+  must be strictly positive in base currency minor units, with no duplicate
+  `(expense_id, account_id)`, no payment-capacity or expense over-allocation,
+  no conflicting known payer, no cross-payment mixing with standing legacy
+  ID-only links, and no silent dropping of existing standing links unless
+  `expected_allocations` matches or `replace: true` is passed. Legacy ID-only
+  `settles: [entry_id]` remains supported (mutually exclusive with
+  `allocations`; cannot overwrite explicit allocations) and displays unknown
+  paid amounts without inventing a full payment. Changes no ledger balance.
+  Needs attention keeps both unlinked and partially repaid standing expenses
+  in `member_paid` until paid in full (IZ-18) and flags `reimbursement_overpaid`
+  if a reinstated payment creates excess.
+- `books.reimbursements { as_of?, account_id?, status?, payer? }` → `{ as_of,
+  currency, accounts, expenses, payments, total_expenses, known_paid,
+  known_open, known_excess, unknown_legacy_expense_total }` (`books:read`).
+  Pure report of standing member-paid expenses and reimbursement payments as
+  of `as_of` (default today). Derives exact `paid`, unclamped `open`
+  (`expense_amount - paid`, negative when overpaid), `excess`, and `status`
+  (`unpaid`, `partial`, `paid`, `overpaid`, `legacy_linked`), respecting
+  reversals by `as_of`. Legacy ID-only rows report `paid: null` and
+  `open: null` (unknown, never invented). Payer resolution reads existing
+  party/creditor accounting (`creditor_of` and member `entry_parties`) and
+  reports `ambiguous` or `unknown` without guessing. Filter by `account_id`,
+  `status` (`all`, `open`, `unpaid`, `partial`, `paid`, `overpaid`,
+  `legacy_linked`), or `payer` (party id or name).
 - `books.consolidate_duplicates { confirmed?, preview? }` → `{ status: "preview" |
   "consolidated", groups: [{ sha256, keep, withdraw, links }], withdrawn
   }`. For every set of attachments holding the same bytes it keeps the
@@ -2292,7 +2312,11 @@ posting.
     balance and split, ending balance), `general_journal` (alias
     `journal`: each entry posted in the period, line by line; `iif`:
     every posted entry from the first through `as_of`, never a period),
-    `tax_summary` (see "Tools — tax categories"), `fixed_asset_register`
+    `tax_summary` (see "Tools — tax categories"), `fixed_asset_register`,
+    `ar_aging`, `ap_aging`, and `reimbursements` (as of `as_of`, default
+    today; `csv`, `xlsx`, `json`, and `pdf`: exact minor-unit amounts,
+    `"unknown"` / blank cells for legacy ID-only paid/open, unclamped
+    negative open on overpayment, and summary totals).
     (as of a day; see "Tools — fixed assets"), `ar_aging`, `ap_aging`
     (as of a day: columns `number,party,date,due_date,terms,total,paid,
     discounted,outstanding,bucket,days_overdue`, one row per open

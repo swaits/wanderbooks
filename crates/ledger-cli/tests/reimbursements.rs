@@ -1,0 +1,489 @@
+//! End-to-end MCP wire tests for exact reimbursement accounting:
+//! partial settlement, later payoff, server restart persistence, wrong account
+//! and overpayment refusals, stale link replacement, reversal reopening and
+//! reinstatement overpayment without clamping, splits, legacy ID-only links,
+//! CSV/XLSX/JSON exports, Needs attention, and scopes (WB-ledger-15).
+
+mod common;
+
+use common::{BOOK, Books, Home, Server, Wire, answer_of};
+use serde_json::{Value, json};
+
+const SETTINGS: &str = "[company]\nname = \"Reimburse Co\"\nfiscal_year_start = \"01-01\"\n\
+[books]\ncash_accounts = [\"1000\"]\nreceipt_threshold = \"10000.00\"\n";
+
+fn ok(w: &mut Wire, tool: &str, args: Value) -> Value {
+    answer_of(&w.call(tool, args)).unwrap_or_else(|e| panic!("{tool} failed: {e}"))
+}
+
+fn connect(home: &Home, book: &str, token: &str, client: &str) -> Wire {
+    let mut w = Wire::with_token(home, book, Some(token.to_string()));
+    w.initialize(client);
+    w
+}
+
+fn add_account(w: &mut Wire, code: &str, name: &str, ty: &str) -> u64 {
+    ok(
+        w,
+        "books.add_account",
+        json!({"code": code, "name": name, "account_type": ty}),
+    )["account_id"]
+        .as_u64()
+        .unwrap()
+}
+
+fn post_entry(w: &mut Wire, date: &str, desc: &str, lines: &[(&str, &str, &str)]) -> u64 {
+    let id = ok(
+        w,
+        "books.draft_entry",
+        json!({"date": date, "description": desc}),
+    )["entry_id"]
+        .as_u64()
+        .unwrap();
+    for (account, side, amount) in lines {
+        ok(
+            w,
+            "books.add_line",
+            json!({"entry_id": id, "account": account, "side": side, "amount": amount}),
+        );
+    }
+    let preview = ok(w, "books.post_entry", json!({"entry_id": id}))["preview"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    ok(
+        w,
+        "books.post_entry",
+        json!({"entry_id": id, "confirmed": true, "preview": preview}),
+    );
+    id
+}
+
+fn reverse_entry(w: &mut Wire, id: u64, date: &str, desc: &str) -> u64 {
+    let mut args = json!({"entry_id": id, "date": date, "description": desc});
+    let preview = ok(w, "books.reverse_entry", args.clone());
+    args["preview"] = preview["preview"].clone();
+    args["confirmed"] = json!(true);
+    ok(w, "books.reverse_entry", args)["reversal_id"]
+        .as_u64()
+        .unwrap()
+}
+
+#[test]
+fn partial_payoff_restart_persistence_and_scopes_over_mcp_wire() {
+    let home = Home::new("reimb-restart");
+    let server = Server::start(&home);
+    home.create(BOOK, "USD");
+    let token = home.token(BOOK);
+    let mut w = connect(&home, BOOK, &token, "writer");
+
+    add_account(&mut w, "1000", "Checking", "asset");
+    let due_alice = add_account(&mut w, "2100", "Due to Alice", "liability");
+    let due_bob = add_account(&mut w, "2160", "Due to Bob", "liability");
+    add_account(&mut w, "6100", "Supplies", "expense");
+    ok(
+        &mut w,
+        "books.set_setting",
+        json!({
+            "changes": [
+                {"key": "books.cash_accounts", "value": ["1000"]},
+                {"key": "policy.evidence.threshold", "value": "10000.00"},
+            ],
+            "decided_by": "Test Owner",
+        }),
+    );
+
+    let alice_id = ok(
+        &mut w,
+        "books.add_party",
+        json!({"name": "Alice", "roles": ["member"]}),
+    )["party_id"]
+        .as_u64()
+        .unwrap();
+    ok(
+        &mut w,
+        "books.update_party",
+        json!({"party": alice_id.to_string(), "creditor_of": ["2100"]}),
+    );
+
+    let exp = post_entry(
+        &mut w,
+        "2026-01-10",
+        "Hardware",
+        &[("6100", "debit", "100.00"), ("2100", "credit", "100.00")],
+    );
+    let p1 = post_entry(
+        &mut w,
+        "2026-01-15",
+        "Partial 40",
+        &[("2100", "debit", "40.00"), ("1000", "credit", "40.00")],
+    );
+    let p2 = post_entry(
+        &mut w,
+        "2026-01-20",
+        "Final 60",
+        &[("2100", "debit", "60.00"), ("1000", "credit", "60.00")],
+    );
+    let wrong_pay = post_entry(
+        &mut w,
+        "2026-01-16",
+        "Pay Bob",
+        &[("2160", "debit", "100.00"), ("1000", "credit", "100.00")],
+    );
+
+    // Wrong account refused, journals nothing.
+    let journal_path = home.book_dir(BOOK).join("journal.jsonl");
+    let before = std::fs::read(&journal_path).unwrap();
+    assert!(
+        answer_of(&w.call(
+            "books.set_entry_settles",
+            json!({
+                "entry_id": wrong_pay,
+                "allocations": [{"expense_id": exp, "account_id": due_alice, "amount": "40.00"}],
+                "as_of": "2026-01-20"
+            })
+        ))
+        .is_err()
+    );
+    assert_eq!(std::fs::read(&journal_path).unwrap(), before);
+
+    // Partial $40 on $100 leaves $60 open and keeps expense in Needs attention.
+    let set1 = ok(
+        &mut w,
+        "books.set_entry_settles",
+        json!({
+            "entry_id": p1,
+            "allocations": [{"expense_id": exp, "account_id": due_alice, "amount": "40.00"}],
+            "as_of": "2026-01-20"
+        }),
+    );
+    assert_eq!(set1["settlement_kind"], "explicit");
+    assert_eq!(set1["settles"], json!([exp]));
+    assert_eq!(set1["allocations"][0]["amount"], "40.00");
+
+    let got_p1 = ok(&mut w, "books.get_entry", json!({"entry_id": p1}));
+    assert_eq!(got_p1["settlement_kind"], "explicit");
+    assert_eq!(got_p1["allocations"][0]["expense_id"], exp);
+    assert_eq!(got_p1["allocations"][0]["account_id"], due_alice);
+    assert_eq!(got_p1["allocations"][0]["amount"], "40.00");
+
+    let rep1 = ok(
+        &mut w,
+        "books.reimbursements",
+        json!({"as_of": "2026-01-20", "account_id": due_alice}),
+    );
+    assert_eq!(rep1["expenses"][0]["status"], "partial");
+    assert_eq!(rep1["expenses"][0]["paid"], "40.00");
+    assert_eq!(rep1["expenses"][0]["open"], "60.00");
+    assert_eq!(rep1["expenses"][0]["payer"]["name"], "Alice");
+
+    let still_open = ok(
+        &mut w,
+        "books.search_entries",
+        json!({"account_id": due_alice, "unlinked_member_expenses": true}),
+    );
+    assert_eq!(still_open["entries"][0]["entry_id"], exp);
+
+    // Over-allocation ($61 > $60 open) refused.
+    assert!(
+        answer_of(&w.call(
+            "books.set_entry_settles",
+            json!({
+                "entry_id": p2,
+                "allocations": [{"expense_id": exp, "account_id": due_alice, "amount": "61.00"}],
+                "as_of": "2026-01-20"
+            })
+        ))
+        .is_err()
+    );
+
+    // Later payoff $60 closes the expense and clears Needs attention.
+    ok(
+        &mut w,
+        "books.set_entry_settles",
+        json!({
+            "entry_id": p2,
+            "allocations": [{"expense_id": exp, "account_id": due_alice, "amount": "60.00"}],
+            "as_of": "2026-01-20"
+        }),
+    );
+    let rep2 = ok(
+        &mut w,
+        "books.reimbursements",
+        json!({"as_of": "2026-01-20"}),
+    );
+    assert_eq!(rep2["expenses"][0]["status"], "paid");
+    assert_eq!(rep2["expenses"][0]["paid"], "100.00");
+    assert_eq!(rep2["expenses"][0]["open"], "0.00");
+    let after_paid = ok(
+        &mut w,
+        "books.search_entries",
+        json!({"account_id": due_alice, "unlinked_member_expenses": true}),
+    );
+    assert!(after_paid["entries"].as_array().unwrap().is_empty());
+
+    // Scopes: read-only token reads books.reimbursements and exports, cannot write set_entry_settles.
+    let ro_token = home.token_with(BOOK, "reader", &["read"]);
+    let mut ro = connect(&home, BOOK, &ro_token, "ro");
+    let ro_rep = ok(
+        &mut ro,
+        "books.reimbursements",
+        json!({"as_of": "2026-01-20"}),
+    );
+    assert_eq!(ro_rep["expenses"][0]["status"], "paid");
+    let ro_exp = ok(
+        &mut ro,
+        "books.export",
+        json!({"format": "csv", "report": "reimbursements", "as_of": "2026-01-20"}),
+    );
+    assert!(
+        ro.fetch_text(&ro_exp["file"])
+            .contains("100.00,100.00,0.00,0.00,paid")
+    );
+    assert!(
+        answer_of(&ro.call(
+            "books.set_entry_settles",
+            json!({"entry_id": p1, "allocations": [], "replace": true})
+        ))
+        .is_err(),
+        "read-only scope must not write set_entry_settles"
+    );
+
+    // Real server restart: shut down server completely and start fresh server on same home.
+    drop(ro);
+    drop(w);
+    drop(server);
+    let _server2 = Server::start(&home);
+    let mut w2 = connect(&home, BOOK, &token, "after-restart");
+    assert_eq!(ok(&mut w2, "books.verify", json!({}))["status"], "ok");
+    let got_after = ok(&mut w2, "books.get_entry", json!({"entry_id": p1}));
+    assert_eq!(got_after["allocations"][0]["amount"], "40.00");
+    assert_eq!(got_after["settlement_kind"], "explicit");
+    let rep_after = ok(
+        &mut w2,
+        "books.reimbursements",
+        json!({"as_of": "2026-01-20"}),
+    );
+    assert_eq!(rep_after["expenses"][0]["status"], "paid");
+    assert_eq!(rep_after["expenses"][0]["paid"], "100.00");
+    assert_eq!(rep_after["expenses"][0]["open"], "0.00");
+    let _ = due_bob;
+}
+
+#[test]
+fn reversals_reinstatement_splits_stale_guard_legacy_and_exports_over_wire() {
+    let books = Books::with("reimb-full", "USD", Some(SETTINGS));
+    let mut w = books.session("reimb");
+    add_account(&mut w, "1000", "Checking", "asset");
+    let due_alice = add_account(&mut w, "2100", "Due to Alice", "liability");
+    let due_bob = add_account(&mut w, "2160", "Due to Bob", "liability");
+    add_account(&mut w, "6100", "Supplies", "expense");
+    add_account(&mut w, "6200", "Software", "expense");
+
+    // 1. Reversal reopens + reinstatement causes unclamped overpayment.
+    let e_rev = post_entry(
+        &mut w,
+        "2026-02-01",
+        "Flight",
+        &[("6100", "debit", "100.00"), ("2100", "credit", "100.00")],
+    );
+    let p_a = post_entry(
+        &mut w,
+        "2026-02-02",
+        "Pay A",
+        &[("2100", "debit", "40.00"), ("1000", "credit", "40.00")],
+    );
+    let p_b = post_entry(
+        &mut w,
+        "2026-02-03",
+        "Pay B",
+        &[("2100", "debit", "60.00"), ("1000", "credit", "60.00")],
+    );
+    ok(
+        &mut w,
+        "books.set_entry_settles",
+        json!({
+            "entry_id": p_a,
+            "allocations": [{"expense_id": e_rev, "account_id": due_alice, "amount": "40.00"}],
+            "as_of": "2026-02-05"
+        }),
+    );
+    ok(
+        &mut w,
+        "books.set_entry_settles",
+        json!({
+            "entry_id": p_b,
+            "allocations": [{"expense_id": e_rev, "account_id": due_alice, "amount": "60.00"}],
+            "as_of": "2026-02-05"
+        }),
+    );
+    let rev_a = reverse_entry(&mut w, p_a, "2026-02-06", "Bounce A");
+    let reopened = ok(
+        &mut w,
+        "books.reimbursements",
+        json!({"as_of": "2026-02-06", "account_id": due_alice}),
+    );
+    assert_eq!(reopened["expenses"][0]["status"], "partial");
+    assert_eq!(reopened["expenses"][0]["paid"], "60.00");
+    assert_eq!(reopened["expenses"][0]["open"], "40.00");
+
+    // Replacement payment covers reopened $40, then p_a is reinstated -> overpaid $140 / open -$40 / excess $40!
+    let p_c = post_entry(
+        &mut w,
+        "2026-02-07",
+        "Replace A",
+        &[("2100", "debit", "40.00"), ("1000", "credit", "40.00")],
+    );
+    ok(
+        &mut w,
+        "books.set_entry_settles",
+        json!({
+            "entry_id": p_c,
+            "allocations": [{"expense_id": e_rev, "account_id": due_alice, "amount": "40.00"}],
+            "as_of": "2026-02-07"
+        }),
+    );
+    reverse_entry(&mut w, rev_a, "2026-02-08", "Reinstate A");
+    let over = ok(
+        &mut w,
+        "books.reimbursements",
+        json!({"as_of": "2026-02-10", "status": "overpaid"}),
+    );
+    assert_eq!(over["expenses"].as_array().unwrap().len(), 1);
+    assert_eq!(over["expenses"][0]["paid"], "140.00");
+    assert_eq!(over["expenses"][0]["open"], "-40.00");
+    assert_eq!(over["expenses"][0]["excess"], "40.00");
+    let start = ok(&mut w, "books.start", json!({}));
+    assert_eq!(
+        start["needs_attention"]["counts"]["reimbursement_overpaid"],
+        1
+    );
+
+    // 2. Splits + stale replacement guard.
+    let e_split = post_entry(
+        &mut w,
+        "2026-02-09",
+        "Split lunch",
+        &[
+            ("6100", "debit", "30.00"),
+            ("6200", "debit", "20.00"),
+            ("2100", "credit", "30.00"),
+            ("2160", "credit", "20.00"),
+        ],
+    );
+    let p_split = post_entry(
+        &mut w,
+        "2026-02-09",
+        "Joint settle",
+        &[
+            ("2100", "debit", "30.00"),
+            ("2160", "debit", "20.00"),
+            ("1000", "credit", "50.00"),
+        ],
+    );
+    ok(
+        &mut w,
+        "books.set_entry_settles",
+        json!({
+            "entry_id": p_split,
+            "allocations": [{"expense_id": e_split, "account_id": due_alice, "amount": "30.00"}],
+            "as_of": "2026-02-10"
+        }),
+    );
+    // Dropping Alice's allocation without expected_allocations or replace=true is refused!
+    assert!(
+        answer_of(&w.call(
+            "books.set_entry_settles",
+            json!({
+                "entry_id": p_split,
+                "allocations": [{"expense_id": e_split, "account_id": due_bob, "amount": "20.00"}],
+                "as_of": "2026-02-10"
+            })
+        ))
+        .is_err()
+    );
+    // Additive update keeping Alice's 30 and adding Bob's 20 succeeds!
+    ok(
+        &mut w,
+        "books.set_entry_settles",
+        json!({
+            "entry_id": p_split,
+            "allocations": [
+                {"expense_id": e_split, "account_id": due_alice, "amount": "30.00"},
+                {"expense_id": e_split, "account_id": due_bob, "amount": "20.00"}
+            ],
+            "as_of": "2026-02-10"
+        }),
+    );
+
+    // 3. Legacy ID-only link displays unknown paid/open and never invents full payment.
+    let e_leg = post_entry(
+        &mut w,
+        "2026-02-09",
+        "Legacy cab",
+        &[("6100", "debit", "25.00"), ("2160", "credit", "25.00")],
+    );
+    let p_leg = post_entry(
+        &mut w,
+        "2026-02-09",
+        "Legacy cab pay",
+        &[("2160", "debit", "25.00"), ("1000", "credit", "25.00")],
+    );
+    ok(
+        &mut w,
+        "books.set_entry_settles",
+        json!({"entry_id": p_leg, "settles": [e_leg]}),
+    );
+    let leg_rep = ok(
+        &mut w,
+        "books.reimbursements",
+        json!({"as_of": "2026-02-10", "status": "legacy_linked"}),
+    );
+    assert_eq!(leg_rep["expenses"].as_array().unwrap().len(), 1);
+    assert!(leg_rep["expenses"][0]["paid"].is_null());
+    assert!(leg_rep["expenses"][0]["open"].is_null());
+    assert_eq!(leg_rep["unknown_legacy_expense_total"], "25.00");
+
+    // 4. Readable CSV, XLSX, and JSON exports via books.export!
+    let csv_out = ok(
+        &mut w,
+        "books.export",
+        json!({"format": "csv", "report": "reimbursements", "as_of": "2026-02-10"}),
+    );
+    let csv = w.fetch_text(&csv_out["file"]);
+    assert!(csv.starts_with("expense_id,date,description,account_code,account_name,payer,payer_status,expense_amount,paid,open,excess,status,payments\n"));
+    assert!(
+        csv.contains(
+            "Flight,2100,Due to Alice,unknown,unknown,100.00,140.00,-40.00,40.00,overpaid"
+        ),
+        "{csv}"
+    );
+    assert!(
+        csv.contains(
+            "Legacy cab,2160,Due to Bob,unknown,unknown,25.00,unknown,unknown,unknown,legacy_linked"
+        ),
+        "{csv}"
+    );
+    assert!(
+        csv.contains("TOTAL,,,,,,,175.00,190.00,-40.00,40.00,legacy_unknown_expenses 25.00,"),
+        "{csv}"
+    );
+
+    let xlsx_out = ok(
+        &mut w,
+        "books.export",
+        json!({"format": "xlsx", "report": "reimbursements", "as_of": "2026-02-10"}),
+    );
+    let xlsx_bytes = w.fetch(&xlsx_out["file"]);
+    assert!(xlsx_bytes.starts_with(b"PK\x03\x04"), "valid XLSX zip");
+
+    let json_out = ok(
+        &mut w,
+        "books.export",
+        json!({"format": "json", "report": "reimbursements", "as_of": "2026-02-10"}),
+    );
+    let json_parsed: Value = serde_json::from_str(&w.fetch_text(&json_out["file"])).unwrap();
+    assert_eq!(json_parsed["total_expenses"], "175.00");
+    assert_eq!(json_parsed["unknown_legacy_expense_total"], "25.00");
+    assert_eq!(ok(&mut w, "books.verify", json!({}))["status"], "ok");
+}

@@ -667,6 +667,14 @@ pub(crate) const TABLE: &[(&str, &[(&str, Class)])] = &[
             ("party", LOOKUP),
         ],
     ),
+    (
+        "books.set_entry_settles",
+        &[
+            ("allocations[].amount", AMOUNT),
+            ("as_of", DATE),
+            ("expected_allocations[].amount", AMOUNT),
+        ],
+    ),
     ("books.set_entry_vendor", &[("vendor", LOOKUP)]),
     (
         "books.set_fx_rate",

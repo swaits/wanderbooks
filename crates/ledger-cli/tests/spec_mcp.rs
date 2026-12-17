@@ -852,6 +852,7 @@ fn happy_path(name: &str) -> Mcp {
         "books.set_entry_settles",
         json!({"entry_id": e1, "settles": []}),
     );
+    m.ok("books.reimbursements", json!({"as_of": "2026-06-30"}));
     m.ok("books.consolidate_duplicates", json!({}));
     m.ok("books.consolidate_duplicates", json!({"confirmed": true}));
 
@@ -1291,6 +1292,8 @@ fn happy_path(name: &str) -> Mcp {
         ("csv", "ar_aging"),
         ("xlsx", "ar_aging"),
         ("pdf", "ap_aging"),
+        ("csv", "reimbursements"),
+        ("xlsx", "reimbursements"),
     ] {
         m.ok(
             "books.export",

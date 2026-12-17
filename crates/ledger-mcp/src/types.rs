@@ -2052,8 +2052,12 @@ pub struct GetEntryOut {
     pub status: String,
     /// Id of the reversed entry, for reversals.
     pub reversal_of: Option<u64>,
-    /// Entries this payment explicitly settles. Empty if none are linked.
+    /// Entries this payment explicitly settles (distinct expense ids).
     pub settles: Vec<u64>,
+    /// Explicit reimbursement allocations on this payment, when recorded.
+    pub allocations: Vec<ReimbursementAllocationOut>,
+    /// `"explicit"` for exact allocations, `"legacy"` for ID-only links, or null when unset.
+    pub settlement_kind: Option<String>,
     /// Full lines.
     pub lines: Vec<EntryLineOut>,
     /// Total debits, decimal string. Null when they are past exact
@@ -5696,14 +5700,59 @@ pub struct AnnotateAttachmentOut {
     pub next_receipt_number: u32,
 }
 
+/// One explicit reimbursement allocation for `books.set_entry_settles`.
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ReimbursementAllocationParam {
+    /// The posted standing original expense entry being reimbursed.
+    pub expense_id: u64,
+    /// The owner liability account id shared by the expense and payment.
+    pub account_id: u64,
+    /// Exact positive amount in base currency minor units, decimal string (e.g. "40.00").
+    pub amount: String,
+}
+
+/// One explicit reimbursement allocation returned by readback tools.
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub struct ReimbursementAllocationOut {
+    /// The expense entry being reimbursed.
+    pub expense_id: u64,
+    /// The owner liability account id.
+    pub account_id: u64,
+    /// The owner liability account code.
+    pub account_code: String,
+    /// The owner liability account name.
+    pub account_name: String,
+    /// Exact amount allocated, decimal string.
+    pub amount: String,
+}
+
 /// Parameters for `books.set_entry_settles`.
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SetEntrySettlesParams {
     /// The entry that pays, such as a reimbursement to a member.
     pub entry_id: u64,
-    /// All entries it settles. Replaces the list. Empty clears it.
-    pub settles: Vec<u64>,
+    /// Legacy ID-only settled entries. Replaces legacy links. Empty clears.
+    /// Mutually exclusive with `allocations`.
+    #[serde(default)]
+    pub settles: Option<Vec<u64>>,
+    /// Explicit reimbursement allocations on an owner liability account.
+    /// Mutually exclusive with `settles`.
+    #[serde(default)]
+    pub allocations: Option<Vec<ReimbursementAllocationParam>>,
+    /// Optional optimistic check: must match this payment's current explicit
+    /// allocations (or [] if none), else refused as stale.
+    #[serde(default)]
+    pub expected_allocations: Option<Vec<ReimbursementAllocationParam>>,
+    /// Explicitly allow dropping or changing existing standing allocations
+    /// without passing `expected_allocations`. Default false.
+    #[serde(default)]
+    pub replace: Option<bool>,
+    /// Standing date for validating posted originals and reversals ([`AS_OF_DOC`]).
+    #[serde(default)]
+    #[schemars(description = AS_OF_DOC)]
+    pub as_of: Option<String>,
 }
 
 /// Result of `books.set_entry_settles`.
@@ -5713,8 +5762,206 @@ pub struct SetEntrySettlesOut {
     pub ok: bool,
     /// The entry that pays.
     pub entry_id: u64,
-    /// The entries it settles now.
+    /// The distinct expense entries it settles now.
     pub settles: Vec<u64>,
+    /// Explicit reimbursement allocations recorded now (empty for legacy or cleared).
+    pub allocations: Vec<ReimbursementAllocationOut>,
+    /// `"explicit"`, `"legacy"`, or null when cleared.
+    pub settlement_kind: Option<String>,
+}
+
+/// Parameters for `books.reimbursements`.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ReimbursementsParams {
+    /// As of this day ([`AS_OF_DOC`]).
+    #[serde(default)]
+    #[schemars(description = AS_OF_DOC)]
+    pub as_of: Option<String>,
+    /// Optional filter to one owner liability account id.
+    #[serde(default)]
+    pub account_id: Option<u64>,
+    /// Optional filter: "all" (default), "open" (unpaid or partial), "unpaid",
+    /// "partial", "paid", "overpaid", or "legacy_linked".
+    #[serde(default)]
+    pub status: Option<String>,
+    /// Optional filter to a resolved payer (party id or name).
+    #[serde(default)]
+    pub payer: Option<String>,
+}
+
+/// Candidate party when payer resolution is ambiguous.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct ReimbursementPayerCandidateOut {
+    /// Party id.
+    pub party_id: u64,
+    /// Party label.
+    pub name: String,
+}
+
+/// Payer resolution derived from party/creditor accounting without guessing.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct ReimbursementPayerOut {
+    /// `"known"`, `"ambiguous"`, or `"unknown"`.
+    pub status: String,
+    /// Resolved party id when `"known"`.
+    pub party_id: Option<u64>,
+    /// Resolved party label when `"known"`.
+    pub name: Option<String>,
+    /// Candidate member parties when `"ambiguous"`.
+    pub candidates: Vec<ReimbursementPayerCandidateOut>,
+}
+
+/// One standing payment linked to an expense in `books.reimbursements`.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct ReimbursementExpensePaymentOut {
+    /// Standing payment entry id.
+    pub payment_id: u64,
+    /// Payment date, YYYY-MM-DD.
+    pub date: String,
+    /// Payment description.
+    pub description: String,
+    /// Exact allocated amount, or null for a legacy ID-only link (unknown).
+    pub amount: Option<String>,
+    /// True for a legacy ID-only link.
+    pub legacy: bool,
+}
+
+/// One standing member-paid expense row in `books.reimbursements`.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct ReimbursementExpenseRowOut {
+    /// Standing expense entry id.
+    pub expense_id: u64,
+    /// Expense date, YYYY-MM-DD.
+    pub date: String,
+    /// Expense description.
+    pub description: String,
+    /// Owner liability account id.
+    pub account_id: u64,
+    /// Account code.
+    pub account_code: String,
+    /// Account name.
+    pub account_name: String,
+    /// Payer from party/creditor accounting.
+    pub payer: ReimbursementPayerOut,
+    /// Exact net credit on the owner liability account.
+    pub expense_amount: String,
+    /// Exact standing paid amount, or null for legacy ID-only links (unknown).
+    pub paid: Option<String>,
+    /// Exact `expense_amount - paid` (negative when overpaid, never clamped),
+    /// or null for legacy ID-only links.
+    pub open: Option<String>,
+    /// Exact excess `paid - expense_amount` when overpaid, `"0.00"` otherwise,
+    /// or null for legacy ID-only links.
+    pub excess: Option<String>,
+    /// `"unpaid"`, `"partial"`, `"paid"`, `"overpaid"`, or `"legacy_linked"`.
+    pub status: String,
+    /// Standing payments linked to this expense.
+    pub payments: Vec<ReimbursementExpensePaymentOut>,
+}
+
+/// One allocation on a payment row in `books.reimbursements`.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct ReimbursementPaymentAllocOut {
+    /// Expense entry id.
+    pub expense_id: u64,
+    /// Exact allocated amount.
+    pub amount: String,
+    /// Whether the expense stands on `as_of`.
+    pub expense_stands: bool,
+}
+
+/// One standing payment row in `books.reimbursements`.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct ReimbursementPaymentRowOut {
+    /// Standing payment entry id.
+    pub payment_id: u64,
+    /// Payment date, YYYY-MM-DD.
+    pub date: String,
+    /// Payment description.
+    pub description: String,
+    /// Owner liability account id.
+    pub account_id: u64,
+    /// Account code.
+    pub account_code: String,
+    /// Account name.
+    pub account_name: String,
+    /// Recipient from party/creditor accounting.
+    pub payer: ReimbursementPayerOut,
+    /// Exact net debit capacity on the owner liability account.
+    pub capacity: String,
+    /// Sum of allocations to standing expenses, or null for legacy ID-only.
+    pub allocated: Option<String>,
+    /// Exact `capacity - allocated` (never clamped), or null for legacy ID-only.
+    pub unallocated: Option<String>,
+    /// Allocations pointing to reversed/future expenses on `as_of`.
+    pub non_standing_allocated: String,
+    /// True if linked via legacy ID-only settles.
+    pub legacy: bool,
+    /// Legacy settled expense ids, if legacy.
+    pub legacy_expense_ids: Vec<u64>,
+    /// Explicit allocations on this account.
+    pub allocations: Vec<ReimbursementPaymentAllocOut>,
+}
+
+/// Per-account summary in `books.reimbursements`.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct ReimbursementAccountSummaryOut {
+    /// Owner liability account id.
+    pub account_id: u64,
+    /// Account code.
+    pub account_code: String,
+    /// Account name.
+    pub account_name: String,
+    /// Actual ledger balance as of `as_of`.
+    pub ledger_balance: String,
+    /// Total standing expenses on this account.
+    pub expense_count: usize,
+    /// Unpaid count.
+    pub unpaid_count: usize,
+    /// Partial count.
+    pub partial_count: usize,
+    /// Paid count.
+    pub paid_count: usize,
+    /// Overpaid count.
+    pub overpaid_count: usize,
+    /// Legacy ID-only count (paid unknown).
+    pub legacy_linked_count: usize,
+    /// Sum of expense amounts.
+    pub total_expenses: String,
+    /// Sum of known explicit paid amounts.
+    pub known_paid: String,
+    /// Sum of known unclamped open amounts.
+    pub known_open: String,
+    /// Sum of known excess amounts.
+    pub known_excess: String,
+    /// Sum of expense amounts under legacy ID-only links (paid unknown).
+    pub unknown_legacy_expense_total: String,
+}
+
+/// Result of `books.reimbursements`.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct ReimbursementsOut {
+    /// As-of date, YYYY-MM-DD.
+    pub as_of: String,
+    /// Base currency code.
+    pub currency: String,
+    /// Per owner liability account summaries.
+    pub accounts: Vec<ReimbursementAccountSummaryOut>,
+    /// Standing member-paid expense rows (matching filters).
+    pub expenses: Vec<ReimbursementExpenseRowOut>,
+    /// Standing reimbursement payment rows (matching account/payer filters).
+    pub payments: Vec<ReimbursementPaymentRowOut>,
+    /// Grand total of standing expense amounts (in filtered rows).
+    pub total_expenses: String,
+    /// Grand total of known explicit paid amounts (in filtered rows).
+    pub known_paid: String,
+    /// Grand total of known unclamped open amounts (in filtered rows).
+    pub known_open: String,
+    /// Grand total of known excess amounts (in filtered rows).
+    pub known_excess: String,
+    /// Grand total of expense amounts with legacy ID-only links (paid unknown).
+    pub unknown_legacy_expense_total: String,
 }
 
 /// One set of attachments holding the same bytes (plan P6 step 4).

@@ -371,3 +371,23 @@ from `ledger_package::find_with_entries`. Open an entry to see its receipt.
 Back keeps the list expanded and restores the page’s scroll position.
 The account link and Ask assistant are unchanged
 (`ledger-gui` `ui::tests::a_grouped_attention_item_opens_each_entry`).
+
+## Exact reimbursement accounting over `entry.settles` (2026-12-16)
+
+No status moved and the floor stands. `entry.settles` extends with explicit
+reimbursement allocations `(payment, expense, owner liability account, amount)`
+behind the versioned journal feature `reimbursement_allocations` (record step,
+rewind-safe replay), preserving legacy ID-only links (`paid` and `open` shown
+as unknown, never inventing a full payment). Allocations enforce posted
+standing originals as of date on the same owner liability account, positive
+exact minor units, capacity and expense conservation, party/creditor payer
+consistency (never guessing in ambiguity), and stale-link replacement guards
+(`expected_allocations` / `replace`). Paid, unclamped open, excess, and status
+derive as of any date respecting reversals and reinstatements. Needs attention
+keeps unlinked and partially repaid expenses in `member_paid` and surfaces
+reinstated overpayments as `reimbursement_overpaid` Problems without mutating
+balances. `books.reimbursements` and `books.export` (`report: "reimbursements"`,
+CSV/XLSX/JSON) expose the full report and readable exports over MCP
+(`docs/spec/claims/ledger.md` WB-ledger-15, `docs/command-steps.md`,
+`docs/mcp-interface.md`, `ledger-core`/`ledger-store`/`ledger-package`/`ledger-cli`
+`tests/reimbursements.rs`).

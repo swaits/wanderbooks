@@ -2,7 +2,7 @@
 
 bookspec's Lean proves its laws about the books over time for every state
 `Reachable` from empty books by a `Step`. The engine changes the books
-through 119 public commands on `Ledger`. This page maps each command to
+through 121 public commands on `Ledger`. This page maps each command to
 the step or steps it is, so "every reachable state" can be read for what
 it covers, and names what it does not.
 
@@ -47,7 +47,7 @@ and the documents (tagged lines, control accounts, sends).
   invoice and a bill. It does not reach a standalone `openPeriod`, a close
   with explicit targets, a draft left unposted (so `discard`), or an
   account added after the first event; those are by review.
-- **`record` covers 71 commands.** They change nothing the ledger model
+- **`record` covers 73 commands.** They change nothing the ledger model
   keeps, so every law about balances, statements and periods holds across
   them with nothing to prove. Some keep a register with rules of its own
   (the note says which); see "Registers" below.
@@ -233,6 +233,8 @@ In source order. "door" in a note marks a command that exists for replay.
 | `replay_annotate_attachment` | record |  |
 | `set_entry_settles` | record |  |
 | `replay_set_entry_settles` | record |  |
+| `set_entry_reimbursement_allocations` | record | exact reimbursement allocations (WB-ledger-15) |
+| `replay_set_entry_reimbursement_allocations` | record | door: replay of exact reimbursement allocations (BS-entry-4) |
 | `apply_convention` | record |  |
 | `apply_convention_source` | record |  |
 | `apply_decision_source` | record |  |

@@ -673,14 +673,65 @@ pub fn annotated_of(line: &crate::journal::JournalLine) -> Result<Annotation, St
     })
 }
 
-/// `entry.settles {entry_id, settles: [entry_id]}` (plan P6).
+/// Decoded `entry.settles` journal payload: either a legacy ID-only list
+/// (feature `attachment_text`) or explicit reimbursement allocations
+/// (feature `reimbursement_allocations`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum EntrySettlesEvent {
+    /// Legacy ID-only settlement links (paid amount unknown).
+    Legacy {
+        /// Payment entry id.
+        entry_id: u64,
+        /// Settled expense entry ids.
+        settles: Vec<u64>,
+    },
+    /// Explicit reimbursement allocations `(expense_id, account_id, amount)`.
+    Allocations {
+        /// Payment entry id.
+        entry_id: u64,
+        /// Explicit allocations.
+        allocations: Vec<ledger_core::ReimbursementAllocation>,
+    },
+}
+
+/// `entry.settles {entry_id, settles: [entry_id]}` (plan P6, legacy ID-only).
 pub fn entry_settles(entry: u64, settles: &[u64]) -> Value {
     json!({ "entry_id": entry, "settles": settles })
 }
 
-/// Read an `entry.settles`: `(entry, settles)`.
-pub fn entry_settles_of(p: &Value) -> Result<(u64, Vec<u64>), StoreError> {
+/// `entry.settles {entry_id, settles: [entry_id], allocations: [{expense_id, account_id, amount}]}`
+/// (WB-ledger-15, feature `reimbursement_allocations`).
+pub fn entry_settles_allocations(
+    entry: u64,
+    allocations: &[ledger_core::ReimbursementAllocation],
+) -> Value {
+    let mut settles: Vec<u64> = Vec::new();
+    for a in allocations {
+        if !settles.contains(&a.expense_id) {
+            settles.push(a.expense_id);
+        }
+    }
+    let allocs: Vec<Value> = allocations
+        .iter()
+        .map(|a| {
+            json!({
+                "expense_id": a.expense_id,
+                "account_id": a.account_id,
+                "amount": a.amount.to_string(),
+            })
+        })
+        .collect();
+    json!({
+        "entry_id": entry,
+        "settles": settles,
+        "allocations": allocs,
+    })
+}
+
+/// Read an `entry.settles` line (legacy ID-only or explicit allocations).
+pub fn entry_settles_of(p: &Value) -> Result<EntrySettlesEvent, StoreError> {
     const E: &str = "entry.settles";
+    let entry_id = u64_of(p, E, "entry_id")?;
     let settles = p
         .get("settles")
         .and_then(Value::as_array)
@@ -688,7 +739,40 @@ pub fn entry_settles_of(p: &Value) -> Result<(u64, Vec<u64>), StoreError> {
         .iter()
         .map(|v| v.as_u64().ok_or_else(|| corrupt(E, "settles")))
         .collect::<Result<Vec<_>, _>>()?;
-    Ok((u64_of(p, E, "entry_id")?, settles))
+    let Some(alloc_val) = p.get("allocations") else {
+        return Ok(EntrySettlesEvent::Legacy { entry_id, settles });
+    };
+    let arr = alloc_val
+        .as_array()
+        .ok_or_else(|| corrupt(E, "allocations"))?;
+    let mut allocations = Vec::with_capacity(arr.len());
+    let mut derived_settles: Vec<u64> = Vec::new();
+    for item in arr {
+        let expense_id = u64_of(item, E, "expense_id")?;
+        let account_id = u64_of(item, E, "account_id")?;
+        let amount_str = item
+            .get("amount")
+            .and_then(Value::as_str)
+            .ok_or_else(|| corrupt(E, "allocations[].amount"))?;
+        let amount: rust_decimal::Decimal = amount_str
+            .parse()
+            .map_err(|_| corrupt(E, "allocations[].amount"))?;
+        if !derived_settles.contains(&expense_id) {
+            derived_settles.push(expense_id);
+        }
+        allocations.push(ledger_core::ReimbursementAllocation {
+            expense_id,
+            account_id,
+            amount,
+        });
+    }
+    if settles != derived_settles {
+        return Err(corrupt(E, "settles mismatch with allocations"));
+    }
+    Ok(EntrySettlesEvent::Allocations {
+        entry_id,
+        allocations,
+    })
 }
 
 /// `entry.draft_state_set {id, state, note?}` (plan P4): where a draft
@@ -1028,7 +1112,22 @@ mod tests {
         assert_eq!(annotated(&read), line.payload);
         assert_eq!(
             entry_settles_of(&entry_settles(4, &[1, 2])).unwrap(),
-            (4, vec![1, 2])
+            EntrySettlesEvent::Legacy {
+                entry_id: 4,
+                settles: vec![1, 2],
+            }
+        );
+        let allocs = vec![ledger_core::ReimbursementAllocation {
+            expense_id: 1,
+            account_id: 3,
+            amount: "40.00".parse().unwrap(),
+        }];
+        assert_eq!(
+            entry_settles_of(&entry_settles_allocations(4, &allocs)).unwrap(),
+            EntrySettlesEvent::Allocations {
+                entry_id: 4,
+                allocations: allocs,
+            }
         );
         let x = crate::journal::JournalLine {
             seq: 12,

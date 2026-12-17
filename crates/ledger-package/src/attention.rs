@@ -107,8 +107,8 @@ use chrono::{Datelike, NaiveDate};
 use ledger_core::kernel::Amount;
 use ledger_core::parties::MoneyAccounts;
 use ledger_core::{
-    AccountId, AccountType, AssetId, DocRef, DocStatus, EntryId, EntryStatus, Ledger, LedgerError,
-    Party, PartyId, PartyMember, PeriodStatus,
+    AccountId, AssetId, DocRef, DocStatus, EntryId, EntryStatus, Ledger, LedgerError, Party,
+    PartyId, PartyMember, PeriodStatus,
 };
 use ledger_store::{Attachment, DiskCheck, JournalLine, Reconciliation, Statement, Subject};
 use rust_decimal::Decimal;
@@ -905,7 +905,18 @@ pub fn find_with_entries(
         });
     }
     // Review the same day as the balance, with no inferred repayments (IZ-18).
-    let unlinked = unlinked_for_cash(ledger, &money_cash, today);
+    // Includes both unlinked and partially repaid member-paid expenses.
+    let unlinked = match ledger.unlinked_or_partial_member_expenses(today, settings.cash_accounts) {
+        Ok(u) => u,
+        Err(e) => {
+            out.push(cant_compute(
+                "Member reimbursements".into(),
+                &e,
+                Target::Transactions,
+            ));
+            BTreeMap::new()
+        }
+    };
     for (&account_id, ids) in &unlinked {
         let name = account_name(ledger, account_id);
         let bal = dollars(balance_on(ledger, account_id, today));
@@ -915,10 +926,10 @@ pub fn find_with_entries(
             severity: Severity::Todo,
             kind: "member_paid",
             title: bounded_title(&name, &suffix),
-            detail: "Check for existing reimbursements, distributions or contributions. Some expenses may already be settled.".into(),
+            detail: "Check for existing reimbursements, distributions or contributions. Some expenses may be partially repaid or already settled.".into(),
             target: Target::Account(account_id),
             prompt: format!(
-                "In wanderbooks, review {expenses} on account {account_id} (balance {bal}). Use books.search_entries with account_id {account_id} and unlinked_member_expenses true. Check all pages and compare with payments on the account. A missing link does not mean money is owed. Ask me about uncertain matches. For confirmed matches, read the payment with books.get_entry and keep its existing links when using books.set_entry_settles. Do not create a payment."
+                "In wanderbooks, review {expenses} on account {account_id} (balance {bal}). Use books.search_entries with account_id {account_id} and unlinked_member_expenses true, or books.reimbursements for open amounts. Check all pages and compare with payments on the account. A missing link does not mean money is owed. Ask me about uncertain matches. For confirmed matches, read the payment with books.get_entry and keep its existing links when using books.set_entry_settles. Do not create a payment."
             ),
             tool: Some((
                 "books.search_entries".into(),
@@ -930,7 +941,43 @@ pub fn find_with_entries(
         });
     }
 
-    for a in ledger.chart().all().filter(|a| is_owner_liability(a)) {
+    if let Ok(reimb) = ledger.reimbursements_report(today, settings.cash_accounts) {
+        for acct in reimb.accounts.iter().filter(|a| a.overpaid_count > 0) {
+            let overpaid = count(
+                acct.overpaid_count,
+                "overpaid member expense",
+                "overpaid member expenses",
+            );
+            out.push(Attention {
+                severity: Severity::Problem,
+                kind: "reimbursement_overpaid",
+                title: format!(
+                    "{} has {overpaid} ({} excess)",
+                    acct.account_name,
+                    dollars(acct.known_excess)
+                ),
+                detail: "Standing reimbursement allocations exceed the expense amount (for example after a reversed payment was reinstated). Review and adjust allocations explicitly.".into(),
+                target: Target::Account(acct.account_id),
+                prompt: format!(
+                    "In wanderbooks, inspect overpaid reimbursements on {} {} with books.reimbursements (account_id {}, status overpaid) and resolve the duplicate or reinstated payment allocation.",
+                    acct.account_code, acct.account_name, acct.account_id
+                ),
+                tool: Some((
+                    "books.reimbursements".into(),
+                    serde_json::json!({
+                        "account_id": acct.account_id,
+                        "status": "overpaid",
+                    }),
+                )),
+            });
+        }
+    }
+
+    for a in ledger
+        .chart()
+        .all()
+        .filter(|a| ledger.is_owner_liability_account(a.id))
+    {
         if unlinked.contains_key(&a.id) {
             continue;
         }
@@ -1902,78 +1949,20 @@ fn date(d: NaiveDate) -> String {
     d.format("%b %-d, %Y").to_string()
 }
 
-/// Member-paid expenses without an explicit settlement, grouped by owner
-/// liability account (`"due to"` / `"owed to"`). Count only purchases and
-/// payments that are still in effect on `today`. IDs are
-/// deduplicated per account in stable ascending order; cash-only debits
-/// (member loans or contributions) are excluded using configured cash codes
-/// or `money_accounts` cash semantics.
+/// Member-paid expenses without a full settlement (unlinked or partially
+/// repaid), grouped by owner liability account. Count only purchases and
+/// payments that are still in effect on `today`. IDs are deduplicated per
+/// account in stable ascending order; cash-only debits (member loans or
+/// contributions) are excluded using configured cash codes or
+/// `money_accounts` cash semantics.
 pub fn unlinked_member_entries(
     ledger: &Ledger,
     cash_codes: &[String],
     today: NaiveDate,
 ) -> BTreeMap<AccountId, Vec<EntryId>> {
-    unlinked_for_cash(ledger, &money_cash_accounts(ledger, cash_codes), today)
-}
-
-fn unlinked_for_cash(
-    ledger: &Ledger,
-    money_cash: &[AccountId],
-    today: NaiveDate,
-) -> BTreeMap<AccountId, Vec<EntryId>> {
-    let owed: HashSet<AccountId> = ledger
-        .chart()
-        .all()
-        .filter(|a| is_owner_liability(a))
-        .map(|a| a.id)
-        .collect();
-    if owed.is_empty() {
-        return BTreeMap::new();
-    }
-    // A reversal changes whether the original stands. It is never a second
-    // purchase or payment, even when it restores one (BS-ledger-5, BS-ledger-6).
-    let originals = || {
-        ledger
-            .posted_entries()
-            .filter(|e| e.reversal_of().is_none())
-    };
-    let mut settled = HashSet::new();
-    for payment in originals() {
-        let links = ledger.entry_settles(payment.id());
-        if !links.is_empty() && ledger.stands_on(payment.id(), today) {
-            settled.extend(links.iter().copied());
-        }
-    }
-    let mut grouped: BTreeMap<AccountId, BTreeSet<EntryId>> = BTreeMap::new();
-    for e in originals() {
-        if !e
-            .lines()
-            .iter()
-            .any(|l| l.side == ledger_core::Side::Debit && !money_cash.contains(&l.account))
-        {
-            continue;
-        }
-        for l in e
-            .lines()
-            .iter()
-            .filter(|l| l.side == ledger_core::Side::Credit && owed.contains(&l.account))
-        {
-            if !settled.contains(&e.id()) && ledger.stands_on(e.id(), today) {
-                grouped.entry(l.account).or_default().insert(e.id());
-            }
-        }
-    }
-    grouped
-        .into_iter()
-        .map(|(acct, ids)| (acct, ids.into_iter().collect()))
-        .collect()
-}
-
-fn is_owner_liability(a: &ledger_core::Account) -> bool {
-    a.account_type == AccountType::Liability && {
-        let n = a.name.to_lowercase();
-        n.contains("due to") || n.contains("owed to")
-    }
+    ledger
+        .unlinked_or_partial_member_expenses(today, cash_codes)
+        .unwrap_or_default()
 }
 
 fn money_cash_accounts(ledger: &Ledger, cash_codes: &[String]) -> Vec<AccountId> {

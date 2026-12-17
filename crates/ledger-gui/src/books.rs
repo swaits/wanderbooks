@@ -353,6 +353,66 @@ pub struct Books {
     /// The format upgrade the books wait for, if they do (plan 3.9, D-39):
     /// read from their journal, as the server reads it.
     pub format_upgrade: Option<ledger_store::FormatUpgrade>,
+    /// What members paid, were repaid and are still owed, derived once
+    /// with the picture (WB-ledger-15); the entry page only reads it.
+    pub reimbursements: Reimbursements,
+}
+
+/// The reimbursement report as of the picture's day, indexed by entry:
+/// built once in [`Books::build`] (off the UI thread), never per render.
+/// Read only: the viewer adds no write path (WB-ledger-15).
+pub struct Reimbursements {
+    /// The report, or why the books could not give it (a figure past
+    /// exact arithmetic: said in words, never a guess).
+    pub report: Result<ledger_core::ReimbursementReport, String>,
+    by_expense: HashMap<EntryId, Vec<usize>>,
+    by_payment: HashMap<EntryId, Vec<usize>>,
+}
+
+impl Reimbursements {
+    fn build(ledger: &Ledger, today: NaiveDate, cash_codes: &[String]) -> Reimbursements {
+        let report = ledger
+            .reimbursements_report(today, cash_codes)
+            .map_err(|e| e.to_string());
+        let (mut by_expense, mut by_payment) = (HashMap::new(), HashMap::new());
+        if let Ok(r) = &report {
+            for (i, x) in r.expenses.iter().enumerate() {
+                by_expense
+                    .entry(x.expense_id)
+                    .or_insert_with(Vec::new)
+                    .push(i);
+            }
+            for (i, x) in r.payments.iter().enumerate() {
+                by_payment
+                    .entry(x.payment_id)
+                    .or_insert_with(Vec::new)
+                    .push(i);
+            }
+        }
+        Reimbursements {
+            report,
+            by_expense,
+            by_payment,
+        }
+    }
+
+    /// The member-paid expense rows of an entry (one per owner liability
+    /// account it credits).
+    pub fn expenses_of(&self, id: EntryId) -> Vec<&ledger_core::ReimbursementExpenseRow> {
+        match (&self.report, self.by_expense.get(&id)) {
+            (Ok(r), Some(ix)) => ix.iter().map(|&i| &r.expenses[i]).collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// The reimbursement payment rows of an entry (one per owner liability
+    /// account it pays down).
+    pub fn payments_of(&self, id: EntryId) -> Vec<&ledger_core::ReimbursementPaymentRow> {
+        match (&self.report, self.by_payment.get(&id)) {
+            (Ok(r), Some(ix)) => ix.iter().map(|&i| &r.payments[i]).collect(),
+            _ => Vec::new(),
+        }
+    }
 }
 
 /// A span of dates a party's money is summed over (the party page's and
@@ -821,6 +881,7 @@ impl Books {
                 entry_assets.insert(e, a);
             }
         }
+        let reimbursements = Reimbursements::build(&ledger, today, &settings.cash_accounts);
         let mut books = Books {
             ledger,
             settings,
@@ -855,6 +916,7 @@ impl Books {
             reconciliations,
             extractions,
             format_upgrade: snap.journal_format().upgrade(),
+            reimbursements,
         };
         books.parties = books.party_infos();
         books.kpis = books.compute_kpis();

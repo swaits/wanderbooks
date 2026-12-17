@@ -16,7 +16,7 @@ use crate::icons as icon;
 use crate::nav::Route;
 use crate::pages::entry::{
     attachment_facts, attachments_of, attachments_title, class_names, document_of, line_totals,
-    linked_elsewhere, no_attachments_text, recorded_and_posted, share_text,
+    linked_elsewhere, no_attachments_text, recorded_and_posted, reimbursement_notes, share_text,
 };
 use crate::pages::journal::describe_any;
 use crate::pages::parties::{party_icon, roles_text};
@@ -414,6 +414,57 @@ pub fn detail(pc: &PageCx<'_>, e: &EntryInfo, width: f32, cx: &mut Context<WbApp
             .child(amt(fmt::money_or(cr), amt_w, p.text, true)),
     );
     d = d.child(section("Lines", &p)).child(lines);
+
+    // What members paid, what was repaid, what is still owed (WB-ledger-15):
+    // read from the report built with the picture, never recomputed here.
+    let notes = reimbursement_notes(b, id);
+    if !notes.is_empty() {
+        let mut r = div()
+            .id("entry-reimbursement")
+            .debug_selector(|| "entry-reimbursement".to_string())
+            .role(Role::Group)
+            .aria_label("Reimbursement")
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap(px(3.0))
+            .px(px(12.0))
+            .py(px(8.0))
+            .rounded(px(10.0))
+            .border_1()
+            .border_color(p.border);
+        for (i, n) in notes.into_iter().enumerate() {
+            let color = if n.warn {
+                p.warning
+            } else if n.head {
+                p.text
+            } else {
+                p.muted
+            };
+            let line = match n.to {
+                Some(to) => kit::link(
+                    SharedString::from(format!("entry-reimbursement-{i}")),
+                    n.text,
+                    &p,
+                    cx.listener(move |this, _, _, cx| this.go(Route::Entry(to), cx)),
+                )
+                .into_any_element(),
+                None => div()
+                    .id(("entry-reimbursement-line", i))
+                    .debug_selector(move || format!("entry-reimbursement-{i}"))
+                    .role(Role::Note)
+                    .aria_label(n.text.clone())
+                    .min_w(px(0.0))
+                    .text_size(px(if n.head { 13.0 } else { 12.5 }))
+                    .when(n.head, |d| d.font_weight(FontWeight::SEMIBOLD))
+                    .text_color(color)
+                    .child(n.text)
+                    .into_any_element(),
+            };
+            r = r.child(div().min_w(px(0.0)).child(line));
+        }
+        d = d.child(section("Reimbursement", &p)).child(r);
+    }
 
     // The invoice or bill it records (BS-statement-5 statement 6).
     if let Some(doc) = document_of(b, id) {

@@ -520,7 +520,31 @@ pub fn describe(b: &Books, line: &JournalLine) -> Option<Event> {
                         .collect()
                 })
                 .unwrap_or_default();
-            let text = if settles.is_empty() {
+            // Explicit reimbursement allocations (WB-ledger-15): which
+            // expense, which account, exactly how much.
+            let allocated =
+                match ledger_store::meta::entry_settles_of(p) {
+                    Ok(ledger_store::meta::EntrySettlesEvent::Allocations {
+                        allocations, ..
+                    }) if !allocations.is_empty() => Some(
+                        allocations
+                            .iter()
+                            .map(|a| {
+                                format!(
+                                    "{} of {} on {}",
+                                    fmt::dollars(a.amount),
+                                    entry_text(b, a.expense_id),
+                                    b.account_label(a.account_id)
+                                )
+                            })
+                            .collect::<Vec<_>>()
+                            .join("; "),
+                    ),
+                    _ => None,
+                };
+            let text = if let Some(list) = allocated {
+                format!("Entry #{} reimburses {list}", entry_id.unwrap_or(0))
+            } else if settles.is_empty() {
                 format!("Cleared what #{} settles", entry_id.unwrap_or(0))
             } else {
                 format!(

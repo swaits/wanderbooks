@@ -205,6 +205,221 @@ pub fn share_text(
     t
 }
 
+/// One line of an entry's "Reimbursement" section.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReimbursementNote {
+    pub text: String,
+    /// The first line of a row (what was paid, or to whom).
+    pub head: bool,
+    /// Needs a person's review (warning colour).
+    pub warn: bool,
+    /// The entry the line is about, to open.
+    pub to: Option<ledger_core::EntryId>,
+}
+
+/// Whether an expense row needs review. The one place to say so: the
+/// payer isn't known (never guessed) or the payments exceed the expense.
+/// Any status this match doesn't name is left to the report's own words.
+fn needs_review(r: &ledger_core::ReimbursementExpenseRow) -> bool {
+    use ledger_core::{PayerResolution, ReimbursementStatus};
+    !matches!(r.payer, PayerResolution::Known { .. }) || r.status == ReimbursementStatus::Overpaid
+}
+
+/// A payer that isn't known, in words (never guessed): who the books
+/// leave open.
+fn unsettled_payer(p: &ledger_core::PayerResolution) -> String {
+    use ledger_core::PayerResolution;
+    match p {
+        PayerResolution::Ambiguous { candidates } => format!(
+            "Payer unclear ({})",
+            candidates
+                .iter()
+                .map(|c| c.name.as_str())
+                .collect::<Vec<_>>()
+                .join("; ")
+        ),
+        _ => "Payer not recorded".to_string(),
+    }
+}
+
+fn account_text(code: &str, name: &str) -> String {
+    format!("{code} {name}")
+}
+
+/// What the reimbursement report says about an entry, in words, for its
+/// page: what a member paid, what was repaid and what is still owed, and
+/// the payment(s) that covered it; or, for a payment, whom it repaid and
+/// which expenses. Amounts are the report's, exactly; a legacy link
+/// (amount never recorded) stays unknown; a payer is never guessed.
+/// Read from the report built with the picture: nothing is computed here.
+pub fn reimbursement_notes(b: &Books, id: ledger_core::EntryId) -> Vec<ReimbursementNote> {
+    use ledger_core::{PayerResolution, ReimbursementStatus};
+    let note = |text: String, head: bool, warn: bool, to| ReimbursementNote {
+        text,
+        head,
+        warn,
+        to,
+    };
+    let mut out = Vec::new();
+    if let Err(why) = &b.reimbursements.report {
+        if !b.ledger.entry_settles(id).is_empty() {
+            out.push(note(
+                format!("Reimbursement figures can't be computed: {why}"),
+                true,
+                true,
+                None,
+            ));
+        }
+        return out;
+    }
+    for r in b.reimbursements.expenses_of(id) {
+        let known = matches!(r.payer, PayerResolution::Known { .. });
+        let account = account_text(&r.account_code, &r.account_name);
+        let head = match &r.payer {
+            PayerResolution::Known { name, .. } => {
+                format!("{name} paid {} · {account}", fmt::dollars(r.expense_amount))
+            }
+            p => format!(
+                "{} · {} · {account}",
+                unsettled_payer(p),
+                fmt::dollars(r.expense_amount)
+            ),
+        };
+        out.push(note(head, true, needs_review(r), None));
+        let status = match (r.status, r.paid, r.open, r.excess) {
+            (ReimbursementStatus::LegacyLinked, ..) => Some(
+                "Linked to a payment, but how much it covered was never recorded: \
+                 paid and still owed are unknown"
+                    .to_string(),
+            ),
+            (ReimbursementStatus::Unpaid, _, Some(o), _) => Some(format!(
+                "Not reimbursed yet · {} still owed",
+                fmt::dollars(o)
+            )),
+            (ReimbursementStatus::Partial, Some(p), Some(o), _) => Some(format!(
+                "{} reimbursed · {} still owed",
+                fmt::dollars(p),
+                fmt::dollars(o)
+            )),
+            (ReimbursementStatus::Paid, Some(p), ..) => {
+                Some(format!("Fully reimbursed · {}", fmt::dollars(p)))
+            }
+            (ReimbursementStatus::Overpaid, Some(p), _, Some(x)) => Some(format!(
+                "Possible overpayment: {} reimbursed, {} more than the expense",
+                fmt::dollars(p),
+                fmt::dollars(x)
+            )),
+            _ => None,
+        };
+        if let Some(t) = status {
+            out.push(note(
+                t,
+                false,
+                r.status == ReimbursementStatus::Overpaid,
+                None,
+            ));
+        }
+        if !known {
+            out.push(note(
+                "Needs review: who is owed this isn't settled".into(),
+                false,
+                true,
+                None,
+            ));
+        }
+        for p in &r.payments {
+            let amount = p
+                .amount
+                .map_or_else(|| "amount not recorded".to_string(), fmt::dollars);
+            out.push(note(
+                format!(
+                    "Payment #{} {} · {} · {amount}",
+                    p.payment_id,
+                    p.description,
+                    fmt::date(p.date)
+                ),
+                false,
+                false,
+                Some(p.payment_id),
+            ));
+        }
+    }
+    for r in b.reimbursements.payments_of(id) {
+        let known = matches!(r.payer, PayerResolution::Known { .. });
+        let head = match &r.payer {
+            PayerResolution::Known { name, .. } => format!(
+                "Reimbursement to {name} · {} · {}",
+                fmt::dollars(r.capacity),
+                account_text(&r.account_code, &r.account_name)
+            ),
+            p => format!(
+                "Reimbursement · {} · {} · {}",
+                unsettled_payer(p).to_lowercase(),
+                fmt::dollars(r.capacity),
+                account_text(&r.account_code, &r.account_name)
+            ),
+        };
+        out.push(note(head, true, !known, None));
+        let desc = |e: ledger_core::EntryId| {
+            b.entry(e)
+                .map(|x| format!("#{e} {}", x.description))
+                .unwrap_or_else(|| format!("#{e}"))
+        };
+        for e in &r.legacy_expense_ids {
+            out.push(note(
+                format!(
+                    "Linked to {}; how much it covered was never recorded",
+                    desc(*e)
+                ),
+                false,
+                false,
+                Some(*e),
+            ));
+        }
+        for a in &r.allocations {
+            out.push(note(
+                format!(
+                    "{} of {}{}",
+                    fmt::dollars(a.amount),
+                    desc(a.expense_id),
+                    if a.expense_stands {
+                        ""
+                    } else {
+                        " (that expense no longer stands)"
+                    }
+                ),
+                false,
+                !a.expense_stands,
+                Some(a.expense_id),
+            ));
+        }
+        match r.unallocated {
+            Some(u) if u > rust_decimal::Decimal::ZERO => out.push(note(
+                format!("{} not yet assigned to an expense", fmt::dollars(u)),
+                false,
+                false,
+                None,
+            )),
+            Some(u) if u < rust_decimal::Decimal::ZERO => out.push(note(
+                format!("{} assigned beyond this payment", fmt::dollars(u.abs())),
+                false,
+                true,
+                None,
+            )),
+            _ => {}
+        }
+        if !known {
+            out.push(note(
+                "Needs review: who was repaid isn't settled".into(),
+                false,
+                true,
+                None,
+            ));
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

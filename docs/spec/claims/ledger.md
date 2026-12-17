@@ -420,9 +420,13 @@ INVARIANTS:
      company card. Check the entry against the registered acquisition
      before treating an asset debit as a purchase. Identified cash loans,
      transfers between members and distributions alone are excluded.
-     The member identified at the original posting is reconstructed in
-     journal order. Changing a creditor cannot transfer an old purchase
-     or payment to another person, even before the first allocation.
+     Reconstruct the member from the journal, including creditor and
+     party records made after posting. Preserve that evidence before a
+     tag, role or creditor changes. Changing the directory cannot transfer
+     an old purchase or payment to a different person, or resolve a shared
+     purchase without an explicit tag. Keep a possible company card payment
+     in review even if a different card is registered. Only confirmed
+     expenses contribute to the expense column in exports.
      All allocations on the payment fit its net debit to that liability.
      At creation, on every recorded date when payment and expense stand,
      the allocations fit the purchase's net credit. No earlier `as_of`

@@ -1687,3 +1687,58 @@ fn uncertain_owner_financing_must_be_reviewed_even_without_cash_settings() {
         assert!(f.link(p, e, account, "100", 2).is_err());
     }
 }
+
+#[test]
+fn changing_the_directory_cannot_resolve_an_untagged_shared_expense() {
+    let mut f = named_fixture();
+    let e = f.record(1, f.supplies, f.due_joint, "100");
+    let [alice, bob] = f.l.creditors_of(f.due_joint)[..] else {
+        panic!()
+    };
+    f.l.set_party_creditor(alice, f.due_joint, false).unwrap();
+    let r = f.l.reimbursements_report(d(2026, 1, 2), &[]).unwrap();
+    assert_eq!(r.review_credits, dec("100"));
+    assert_eq!(r.expenses[0].payer.known_party_id(), None);
+    // An explicit tag supplies independent evidence for this purchase.
+    f.l.set_entry_party(e, Some(bob)).unwrap();
+    let r = f.l.reimbursements_report(d(2026, 1, 2), &[]).unwrap();
+    assert_eq!(r.outstanding, dec("100"));
+    assert_eq!(r.expenses[0].payer.known_party_id(), Some(bob));
+}
+
+#[test]
+fn naming_a_card_does_not_hide_another_possible_card_payment() {
+    let mut f = named_fixture();
+    let other =
+        f.l.add_account(
+            "2060",
+            "Chase Ink Card",
+            AccountType::Liability,
+            None,
+            false,
+        )
+        .unwrap();
+    let gift =
+        f.l.add_account("2070", "Gift Cards", AccountType::Liability, None, false)
+            .unwrap();
+    f.record(1, f.visa, f.due_alice, "500");
+    f.record(1, other, f.due_alice, "300");
+    f.record(1, gift, f.due_alice, "75");
+    let report = |f: &Fixture| f.l.reimbursements_report(d(2026, 2, 1), &[]).unwrap();
+    assert_eq!(report(&f).review_credits, dec("800"));
+    f.l.add_instrument(
+        ledger_core::InstrumentKind::BusinessCard,
+        "Visa",
+        Some("0042"),
+        None,
+        f.visa,
+    )
+    .unwrap();
+    assert_eq!(report(&f).review_credits, dec("800"));
+    assert_eq!(report(&f).outstanding, Decimal::ZERO);
+    assert_eq!(
+        ledger_core::parties::card_accounts(&f.l),
+        [f.visa],
+        "a review hint is not a confirmed card"
+    );
+}

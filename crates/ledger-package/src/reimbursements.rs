@@ -56,6 +56,13 @@ pub(crate) fn report_csv(report: &ReimbursementReport) -> String {
         .map(|a| a.account_id)
         .collect();
     for r in &report.expenses {
+        // Each credit contributes to exactly one of the two column totals.
+        let credit = money(r.expense_amount);
+        let (expense, review) = if r.review_reason.is_some() {
+            ("", credit.as_str())
+        } else {
+            (credit.as_str(), "")
+        };
         let warning =
             if r.open.is_some_and(|o| o > Decimal::ZERO) && unmatched.contains(&r.account_id) {
                 CHECK_PAYMENTS
@@ -70,7 +77,7 @@ pub(crate) fn report_csv(report: &ReimbursementReport) -> String {
             &r.account_name,
             &r.payer.display(),
             r.payer.status_str(),
-            &money(r.expense_amount),
+            expense,
             &amount(r.paid),
             &amount(r.open),
             &amount(r.excess),
@@ -78,10 +85,7 @@ pub(crate) fn report_csv(report: &ReimbursementReport) -> String {
             &format_payments(&r.payments),
             &money(r.known_paid),
             &amount(r.open.map(|o| o.max(Decimal::ZERO))),
-            &r.review_reason
-                .as_ref()
-                .map(|_| money(r.expense_amount))
-                .unwrap_or_default(),
+            review,
             warning,
             "",
             "",

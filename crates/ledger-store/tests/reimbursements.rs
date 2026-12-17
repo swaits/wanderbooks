@@ -496,3 +496,106 @@ fn changing_the_creditor_cannot_move_an_unpaid_purchase_or_a_payment() {
     assert_eq!(report(&s).known_paid, dec("80"));
     s.verify().unwrap();
 }
+
+#[test]
+fn naming_the_first_creditor_after_posting_does_not_transfer_a_purchase_later() {
+    check_late_member(false);
+}
+
+#[test]
+fn leaving_the_company_does_not_transfer_a_purchase_tagged_after_posting() {
+    check_late_member(true);
+}
+
+fn check_late_member(shared: bool) {
+    use ledger_core::{PayerResolution, Role};
+    let dir = tempfile::tempdir().unwrap();
+    let book = dir.path().join("late-member");
+    let mut s = Store::create(&book, Currency::USD).unwrap();
+    let day = d(2026, 1, 5);
+    let cash = s
+        .add_account("1000", "Cash", AccountType::Asset, None, false)
+        .unwrap();
+    let due = s
+        .add_account("2180", "Advances", AccountType::Liability, None, false)
+        .unwrap();
+    let expense = s
+        .add_account("6100", "Supplies", AccountType::Expense, None, false)
+        .unwrap();
+    let alice = s.add_party("Alice", &[Role::Member]).unwrap();
+    let bob = s.add_party("Bob", &[Role::Member]).unwrap();
+    if shared {
+        s.set_party_creditor(alice, due, true).unwrap();
+        s.set_party_creditor(bob, due, true).unwrap();
+    }
+    let purchase = post(
+        &mut s,
+        day,
+        "Monitor",
+        &[(expense, Side::Debit, "100"), (due, Side::Credit, "100")],
+    );
+    let original_payment = post(
+        &mut s,
+        day,
+        "Unlinked",
+        &[(due, Side::Debit, "15"), (cash, Side::Credit, "15")],
+    );
+    if shared {
+        s.set_entry_party(purchase, Some(alice)).unwrap();
+        s.set_entry_party(original_payment, Some(alice)).unwrap();
+    } else {
+        s.set_party_creditor(alice, due, true).unwrap();
+    }
+    let report = |s: &Store| s.ledger().reimbursements_report(day, &[]).unwrap();
+    let before = report(&s);
+    assert_eq!(before.outstanding, dec("100"));
+    assert_eq!(before.expenses[0].payer.known_party_id(), Some(alice));
+    assert_eq!(before.payments[0].payer.known_party_id(), Some(alice));
+    drop(s);
+    let mut s = Store::open(&book).unwrap();
+    assert_eq!(report(&s), before);
+    s.set_party_creditor(alice, due, false).unwrap();
+    if shared {
+        s.set_party_role(alice, Role::Member, false).unwrap();
+    } else {
+        s.set_party_creditor(bob, due, true).unwrap();
+    }
+    let payment = post(
+        &mut s,
+        day,
+        "To Bob",
+        &[(due, Side::Debit, "100"), (cash, Side::Credit, "100")],
+    );
+    let check = |s: &mut Store| {
+        let r = report(s);
+        assert_eq!(r.outstanding, Decimal::ZERO);
+        assert_eq!(r.review_credits, dec("100"));
+        assert_eq!(r.expenses[0].status, ReimbursementStatus::NeedsReview);
+        for payer in [&r.expenses[0].payer, &r.payments[0].payer] {
+            let PayerResolution::Ambiguous { candidates } = payer else {
+                panic!("old payer was lost: {payer:?}")
+            };
+            assert_eq!(
+                candidates.iter().map(|c| c.party_id).collect::<Vec<_>>(),
+                [alice, bob]
+            );
+        }
+        assert_eq!(r.payments[1].payer.known_party_id(), Some(bob));
+        let bytes = journal_bytes(&book);
+        assert!(
+            s.set_entry_reimbursement_allocations(
+                payment,
+                &[alloc(purchase, due, "100")],
+                day,
+                &Default::default()
+            )
+            .is_err()
+        );
+        assert_eq!(bytes, journal_bytes(&book));
+    };
+    check(&mut s);
+    drop(s);
+    let mut s = Store::open(&book).unwrap();
+    check(&mut s);
+    s.verify().unwrap();
+}

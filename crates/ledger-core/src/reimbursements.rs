@@ -438,11 +438,8 @@ pub(crate) fn entry_net_debit(
     )
 }
 
-/// Resolve the member payer/recipient for `(entry_id, account_id)` strictly
-/// from existing party/creditor accounting (`creditor_of` and `entry_parties`).
-/// Never guesses when multiple candidates or conflicts exist, and never parses
-/// account names.
-pub fn resolve_payer(ledger: &Ledger, entry_id: EntryId, account_id: AccountId) -> PayerResolution {
+/// Current directory and party tags, before checking historical evidence.
+fn directory_payer(ledger: &Ledger, entry_id: EntryId, account_id: AccountId) -> PayerResolution {
     let candidate = |pid: PartyId| -> Option<PayerCandidate> {
         let p = ledger.get_party(pid)?;
         Some(PayerCandidate {
@@ -502,16 +499,32 @@ pub fn resolve_payer(ledger: &Ledger, entry_id: EntryId, account_id: AccountId) 
     }
 }
 
-/// The directory may have changed since posting or matching. Keep both
-/// members visible for review instead of moving a purchase or payment.
-fn member(ledger: &Ledger, entry: EntryId, account: AccountId) -> PayerResolution {
-    let current = resolve_payer(ledger, entry, account);
-    if let (Some(old), Some(now)) = (
-        ledger.recorded_member(entry, account),
-        current.known_party_id(),
-    ) && old != now
-    {
-        let candidates = [old, now]
+/// Resolve a payer from the entry, creditor records and their history.
+/// Editing the directory cannot transfer a purchase or decide which of
+/// several people paid. An explicit tag can resolve a shared account.
+pub fn resolve_payer(ledger: &Ledger, entry: EntryId, account: AccountId) -> PayerResolution {
+    let current = directory_payer(ledger, entry, account);
+    let prior = ledger.recorded_members(entry, account);
+    if prior.is_empty() {
+        return current;
+    }
+    let mut ids: BTreeSet<_> = prior.iter().copied().collect();
+    match &current {
+        PayerResolution::Known { party_id, .. } => {
+            if prior.contains(party_id)
+                && (prior.len() == 1 || ledger.entry_names_party(entry, *party_id))
+            {
+                return current;
+            }
+            ids.insert(*party_id);
+        }
+        PayerResolution::Ambiguous { candidates } => {
+            ids.extend(candidates.iter().map(|c| c.party_id));
+        }
+        PayerResolution::Unknown => return current,
+    }
+    PayerResolution::Ambiguous {
+        candidates: ids
             .into_iter()
             .filter_map(|party_id| {
                 Some(PayerCandidate {
@@ -519,10 +532,8 @@ fn member(ledger: &Ledger, entry: EntryId, account: AccountId) -> PayerResolutio
                     name: ledger.get_party(party_id)?.label().to_owned(),
                 })
             })
-            .collect();
-        return PayerResolution::Ambiguous { candidates };
+            .collect(),
     }
-    current
 }
 
 /// The absence of a bank designation is not proof of an asset purchase.
@@ -549,7 +560,13 @@ impl PurchaseAccounts {
             .collect();
         Self {
             cash,
-            cards: crate::parties::card_accounts(ledger).into_iter().collect(),
+            // A name is enough to ask about a possible card bill, never
+            // enough to classify it as an actual payment method.
+            cards: ledger
+                .card_accounts()
+                .into_iter()
+                .chain(crate::parties::possible_cards(ledger))
+                .collect(),
             acquisitions: ledger
                 .registered_assets()
                 .filter_map(|a| Some((a.acquired_by?, a.cost_account)))
@@ -653,7 +670,9 @@ fn most_already_paid(
             else {
                 continue;
             };
-            if member(ledger, e.id(), a.account_id) != member(ledger, payment, a.account_id) {
+            if resolve_payer(ledger, e.id(), a.account_id)
+                != resolve_payer(ledger, payment, a.account_id)
+            {
                 return Err(LedgerError::InvalidEvidence(format!(
                     "confirm the recipient of payment {} before adding another allocation to expense {}",
                     e.id(),
@@ -822,8 +841,8 @@ pub(crate) fn check_set_allocations(
             )));
         }
 
-        let exp_payer = member(ledger, a.expense_id, a.account_id);
-        let pay_payer = member(ledger, payment, a.account_id);
+        let exp_payer = resolve_payer(ledger, a.expense_id, a.account_id);
+        let pay_payer = resolve_payer(ledger, payment, a.account_id);
         if exp_payer.known_party_id().is_none() || exp_payer != pay_payer {
             return Err(LedgerError::InvalidEvidence(format!(
                 "expense {} payer ({}) and payment {payment} recipient ({}) must identify the same member. Confirm the account creditor and name the member on both entries when shared",
@@ -1093,11 +1112,11 @@ pub fn reimbursements_report(
                     .unwrap_or_default();
                 linked_payments.sort_by_key(|p| (p.date, p.payment_id));
                 let has_legacy = linked_payments.iter().any(|p| p.legacy);
-                let mut payer = member(ledger, e.id(), account_id);
+                let mut payer = resolve_payer(ledger, e.id(), account_id);
                 let conflict = linked_payments
                     .iter()
                     .filter(|p| !p.legacy)
-                    .map(|p| member(ledger, p.payment_id, account_id))
+                    .map(|p| resolve_payer(ledger, p.payment_id, account_id))
                     .find(|paid_to| *paid_to != payer);
                 let review_reason = if let Some(other) = conflict {
                     if payer.known_party_id().is_some() {
@@ -1224,7 +1243,7 @@ pub fn reimbursements_report(
                     account_id,
                     account_code: acct.code.clone(),
                     account_name: acct.name.clone(),
-                    payer: member(ledger, e.id(), account_id),
+                    payer: resolve_payer(ledger, e.id(), account_id),
                     capacity: net_dr,
                     allocated,
                     unallocated,

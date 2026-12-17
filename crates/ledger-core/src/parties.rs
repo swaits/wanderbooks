@@ -1075,6 +1075,12 @@ pub fn card_accounts(ledger: &crate::Ledger) -> Vec<crate::AccountId> {
     if !recorded.is_empty() {
         return recorded.into_iter().collect();
     }
+    possible_cards(ledger)
+}
+
+/// Name hints for older or partially configured books. Never promote a
+/// hint to a payment method where an actual card has been registered.
+pub(crate) fn possible_cards(ledger: &crate::Ledger) -> Vec<crate::AccountId> {
     let not_cards: std::collections::BTreeSet<crate::AccountId> = ledger
         .instruments()
         .filter(|i| i.kind != crate::InstrumentKind::BusinessCard)

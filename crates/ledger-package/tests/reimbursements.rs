@@ -322,3 +322,28 @@ fn csv_and_statement_exports_show_exact_amounts_unknown_legacy_and_no_clamping()
         ledger_import::report_to_xlsx(&ledger_import::XlsxReport::Statement(&stmt), &meta).unwrap();
     assert!(xlsx.starts_with(b"PK\x03\x04"), "valid xlsx zip header");
 }
+
+#[test]
+fn csv_keeps_unconfirmed_credits_out_of_the_expense_column() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = Store::create(&dir.path().join("books"), Currency::USD).unwrap();
+    let due = s
+        .add_account("2100", "Due to Alice", AccountType::Liability, None, false)
+        .unwrap();
+    let expense = s
+        .add_account("6100", "Supplies", AccountType::Expense, None, false)
+        .unwrap();
+    post(
+        &mut s,
+        "2026-01-05",
+        "Unconfirmed",
+        &[(expense, Side::Debit, "100"), (due, Side::Credit, "100")],
+    );
+    let csv = reimbursements_csv(s.ledger(), d("2026-01-31"), &[]).unwrap();
+    let row: Vec<_> = csv.lines().nth(1).unwrap().split(',').collect();
+    assert_eq!(row[7], "", "{csv}");
+    assert_eq!(row[15], "100.00");
+    let total: Vec<_> = csv.lines().last().unwrap().split(',').collect();
+    assert_eq!(total[7], "0.00");
+    assert_eq!(total[15], "100.00");
+}

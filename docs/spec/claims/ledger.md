@@ -408,7 +408,9 @@ INVARIANTS:
      and appears once. Only accounts debited by the payment match.
      An old payment can be confirmed while another remains unquantified.
      The known minimum stays visible and the remainder stays unknown.
-     A new ID-only link cannot conceal an explicit allocation.
+     A new ID-only list cannot remove links or conceal an explicit
+     allocation. Converting a legacy link preserves every expense and
+     shared account unless the caller explicitly replaces the links.
      With `reimbursement_allocations` the payment names each expense,
      member liability and exact positive amount once. Both entries must
      be posted originals standing on the stated date. Each needs the

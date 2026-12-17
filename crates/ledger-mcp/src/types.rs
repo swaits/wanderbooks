@@ -6083,7 +6083,8 @@ pub struct ReimbursementAllocationOut {
 pub struct SetEntrySettlesParams {
     /// The entry that pays, such as a reimbursement to a member.
     pub entry_id: u64,
-    /// Legacy ID-only settled entries. Replaces legacy links. Empty clears.
+    /// ID-only links may be added or reordered. Preserve every linked expense.
+    /// To intentionally clear legacy links, send allocations: [] with replace: true.
     /// Mutually exclusive with `allocations`.
     #[serde(default)]
     pub settles: Option<Vec<u64>>,
@@ -6095,8 +6096,9 @@ pub struct SetEntrySettlesParams {
     /// allocations (or [] if none), else refused as stale.
     #[serde(default)]
     pub expected_allocations: Option<Vec<ReimbursementAllocationParam>>,
-    /// Explicitly allow dropping or changing existing standing allocations
-    /// without passing `expected_allocations`. Default false.
+    /// Explicitly allow dropping recorded links, including legacy pairs,
+    /// or changing amounts. Applies only to `allocations`. Default false.
+    /// If given, `expected_allocations` must still match.
     #[serde(default)]
     pub replace: Option<bool>,
     /// Standing date for validating posted originals and reversals ([`AS_OF_DOC`]).

@@ -360,7 +360,8 @@ impl BooksServer {
     ///   1. Journaled as `entry.settles`; a refusal journals nothing.
     ///   2. Every named entry exists, none is the paying entry itself, none
     ///      is named twice.
-    ///   3. An empty list clears the record.
+    ///   3. A recorded link is dropped only on purpose: allocations (empty
+    ///      to clear) with replace=true. A shorter settles list is refused.
     /// SCENARIOS:
     ///   1. IF the paying entry or a settled entry is unknown, or the list
     ///      names the paying entry or one twice: SHOULD refuse.
@@ -368,7 +369,7 @@ impl BooksServer {
     #[tool(
         name = "books.set_entry_settles",
         title = "Record what a payment settles",
-        description = "Record exact reimbursement allocations ({expense_id, account_id, amount}) or legacy ID-only settles on a payment. Read the payment with books.get_entry first and retain existing matches unless passing expected_allocations or replace=true. Changes no balances. Fully settled expenses leave Needs attention; partial ones stay until paid in full.",
+        description = "Record what a posted payment reimburses with allocations [{expense_id, account_id, amount}]. Read books.get_entry first. Return every existing match and pass expected_allocations for explicit amounts. To confirm old ID-only links, include each expense on every account the payment debits and the expense credits. Legacy settles can add links only. Clear old links deliberately with allocations=[] and replace=true. Changes no balances. Partial purchases stay in Needs attention.",
         annotations(
             read_only_hint = false,
             destructive_hint = false,

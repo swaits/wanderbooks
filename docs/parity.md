@@ -392,7 +392,9 @@ after restarting with both corrected drafts.
 
 The feature `reimbursement_allocations` extends `entry.settles` with
 the liability, exact amount and validation date. The live check covers
-all dates when the entries stand. Replay remembers the member known
+all dates when the entries stand. Converting old links preserves both
+members of a joint repayment. Clearing them requires explicit replacement
+(`legacy_settles.rs` in core, store and CLI). Replay remembers the member known
 at posting, even on an unpaid purchase. A changed creditor needs review. Unassigned
 credits, missing amounts and excesses stay visible. An unresolved asset
 debit or payment of a company card bill requires review. The read-only

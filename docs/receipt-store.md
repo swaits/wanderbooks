@@ -185,7 +185,13 @@ a backup is then proven where it lands, by a drill (docs/mcp-interface.md,
   `attachment.annotated {attachment_id, fields, note?}` is what a human
   read off a file (the closed field list; a later annotation replaces the
   earlier record), and `entry.settles {entry_id, settles[]}` says which
-  entries a payment pays back (the only source of "reimbursed").
+  purchases a payment covers. Without amounts, the paid amount stays
+  unknown. With the `reimbursement_allocations` feature the same record
+  also holds `allocations[]` of `{expense_id, account_id, amount}` and
+  the `as_of` date used to validate the links. The id list follows from
+  those allocations. Replay preserves earlier ID-only replacements.
+  A new conversion retains every expense and shared liability unless
+  the caller deliberately replaces the links (WB-ledger-15).
 - **Audits and attestations are records, not figures** (P8, BS-ledger-13,
   feature `audits`): `audit.run {id, through, through_seq, scope,
   program_version, tb_hash, findings_sha256, workpaper_attachment?,

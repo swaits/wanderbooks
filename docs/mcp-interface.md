@@ -2212,9 +2212,13 @@ checks the text blob's presence and hash.
   - The `reimbursement_allocations` journal feature extends `entry.settles`.
     Earlier `settles: [entry_id]` links have no recorded amount. Convert
     a legacy payment by replacing its ids with allocations for all those
-    purchases. Confirm multiple old payments one at a time. While a
-    relevant amount remains unknown, do not add a new payment. A new
-    ID-only link cannot hide explicit amounts.
+    purchases. Include each account the payment debits and the purchase
+    credits, even when one payment covered two different members. Confirm
+    multiple old payments one at a time. While a relevant amount remains
+    unknown, do not add a new payment. `settles` may add or reorder ids.
+    It cannot remove links or hide explicit amounts. To clear an old
+    link list deliberately, send `allocations: []` with `replace: true`.
+    This also works before an upgrade to the new journal feature.
 - `books.reimbursements { as_of?, account_id?, status?, payer? }`
   (`books:read`) returns expenses, payments and account totals. A reversal
   takes effect on its date. A reinstatement can expose excess.

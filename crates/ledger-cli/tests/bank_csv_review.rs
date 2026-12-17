@@ -1814,3 +1814,432 @@ fn physical_lines_limit_a_skip_to_one_purchase_in_a_cr_only_statement() {
     let result = reviewed(&mut w, &args).unwrap();
     assert_eq!(result["money_out_total"], "40.00");
 }
+
+// ------------------------------------------------- paged previews
+//
+// A statement of many rows is reviewed 25 rows at a time. The plan, its
+// totals, flags and digest are of the whole file on every page; only the
+// last page of the unfiltered review hands out preview_digest.
+
+const PAGE: usize = 25;
+
+fn big_csv(rows: usize) -> String {
+    let mut s = String::from("Date,Description,Amount\n");
+    for i in 1..=rows {
+        s += &format!("2026-04-{:02},Vendor {i:03},-{}.00\n", 1 + i % 28, 10 + i);
+    }
+    s
+}
+
+/// 60 rows, whose second to last (line 60) matches a draft already booked.
+fn paged_setup(tag: &str) -> (Books, Wire, String, u64) {
+    let (books, mut w) = setup(tag);
+    let up = w.upload(big_csv(60).as_bytes(), "big.csv", "text/csv", "import");
+    let draft = draft_entry(
+        &mut w,
+        "2026-04-02",
+        "Bank import — Vendor 059",
+        "1000",
+        "credit",
+        "6000",
+        "69.00",
+    );
+    (books, w, up, draft)
+}
+
+fn base(up: &str) -> Value {
+    json!({"upload_id": up, "bank_account_code": "1000", "default_offset_code": "6000"})
+}
+
+fn with(args: &Value, extra: Value) -> Value {
+    let mut a = args.clone();
+    for (k, v) in extra.as_object().unwrap() {
+        a[k] = v.clone();
+    }
+    a
+}
+
+fn page(w: &mut Wire, args: &Value) -> Result<Value, String> {
+    answer_of(&w.call("books.preview_bank_csv", args.clone()))
+}
+
+fn rows_of(p: &Value) -> Vec<u64> {
+    p["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["source_row"].as_u64().unwrap())
+        .collect()
+}
+
+fn cursor(p: &Value) -> String {
+    p["page"]["next_cursor"].as_str().unwrap().to_string()
+}
+
+fn step_tools(p: &Value) -> Vec<String> {
+    p["next_steps"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|s| s["tool"].as_str().map(String::from))
+        .collect()
+}
+
+fn first_step(p: &Value, tool: &str) -> Value {
+    p["next_steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["tool"] == tool)
+        .unwrap_or_else(|| panic!("no {tool} step in {}", p["next_steps"]))["args"]
+        .clone()
+}
+
+#[test]
+fn paged_every_row_once_with_whole_plan_totals_and_a_late_flag_on_the_last_page() {
+    let (books, mut w, up, draft) = paged_setup("paged-walk");
+    let before = books.journal_raw();
+    let args = base(&up);
+
+    let p1 = page(&mut w, &args).unwrap();
+    // Measured: the first page of ordinary data stays well under 25 KB.
+    let structured = serde_json::to_string(&p1).unwrap().len();
+    eprintln!(
+        "first page: {structured} bytes structured, {} rows",
+        p1["rows"].as_array().unwrap().len()
+    );
+    assert!(structured < 25_000, "{structured} bytes");
+    assert_eq!(rows_of(&p1), (2..2 + PAGE as u64).collect::<Vec<_>>());
+    assert_eq!(p1["page"]["matching_rows"], 60);
+    assert_eq!(p1["page"]["view"], "all_rows");
+    // Not the last page: no digest, never ready.
+    assert!(p1.get("preview_digest").is_none(), "{p1}");
+    assert_eq!(p1["ready_to_import"], false);
+    // Whole-plan counts and totals are on every page.
+    assert_eq!(p1["summary"]["total_rows"], 60);
+    assert_eq!(p1["summary"]["unresolved_count"], 1);
+    assert_eq!(p1["summary"]["source_money_out_total"], "2430.00");
+    assert_eq!(p1["summary"]["money_out_total"], "2430.00");
+    assert_eq!(p1["summary"]["overlap_count"], 1);
+
+    let p2 = page(&mut w, &with(&args, json!({"cursor": cursor(&p1)}))).unwrap();
+    assert_eq!(rows_of(&p2), (27..27 + PAGE as u64).collect::<Vec<_>>());
+    assert!(p2.get("preview_digest").is_none());
+    assert_eq!(p2["summary"], p1["summary"]);
+
+    let p3 = page(&mut w, &with(&args, json!({"cursor": cursor(&p2)}))).unwrap();
+    assert_eq!(rows_of(&p3), (52..=61).collect::<Vec<_>>());
+    assert_eq!(p3["summary"], p1["summary"]);
+    assert!(p3["page"].get("next_cursor").is_none());
+    // The late match is only on the last page, and the digest is kept with it
+    // although a flag is unresolved.
+    let late = p3["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["source_row"] == 60)
+        .unwrap();
+    assert_eq!(late["flags"][0]["code"], "existing_draft");
+    assert_eq!(late["flags"][0]["related_entry_id"], draft);
+    assert_eq!(p3["ready_to_import"], false);
+    assert!(p3["preview_digest"].as_str().is_some_and(|d| d.len() == 64));
+    // The cursors never carry the digest.
+    for c in [cursor(&p1), cursor(&p2)] {
+        assert!(!c.contains(p3["preview_digest"].as_str().unwrap()), "{c}");
+        assert!(c.len() < 80, "{c}");
+    }
+    // Paging wrote nothing and the upload is still there.
+    assert_eq!(books.journal_raw(), before);
+    page(&mut w, &args).unwrap();
+}
+
+#[test]
+fn paged_unresolved_only_lists_every_unresolved_row_and_never_hands_out_a_digest() {
+    let (_books, mut w, up, draft) = paged_setup("paged-unresolved");
+    let args = with(&base(&up), json!({"unresolved_only": true}));
+    let p = page(&mut w, &args).unwrap();
+    assert_eq!(rows_of(&p), vec![60]);
+    assert_eq!(p["rows"][0]["flags"][0]["related_entry_id"], draft);
+    assert_eq!(p["page"]["matching_rows"], 1);
+    assert_eq!(p["page"]["view"], "unresolved_only");
+    assert!(p.get("preview_digest").is_none(), "{p}");
+    assert_eq!(p["ready_to_import"], false);
+    assert_eq!(p["summary"]["total_rows"], 60);
+    assert_eq!(p["summary"]["unresolved_count"], 1);
+    // The way forward is the full review, never an import.
+    let tools = step_tools(&p);
+    assert!(!tools.contains(&"books.import_bank_csv".to_string()), "{p}");
+    let again = first_step(&p, "books.preview_bank_csv");
+    assert!(again.get("unresolved_only").is_none(), "{again}");
+    assert!(again.get("cursor").is_none(), "{again}");
+
+    // Answered, the view is empty and still shows the whole plan.
+    let decided = with(
+        &args,
+        json!({"row_decisions": [{"source_row": 60, "action": "skip"}]}),
+    );
+    let p = page(&mut w, &decided).unwrap();
+    assert_eq!(p["page"]["matching_rows"], 0);
+    assert!(p["rows"].as_array().unwrap().is_empty());
+    assert!(p.get("preview_digest").is_none());
+    assert_eq!(p["summary"]["unresolved_count"], 0);
+    assert_eq!(p["summary"]["skip_count"], 1);
+
+    // A small file asked unresolved-only is a filtered view too.
+    let small = w.upload(big_csv(3).as_bytes(), "s.csv", "text/csv", "import");
+    let p = page(
+        &mut w,
+        &with(&base(&small), json!({"unresolved_only": true})),
+    )
+    .unwrap();
+    assert!(p.get("preview_digest").is_none(), "{p}");
+    assert_eq!(p["ready_to_import"], false);
+}
+
+#[test]
+fn paged_unresolved_only_pages_through_many_unresolved_rows() {
+    let (_books, mut w) = setup("paged-many-unresolved");
+    // 30 rows all matching booked drafts.
+    for i in 1..=30 {
+        coffee(
+            &mut w,
+            "2026-04-02",
+            &format!("Bank import — Vendor {i:03}"),
+        );
+    }
+    let mut csv = String::from("Date,Description,Amount\n");
+    for i in 1..=30 {
+        csv += &format!("2026-04-02,Vendor {i:03},-4.50\n");
+    }
+    let up = w.upload(csv.as_bytes(), "m.csv", "text/csv", "import");
+    let args = with(&base(&up), json!({"unresolved_only": true}));
+    let p1 = page(&mut w, &args).unwrap();
+    assert_eq!(p1["rows"].as_array().unwrap().len(), PAGE);
+    assert_eq!(p1["page"]["matching_rows"], 30);
+    let p2 = page(&mut w, &with(&args, json!({"cursor": cursor(&p1)}))).unwrap();
+    assert_eq!(rows_of(&p2), (27..=31).collect::<Vec<_>>());
+    // Its next step keeps the filter and takes the next cursor.
+    let next = first_step(&p1, "books.preview_bank_csv");
+    assert_eq!(next["unresolved_only"], true);
+    assert_eq!(next["cursor"], cursor(&p1));
+    assert!(!step_tools(&p1).contains(&"books.import_bank_csv".to_string()));
+}
+
+#[test]
+fn paged_stale_cursors_are_refused_whatever_changed() {
+    let (_books, mut w, up, _draft) = paged_setup("paged-stale");
+    let args = base(&up);
+    let c = cursor(&page(&mut w, &args).unwrap());
+    let go = |w: &mut Wire, a: Value| page(w, &with(&a, json!({"cursor": c}))).unwrap_err();
+
+    // The same cursor works unchanged.
+    page(&mut w, &with(&args, json!({"cursor": c}))).unwrap();
+
+    // Rules, decisions, mapping, other bytes, another account.
+    for changed in [
+        with(&args, json!({"rules": {"vendor 0": "6010"}})),
+        with(
+            &args,
+            json!({"row_decisions": [{"source_row": 2, "action": "skip"}]}),
+        ),
+        with(&args, json!({"date_order": "day_first"})),
+        with(&args, json!({"default_offset_code": "6010"})),
+    ] {
+        let err = go(&mut w, changed.clone());
+        assert!(err.contains("stale_preview"), "{changed}: {err}");
+    }
+    let other = w.upload(big_csv(61).as_bytes(), "o.csv", "text/csv", "import");
+    let err = go(&mut w, base(&other));
+    assert!(err.contains("stale_preview"), "{err}");
+
+    // The books moved on.
+    draft_entry(
+        &mut w,
+        "2026-04-20",
+        "Unrelated",
+        "1000",
+        "credit",
+        "6000",
+        "9.00",
+    );
+    let err = go(&mut w, args.clone());
+    assert!(err.contains("stale_preview"), "{err}");
+}
+
+#[test]
+fn paged_switched_and_malformed_cursors_are_refused() {
+    let (_books, mut w, up, _draft) = paged_setup("paged-switched");
+    let args = base(&up);
+    let c = cursor(&page(&mut w, &args).unwrap());
+
+    // An unfiltered cursor does not open the filtered view, nor the reverse.
+    let err = page(
+        &mut w,
+        &with(&args, json!({"cursor": c, "unresolved_only": true})),
+    )
+    .unwrap_err();
+    assert!(err.contains("stale_preview"), "{err}");
+    let many = {
+        // 30 matched rows make a filtered cursor.
+        for i in 1..=30 {
+            coffee(&mut w, "2026-04-02", &format!("Bank import — Item {i:03}"));
+        }
+        let mut csv = String::from("Date,Description,Amount\n");
+        for i in 1..=30 {
+            csv += &format!("2026-04-02,Item {i:03},-4.50\n");
+        }
+        w.upload(csv.as_bytes(), "m.csv", "text/csv", "import")
+    };
+    let f = with(&base(&many), json!({"unresolved_only": true}));
+    let fc = cursor(&page(&mut w, &f).unwrap());
+    let err = page(&mut w, &with(&base(&many), json!({"cursor": fc}))).unwrap_err();
+    assert!(err.contains("stale_preview"), "{err}");
+
+    // Edited, truncated or invented cursors.
+    let parts: Vec<&str> = c.split('.').collect();
+    assert_eq!(parts.len(), 3, "{c}");
+    let forged = [
+        String::new(),
+        "junk".to_string(),
+        "25".to_string(),
+        "25.a".to_string(),
+        "-25.a.00".to_string(),
+        "25.x.00".to_string(),
+        format!("50.{}.{}", parts[1], parts[2]),
+        format!("{}.{}.{}", parts[0], parts[1], "0".repeat(parts[2].len())),
+        format!("99999999999999999999999999.{}.{}", parts[1], parts[2]),
+        format!("{c}.extra"),
+    ];
+    for bad in forged {
+        let err = page(&mut w, &with(&args, json!({"cursor": bad}))).unwrap_err();
+        assert!(err.to_lowercase().contains("cursor"), "{bad:?}: {err}");
+    }
+}
+
+#[test]
+fn paged_review_to_a_matched_import_reads_back_and_keeps_upload_and_journal() {
+    let (books, mut w, up, draft) = paged_setup("paged-import");
+    let before = books.journal_raw();
+    let decided = with(
+        &base(&up),
+        json!({"row_decisions": [{"source_row": 60, "action": "import", "accept_entry_ids": [draft]}]}),
+    );
+    // Walk every page; only the last carries the digest and the way to import.
+    let mut p = page(&mut w, &decided).unwrap();
+    let mut seen = rows_of(&p);
+    let mut pages = 1;
+    while p["page"].get("next_cursor").is_some() {
+        assert!(p.get("preview_digest").is_none());
+        assert_eq!(p["ready_to_import"], false);
+        let tools = step_tools(&p);
+        assert!(!tools.contains(&"books.import_bank_csv".to_string()), "{p}");
+        let next = first_step(&p, "books.preview_bank_csv");
+        assert_eq!(next["cursor"], cursor(&p));
+        p = page(&mut w, &next).unwrap();
+        seen.extend(rows_of(&p));
+        pages += 1;
+    }
+    assert_eq!(pages, 3);
+    assert_eq!(seen, (2..=61).collect::<Vec<_>>());
+    assert_eq!(books.journal_raw(), before, "previews write nothing");
+    assert_eq!(p["summary"]["unresolved_count"], 0);
+    assert_eq!(p["ready_to_import"], true);
+    let digest = p["preview_digest"].as_str().unwrap().to_string();
+
+    // Its import step carries no preview-only argument.
+    let mut imp = first_step(&p, "books.import_bank_csv");
+    assert_eq!(imp["preview_digest"], digest);
+    assert!(
+        imp.get("cursor").is_none() && imp.get("unresolved_only").is_none(),
+        "{imp}"
+    );
+    // The same digest is the one an unpaged, direct review would give.
+    imp["request_key"] = json!("paged-import-0001");
+    let done = answer_of(&w.call("books.import_bank_csv", imp)).unwrap();
+    assert_eq!(done["count"], 60);
+    assert_eq!(done["money_out_total"], "2430.00");
+    assert_eq!(done["preview_digest"], digest);
+    let ids: Vec<u64> = done["imported"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["entry_id"].as_u64().unwrap())
+        .collect();
+    assert_eq!(ids.len(), 60);
+    let rows: Vec<u64> = done["imported"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["source_row"].as_u64().unwrap())
+        .collect();
+    assert_eq!(rows, (2..=61).collect::<Vec<_>>());
+    // Read one back.
+    let e = answer_of(&w.call("books.get_entry", json!({"entry_id": ids[58]}))).unwrap();
+    assert!(e.to_string().contains("Vendor 059"), "{e}");
+    // The consumed upload is gone.
+    assert!(page(&mut w, &base(&up)).is_err());
+    // The import is refused with preview-only arguments.
+    let mut bad = base(&up);
+    bad["cursor"] = json!("25.a.00");
+    let err = answer_of(&w.call("books.import_bank_csv", bad)).unwrap_err();
+    assert!(err.contains("cursor"), "{err}");
+}
+
+#[test]
+fn paged_a_small_preview_is_exactly_what_it_was() {
+    let (_books, mut w) = setup("paged-small");
+    for rows in [3, PAGE] {
+        let up = w.upload(big_csv(rows).as_bytes(), "s.csv", "text/csv", "import");
+        let p = page(&mut w, &base(&up)).unwrap();
+        assert!(p.get("page").is_none(), "{rows}: {}", p["page"]);
+        assert_eq!(p["rows"].as_array().unwrap().len(), rows);
+        assert_eq!(p["ready_to_import"], true);
+        assert!(p["preview_digest"].as_str().is_some());
+        let imp = first_step(&p, "books.import_bank_csv");
+        assert!(imp.get("cursor").is_none() && imp.get("unresolved_only").is_none());
+    }
+    // One more row is a paged preview.
+    let up = w.upload(big_csv(PAGE + 1).as_bytes(), "s.csv", "text/csv", "import");
+    let p = page(&mut w, &base(&up)).unwrap();
+    assert_eq!(p["page"]["matching_rows"], PAGE + 1);
+    // A cursor on a preview that was never paged is refused.
+    let err = page(
+        &mut w,
+        &with(
+            &base(&up),
+            json!({"cursor": cursor(&p), "date_order": "day_first"}),
+        ),
+    )
+    .unwrap_err();
+    assert!(err.contains("stale_preview"), "{err}");
+}
+
+#[test]
+fn paged_masked_values_stay_masked_on_every_page_and_in_next_steps() {
+    let (_books, mut w) = setup("paged-privacy");
+    let mut csv = big_csv(40);
+    csv = csv.replace("Vendor 030", "ACH 123-45-6789 payroll");
+    let up = w.upload(csv.as_bytes(), "t.csv", "text/csv", "import");
+    let args = with(&base(&up), json!({"rules": {"123-45-6789": "6020"}}));
+    let p1 = page(&mut w, &args).unwrap();
+    let p2 = page(&mut w, &with(&args, json!({"cursor": cursor(&p1)}))).unwrap();
+    for p in [&p1, &p2] {
+        let text = serde_json::to_string(p).unwrap();
+        assert!(!text.contains("123-45-6789"), "{text}");
+        assert_eq!(p["masked_count"], 1);
+        assert!(
+            p["masked_note"]
+                .as_str()
+                .is_some_and(|n| n.contains("masked"))
+        );
+    }
+    // The rule that names the tax id is left out of the next step.
+    let next = first_step(&p1, "books.preview_bank_csv");
+    assert!(next.get("rules").is_none(), "{next}");
+    assert!(next["cursor"].is_string());
+    let last = first_step(&p2, "books.import_bank_csv");
+    assert!(
+        last.get("rules").is_none() && last.get("cursor").is_none(),
+        "{last}"
+    );
+}

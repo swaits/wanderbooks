@@ -1134,10 +1134,9 @@ fn plan_bank_csv(store: &Store, csv: &str, req: &PlanRequest<'_>) -> Result<Bank
         unresolved_count,
     };
 
-    let preview_rows = planned_rows.iter().map(|r| r.out.clone()).collect();
-
+    // The rows stay in the plan; the caller fills `preview.rows` with the ones it returns.
     let preview = PreviewBankCsvOut {
-        preview_digest: preview_digest.clone(),
+        preview_digest: Some(preview_digest.clone()),
         ready_to_import: unresolved_count == 0,
         bank_account_code: bank.1,
         bank_account_type: account_type_str(bank.2).into(),
@@ -1148,7 +1147,8 @@ fn plan_bank_csv(store: &Store, csv: &str, req: &PlanRequest<'_>) -> Result<Bank
         summary: summary_out,
         file_flags,
         matching_note: MATCHING_NOTE.into(),
-        rows: preview_rows,
+        rows: Vec::new(),
+        page: None,
         source_attachment_id: req.source_attachment_id,
         source_would_link: link_source,
         masked_count,
@@ -1180,6 +1180,115 @@ fn plan_bank_csv(store: &Store, csv: &str, req: &PlanRequest<'_>) -> Result<Bank
     })
 }
 
+/// Rows per page of a large or filtered preview.
+const PREVIEW_PAGE_ROWS: usize = 25;
+
+/// The cursor's seal: it binds the whole plan's digest, the offset and the
+/// filter, and reveals none of them but the offset and the filter.
+fn cursor_seal(digest: &str, offset: usize, unresolved_only: bool) -> String {
+    let seal = Preview::of(&serde_json::json!({
+        "tool": "books.preview_bank_csv.cursor",
+        "preview_digest": digest,
+        "offset": offset,
+        "unresolved_only": unresolved_only,
+    }));
+    seal[..32].to_string()
+}
+
+fn filter_char(unresolved_only: bool) -> char {
+    if unresolved_only { 'u' } else { 'a' }
+}
+
+/// Opens a cursor against this plan: the offset it names, in this view.
+fn open_cursor(
+    cursor: &str,
+    digest: &str,
+    unresolved_only: bool,
+    view: usize,
+) -> Result<usize, String> {
+    let bad = || {
+        "cursor is not one that books.preview_bank_csv gave: preview again from the first page, without cursor".to_string()
+    };
+    let mut parts = cursor.split('.');
+    let (Some(off), Some(filter), Some(seal), None) =
+        (parts.next(), parts.next(), parts.next(), parts.next())
+    else {
+        return Err(bad());
+    };
+    let offset: usize = off.parse().map_err(|_| bad())?;
+    let cursor_only = match filter {
+        "u" => true,
+        "a" => false,
+        _ => return Err(bad()),
+    };
+    if offset.to_string() != off || offset == 0 || !offset.is_multiple_of(PREVIEW_PAGE_ROWS) {
+        return Err(bad());
+    }
+    if cursor_only != unresolved_only || seal != cursor_seal(digest, offset, cursor_only) {
+        return Err(stale_preview_err(
+            "this cursor is for another file, books, rules, decisions or view than this call: its books, upload, mapping, rules, row_decisions or unresolved_only changed since it was given. Preview again from the first page, without cursor".into(),
+        ));
+    }
+    if offset >= view {
+        return Err(bad());
+    }
+    Ok(offset)
+}
+
+/// One page of the plan's review. A preview of no more than a page, unfiltered
+/// and without cursor, is returned whole, as it always was. Summary, flags and
+/// masked notes are always the whole plan's; only the last page of the
+/// unfiltered review carries `preview_digest` and may say `ready_to_import`.
+fn page_preview(
+    plan: BankCsvPlan,
+    cursor: Option<&str>,
+    only: bool,
+) -> Result<PreviewBankCsvOut, String> {
+    let mut out = plan.preview;
+    if cursor.is_none() && !only && plan.rows.len() <= PREVIEW_PAGE_ROWS {
+        out.rows = plan.rows.iter().map(|r| r.out.clone()).collect();
+        return Ok(out);
+    }
+    let view: Vec<&PlannedRow> = plan
+        .rows
+        .iter()
+        .filter(|r| !only || r.out.flags.iter().any(|f| f.blocking && !f.resolved))
+        .collect();
+    let offset = match cursor {
+        Some(c) => open_cursor(c, &plan.preview_digest, only, view.len())?,
+        None => 0,
+    };
+    let end = view.len().min(offset + PREVIEW_PAGE_ROWS);
+    out.rows = view[offset..end].iter().map(|r| r.out.clone()).collect();
+    let next_cursor = (end < view.len()).then(|| {
+        format!(
+            "{end}.{}.{}",
+            filter_char(only),
+            cursor_seal(&plan.preview_digest, end, only)
+        )
+    });
+    let last_of_full_review = !only && next_cursor.is_none();
+    let ready = out.ready_to_import;
+    let note = match (only, last_of_full_review) {
+        (false, false) => "A page of the full review: summary, flags and totals are of the whole file. Read every page with next_cursor and the same other arguments. Only the last page gives preview_digest and ready_to_import.".to_string(),
+        (false, true) if ready => "The last page of the full review: preview_digest and ready_to_import are for the whole file.".to_string(),
+        (false, true) => "The last page of the full review: preview_digest is for the whole file, which still has unresolved flags to answer with row_decisions.".to_string(),
+        (true, _) => "Only the rows with an unresolved blocking flag, 25 to a page. This view gives no preview_digest and never says ready_to_import: answer these with row_decisions, then read the full review (without unresolved_only) to import.".to_string(),
+    };
+    out.page = Some(BankCsvPageOut {
+        view: if only { "unresolved_only" } else { "all_rows" }.into(),
+        matching_rows: view.len(),
+        returned_rows: out.rows.len(),
+        next_cursor,
+        note,
+    });
+    if !last_of_full_review {
+        out.preview_digest = None;
+        out.ready_to_import = false;
+    }
+    Ok(out)
+}
+
 fn stale_preview_err(message: String) -> String {
     serde_json::json!({
         "code": "stale_preview",
@@ -1194,7 +1303,7 @@ impl BooksServer {
     #[tool(
         name = "books.preview_bank_csv",
         title = "Preview a bank or card CSV import",
-        description = "Preview a bank or card CSV without consuming the upload or creating drafts. Give upload_id, bank_account_code (a card's liability account) and default_offset_code. Use 3/4 columns or map headers or 1-based positions with columns. A signed amount column into a liability needs positive_purchases: true if charges are positive, false if negative. Check directions, in/out/net totals, categories, possible duplicates and repeated rows. Each flag says how_to_resolve it: answer with row_decisions, and preview again. Use preview_digest with books.import_bank_csv. See books.handbook section files-in-out.",
+        description = "Preview a bank or card CSV without consuming the upload or creating drafts. Give upload_id, bank_account_code (a card's liability account) and default_offset_code. Use 3/4 columns or map headers or 1-based positions with columns. A signed amount column into a liability needs positive_purchases: true if charges are positive, false if negative. Check directions, totals, categories, duplicates. Each flag says how_to_resolve it: answer with row_decisions, and preview again. Over 25 rows it pages: send next_cursor as cursor; unresolved_only lists flagged rows; only the last full page gives preview_digest for books.import_bank_csv. See books.handbook section files-in-out.",
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn preview_bank_csv(
@@ -1218,7 +1327,7 @@ impl BooksServer {
             source_attachment_id: p.source_attachment_id,
         };
         let plan = plan_bank_csv(&store, &csv, &req)?;
-        Ok(Json(plan.preview))
+        page_preview(plan, p.cursor.as_deref(), p.unresolved_only).map(Json)
     }
 
     #[tool(

@@ -2492,11 +2492,11 @@ posting.
 
 - `books.preview_bank_csv { upload_id, bank_account_code,
   default_offset_code, rules?, date_order?, columns?, positive_purchases?,
-  row_decisions?, source_attachment_id? }` →
-  `{ preview_digest, ready_to_import, bank_account_code, bank_account_type,
+  row_decisions?, source_attachment_id?, cursor?, unresolved_only? }` →
+  `{ preview_digest?, ready_to_import, bank_account_code, bank_account_type,
   currency, headers?, column_count, mapping, summary, file_flags?, rows,
   matching_note, source_attachment_id, source_would_link, masked_count, masked,
-  masked_note? }`: read-only preview using the exact same planning logic as
+  page?, masked_note? }`: read-only preview using the exact same planning logic as
   `books.import_bank_csv` without consuming the upload, linking any
   attachment, or writing drafts (`books:read`, `readOnlyHint: true`, no
   `request_key`). Supports QuickBooks 3- and 4-column layouts or explicit
@@ -2520,6 +2520,28 @@ posting.
   rows or override categories/descriptions and recompute `preview_digest`.
   Each flag has `explanation`, `how_to_resolve` and, for a match,
   `related_entry_id`.
+  - Pages. One planner plans and digests the whole file; only the rows
+    returned differ. A preview of up to 25 rows, with neither `cursor` nor
+    `unresolved_only`, is returned whole and unchanged, with no `page`.
+    Otherwise `rows` holds at most 25 rows, each keeping its file
+    `source_row`, and `page` is `{ view: "all_rows"|"unresolved_only",
+    matching_rows, returned_rows, next_cursor?, note }`. `summary`, `file_flags`,
+    `masked*` and `matching_note` always describe the whole file.
+    `unresolved_only: true` keeps every row with an unresolved blocking
+    flag. `next_cursor` goes back as `cursor` with every other argument
+    unchanged; it is stateless, sealed with a hash of the whole plan's digest,
+    its offset and the view, so it never carries the digest, and any change of
+    books, journal, upload, mapping, rules, decisions or view is refused as
+    `stale_preview`, a malformed one as an unknown cursor. Only the last page
+    of the unfiltered review has `preview_digest` and may say
+    `ready_to_import` (the digest stays on it with unresolved flags, as on an
+    unpaged preview). Every earlier page and every unresolved-only view has
+    neither and `ready_to_import: false`; their `next_steps` name the next
+    page or the full review, never the import, and the import's own steps
+    never carry `cursor` or `unresolved_only`. Example: a 60-row file with a
+    match on line 60: page 1 has `source_row` 2-26 and `next_cursor`; page 2
+    27-51; page 3 52-61, with the flagged row 60 and `preview_digest`;
+    `unresolved_only: true` returns line 60 alone, `matching_rows: 1`, no digest.
   - Matches (told in `matching_note`): same account and exact amount, against
     drafts and posted entries. An entry and its reversal on different dates
     each match on their own date. Same-day reversals cancel in pairs

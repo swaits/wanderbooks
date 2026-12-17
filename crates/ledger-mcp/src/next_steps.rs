@@ -423,6 +423,12 @@ pub(crate) fn tool_steps(
                 .get("ready_to_import")
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
+            let page = result.get("page");
+            let next_cursor = page
+                .and_then(|p| p.get("next_cursor"))
+                .and_then(Value::as_str);
+            let filtered =
+                page.and_then(|p| p.get("view")).and_then(Value::as_str) == Some("unresolved_only");
             let sanitized_args = args.map(|a| {
                 let mut m = a.clone();
                 let rules_hold_tin =
@@ -438,12 +444,42 @@ pub(crate) fn tool_steps(
                 }
                 (m, rules_hold_tin)
             });
+            // Page and filter belong to a preview alone: no step but the next
+            // page carries them, and none ever reaches the import.
+            let whole = |mut m: Map<String, Value>| {
+                m.remove("cursor");
+                m.remove("unresolved_only");
+                m
+            };
             match (
                 ready,
                 result.get("preview_digest").and_then(Value::as_str),
                 sanitized_args,
+                next_cursor,
             ) {
-                (true, Some(digest), Some((mut import_args, stripped_rules))) => {
+                (_, _, Some((mut next_args, stripped_rules)), Some(cursor)) => {
+                    next_args.insert("cursor".into(), json!(cursor));
+                    steps.push(Step::tool(
+                        "books.preview_bank_csv",
+                        Some(Value::Object(next_args)),
+                        if stripped_rules {
+                            "Read the next page of this review with your rules and the same other arguments. Only the last page of the full review gives preview_digest."
+                        } else {
+                            "Read the next page of this review with the same arguments. Only the last page of the full review gives preview_digest."
+                        },
+                        true,
+                    ));
+                }
+                (_, _, sanitized, None) if filtered => {
+                    steps.push(Step::tool(
+                        "books.preview_bank_csv",
+                        sanitized.map(|(m, _)| Value::Object(whole(m))),
+                        "This view lists only unresolved rows. Answer them with row_decisions, then read the full review from its first page, without unresolved_only: its last page gives preview_digest for the import.",
+                        true,
+                    ));
+                }
+                (true, Some(digest), Some((m, stripped_rules)), None) => {
+                    let mut import_args = whole(m);
                     import_args.insert("preview_digest".into(), json!(digest));
                     let why = if stripped_rules {
                         "Show this preview to the human. After they approve, call books.import_bank_csv with these arguments, your rules, and a fresh request_key."
@@ -457,10 +493,10 @@ pub(crate) fn tool_steps(
                         true,
                     ));
                 }
-                (_, _, sanitized) => {
+                (_, _, sanitized, _) => {
                     steps.push(Step::tool(
                         "books.preview_bank_csv",
-                        sanitized.map(|(m, _)| Value::Object(m)),
+                        sanitized.map(|(m, _)| Value::Object(whole(m))),
                         "Resolve the flagged rows or mapping issues with row_decisions, columns, positive_purchases, or rules, then preview again.",
                         true,
                     ));

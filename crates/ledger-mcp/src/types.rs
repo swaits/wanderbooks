@@ -1408,6 +1408,14 @@ pub struct PreviewBankCsvParams {
     /// (preview does not link it).
     #[serde(default)]
     pub source_attachment_id: Option<u64>,
+    /// `page.next_cursor` of the previous page of this same review. Send it
+    /// with every other argument unchanged: any change is refused as stale.
+    #[serde(default)]
+    pub cursor: Option<String>,
+    /// When true, list only rows with an unresolved blocking flag. Such a view
+    /// never gives `preview_digest`: read the unfiltered review to import.
+    #[serde(default)]
+    pub unresolved_only: bool,
 }
 
 /// Parameters for `books.import_bank_csv`. No other argument is taken: a
@@ -1634,13 +1642,33 @@ pub struct BankCsvPreviewRowOut {
     pub rehearsal_error: Option<String>,
 }
 
+/// Where a page of rows sits in the review. Summary, file flags and masked
+/// notes always describe the whole file.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct BankCsvPageOut {
+    /// `"all_rows"` or `"unresolved_only"`.
+    pub view: String,
+    /// Rows in this view (every row, or those with an unresolved blocking flag).
+    pub matching_rows: usize,
+    /// Rows on this page, at most 25. Each keeps its file `source_row`.
+    pub returned_rows: usize,
+    /// Pass as `cursor`, with the same other arguments, for the next page.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next_cursor: Option<String>,
+    /// What this page is, and what to do next.
+    pub note: String,
+}
+
 /// Result of `books.preview_bank_csv`.
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct PreviewBankCsvOut {
     /// Digest of this exact preview against the upload, options, and current
-    /// books head; pass to `books.import_bank_csv` as `preview_digest`.
-    pub preview_digest: String,
+    /// books head; pass to `books.import_bank_csv` as `preview_digest`. Absent
+    /// from every page but the last of an unfiltered review of many rows.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub preview_digest: Option<String>,
     /// True when zero unresolved blocking flags or rehearsal errors remain.
+    /// False on a page that is not the last of an unfiltered review.
     pub ready_to_import: bool,
     /// Bank or credit-card account code.
     pub bank_account_code: String,
@@ -1662,8 +1690,11 @@ pub struct PreviewBankCsvOut {
     pub file_flags: Vec<BankCsvFlagOut>,
     /// How rows are matched to existing entries, and what that can miss.
     pub matching_note: String,
-    /// Planned rows in file order.
+    /// Planned rows in file order (this page's, when `page` is present).
     pub rows: Vec<BankCsvPreviewRowOut>,
+    /// Present when `rows` is a page of a larger or filtered review.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub page: Option<BankCsvPageOut>,
     /// The source attachment id, if given.
     pub source_attachment_id: Option<u64>,
     /// True when importing would newly link `source_attachment_id` to `bank_account_code`.

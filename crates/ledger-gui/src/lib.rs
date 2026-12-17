@@ -22,6 +22,7 @@ pub mod nav;
 pub mod owner;
 pub mod pages;
 pub mod palette;
+pub mod practice;
 mod prefs;
 mod receipts;
 mod scheme_menu;

@@ -898,6 +898,42 @@ impl WbApp {
         self.dock_height
     }
 
+    /// Whether the company in `data_dir` is a practice company: this app
+    /// made it as one and recorded that (crate::practice INVARIANT 1).
+    pub fn is_practice(&self, data_dir: &std::path::Path) -> bool {
+        self.kept
+            .get(&crate::practice::mark_key(data_dir))
+            .as_deref()
+            == Some(crate::practice::MARK)
+    }
+
+    /// Record the practice company the first-run page made, the moment it
+    /// exists, so that a close before it is opened loses nothing.
+    fn mark_practice_made(&mut self) {
+        let Some(w) = self.welcome.as_ref() else {
+            return;
+        };
+        let Some(id) = w.practice.clone().filter(|id| w.state.books.contains(id)) else {
+            return;
+        };
+        let Ok(dir) = crate::book_in_root(w.root.as_deref(), Some(&id)) else {
+            return;
+        };
+        self.mark_practice(&dir);
+    }
+
+    /// Record that the company in `data_dir` is a practice company: only
+    /// for one this app made as one (crate::practice INVARIANT 1).
+    pub fn mark_practice(&mut self, data_dir: &std::path::Path) {
+        self.kept.set(
+            &crate::practice::mark_key(data_dir),
+            crate::practice::MARK.into(),
+        );
+        if let Err(e) = self.kept.save() {
+            eprintln!("wanderbooks: the preferences could not be written: {e}");
+        }
+    }
+
     /// Take every tab's loader updates (INVARIANT 1), the Books menu's
     /// jobs' answers and the first run's.
     pub fn pump(&mut self, cx: &mut Context<Self>) {
@@ -906,6 +942,7 @@ impl WbApp {
         if let Some(w) = self.welcome.as_mut() {
             any |= w.poll(owner.as_ref());
         }
+        self.mark_practice_made();
         for t in &mut self.tabs {
             any |= t.pump();
             if let Some(b) = &t.books
@@ -1599,6 +1636,7 @@ impl WbApp {
                     .dock
                     .as_ref()
                     .is_some_and(|d| d.read(cx).accepts_prompts_for(book.as_deref())),
+                practice: self.is_practice(&t.source.data_dir),
             };
             let pg = page::render(&pc, cx);
             let ask = self.ask_header(&pc, cx);

@@ -320,17 +320,26 @@ fn list(pc: &PageCx<'_>, selected: Option<u64>, width: f32, cx: &mut Context<WbA
             .child(chips),
     );
     if rows.is_empty() {
+        // A company with no entries at all is not a failed search.
+        let (glyph, title, why) = if b.entries.is_empty() {
+            (
+                icon::LIST_BULLETS,
+                "No entries yet",
+                "Nothing has been recorded in this company. Your assistant records entries; you review them here.",
+            )
+        } else {
+            (
+                icon::MAGNIFYING_GLASS,
+                "No matching entries",
+                "Try a different search or filter.",
+            )
+        };
         return page
             .child(
                 kit::card(&p)
                     .id("transactions-none")
                     .debug_selector(|| "transactions-none".to_string())
-                    .child(kit::empty(
-                        icon::MAGNIFYING_GLASS,
-                        "No matching entries",
-                        "Try a different search or filter.",
-                        &p,
-                    )),
+                    .child(kit::empty(glyph, title, why, &p)),
             )
             .into_any_element();
     }

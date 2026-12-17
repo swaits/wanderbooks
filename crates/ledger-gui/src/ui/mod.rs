@@ -44,6 +44,7 @@ pub mod owner_dialogs;
 pub mod page;
 pub mod palette;
 pub mod parties;
+pub mod practice;
 pub mod preferences;
 pub mod profit;
 pub mod projects;
@@ -73,6 +74,8 @@ mod lifecycle_tests;
 mod owner_parity_tests;
 #[cfg(all(test, feature = "gpui-tests"))]
 mod owner_tests;
+#[cfg(all(test, feature = "gpui-tests"))]
+mod practice_tests;
 #[cfg(all(test, feature = "gpui-tests", unix))]
 mod preferences_tests;
 #[cfg(all(test, feature = "gpui-tests"))]

@@ -194,30 +194,29 @@ footer { padding: 72px 0 48px; color: var(--faint); font-size: 14px; display: fl
     <h2>Just ask.</h2>
     <p class="sub">Ask for a draft first. Check it against the receipt or statement before you approve a posting.</p>
     <div class="grid">
-      <div class="card ask"><div class="say">Find the receipt for the $84.17 Apple charge in my email and record it.</div><p>Searches your inbox, files the receipt as a PDF, drafts the entry with the right accounts, and shows you the preview.</p></div>
-      <div class="card ask"><div class="say">Here's last month's bank export. Categorize everything.</div><p>Imports the transactions as drafts, proposes an account for each from how you've booked them before, and asks about the ones it isn't sure of.</p></div>
-      <div class="card ask"><div class="say">The domain renewal went to the wrong account. Fix it.</div><p>Reverses the entry and records it correctly. Nothing is ever erased; the history shows exactly what changed and why.</p></div>
+      <div class="card ask"><div class="say">Draft the $84.17 Apple charge and show me the receipt.</div><p>Share the receipt with your assistant or give it access to the source. Check the proposed date, amount, company and accounts.</p></div>
+      <div class="card ask"><div class="say">Check this sample card CSV before importing it.</div><p>On the latest source build, preview purchases, refunds, possible duplicates and totals. Decide which rows to keep before creating drafts.</p></div>
+      <div class="card ask"><div class="say">The domain renewal went to the wrong account. Show me the correction.</div><p>Review the category before posting. A posted mistake needs a reversal and a corrected entry so the history stays visible.</p></div>
       <div class="card ask"><div class="say">Show me every Adobe charge this year.</div><p>Finds the charges. Click View to open the search, then select a charge to see its receipt.</p></div>
       <div class="card ask"><div class="say">Why did software spending jump in March?</div><p>Traces the increase to the entries and receipts behind it and explains what changed.</p></div>
       <div class="card ask"><div class="say">Can we afford to hire someone at $6,000 a month?</div><p>Works it out from your actual cash, burn, and what's coming in, and shows its math.</p></div>
       <div class="card ask"><div class="say">We paid the designer $2,400 this year. Does she need a 1099?</div><p>Checks the threshold for the year, whether payments were by card, and whether her W-9 is on file.</p></div>
       <div class="card ask"><div class="say">Close September.</div><p>Checks for missing receipts and unposted drafts, reconciles to your bank statement, posts depreciation and amortization, and closes the period.</p></div>
       <div class="card ask"><div class="say">Get our CPA everything they need for our tax return.</div><p>Builds the CPA package: every statement, the ledgers, the tax summary, the 1099 worksheet, and every receipt, indexed.</p></div>
-      <div class="card ask"><div class="say">Move us off QuickBooks.</div><p>Rebuilds your history from QuickBooks' exports and checks every statement against QuickBooks, to the cent, before you cancel.</p></div>
+      <div class="card ask"><div class="say">Compare last month’s books with these QuickBooks reports.</div><p>Check the trial balance by account, trace differences to transactions and review missing records before switching.</p></div>
     </div>
   </section>
 
   <section id="quickbooks">
-    <h2>Why not QuickBooks Online?</h2>
+    <h2>How does it compare with QuickBooks Online?</h2>
     <p class="sub">Wanderbooks keeps your records on your computer. Check how you import transactions, review receipts and share reports before moving your books.</p>
     <table class="vs">
       <tr><th></th><th>wanderbooks</th><th>QuickBooks Online</th></tr>
-      <tr><td>Where your books live</td><td>A folder on your computer. Plain, documented files.</td><td>Intuit's servers. You get access while you pay.</td></tr>
+      <tr><td>Where your books live</td><td>A folder on your computer. You control the files and backups.</td><td>Intuit hosts your books. Check its <a href="https://quickbooks.intuit.com/learn-support/en-us/help-article/access-permissions/happens-quickbooks-online-data-cancel/L6qDpbE1B_US_en_US">access policy after cancellation</a>.</td></tr>
       <tr><td>What it costs</td><td>Free, open-source software. Assistant costs depend on your provider and plan.</td><td><a href="https://quickbooks.intuit.com/pricing/">Subscription plans</a>.</td></tr>
-      <tr><td>Who does the bookkeeping</td><td>An AI bookkeeper: receipts, entries, categories, fixes, closes.</td><td>You do, in screens and forms. Or you pay someone.</td></tr>
-      <tr><td>Receipts</td><td>Required over a threshold you set, enforced on every entry, shown right beside it.</td><td>Optional attachments.</td></tr>
-      <tr><td>Audit trail</td><td>Every change is a hash-chained event; nothing is ever edited or erased.</td><td>An audit log inside their app.</td></tr>
-      <tr><td>Leaving</td><td>Your files are the books. Standard exports any time, including QuickBooks formats.</td><td>Export what you can, and hope.</td></tr>
+      <tr><td>Bank transactions</td><td>Give your assistant a CSV and review the proposed entries.</td><td><a href="https://quickbooks.intuit.com/learn-support/en-us/help-article/bank-feeds/match-online-bank-transactions-quickbooks-online/L6qyw0PvP_US_en_US">Match transactions</a> from connected accounts.</td></tr>
+      <tr><td>Receipts</td><td>Review the file beside an entry. Set rules for when a receipt is required.</td><td><a href="https://quickbooks.intuit.com/learn-support/en-us/help-article/import-transactions/upload-receipts-bills-quickbooks-online/L862MmZHn_US_en_US">Upload receipts</a> and review suggested matches.</td></tr>
+      <tr><td>Exports</td><td>Export reports and share a package of records and receipts with your accountant.</td><td><a href="https://quickbooks.intuit.com/learn-support/en-us/help-article/list-management/export-reports-lists-data-quickbooks-online/L1xleDrLp_US_en_US">Export reports and lists</a> to Excel.</td></tr>
     </table>
     <p class="callout"><b>Keep your bank account.</b> Wanderbooks records transactions and reconciles them with statements. It cannot hold funds, issue cards or move money.</p>
     <div class="grid two-col" style="margin-top:22px">
@@ -248,7 +247,7 @@ footer { padding: 72px 0 48px; color: var(--faint); font-size: 14px; display: fl
     <div class="two">
       <div>
         <h2>“But my CPA works in QuickBooks.”</h2>
-        <p class="sub">Your CPA doesn't need QuickBooks. They need your numbers, the evidence behind them, and files their software can read. wanderbooks gives them more than a QuickBooks login ever did.</p>
+        <p class="sub">Ask which reports and formats your accountant needs. You can review the package together without giving anyone access to your books folder.</p>
         <ul class="ticks">
           <li><b>One package, ready to send</b>: P&amp;L, balance sheet, cash flow, equity, and trial balance as PDF and Excel; the general ledger and journal; the tax summary.</li>
           <li><b>Every receipt</b> behind the year's entries, indexed by entry, date, and amount.</li>
@@ -266,7 +265,7 @@ footer { padding: 72px 0 48px; color: var(--faint); font-size: 14px; display: fl
       <div class="shot"><img src="assets/cash.png" alt="The viewer's cash page: account balances, cash over time, money in and out by month, runway, and what's coming up" width="1440" height="920"></div>
       <div>
         <h2>Talk to change. Look in the viewer.</h2>
-        <p class="sub">Everything that changes your books happens in conversation with Claude or Codex. The viewer is the other half: a live, read-only window on the books for browsing, searching, and reports. Whatever your bookkeeper posts shows up there in a fraction of a second, and every number goes all the way down: click an amount on a statement for the transactions behind it, then a transaction for its lines, the receipt itself, and its history.</p>
+        <p class="sub">Your assistant uses its permissions for one company to create drafts, attach receipts and post entries. The viewer lets you check the work. Open a statement amount to see the transactions behind it, then select an entry to inspect its lines and receipt.</p>
         <ul class="ticks">
           <li><b>Browse and search</b> every transaction, account, receipt, and document.</li>
           <li><b>Reports</b> over any dates, by month, quarter, or year, with comparisons; copy any of them into a spreadsheet.</li>
@@ -282,7 +281,7 @@ footer { padding: 72px 0 48px; color: var(--faint); font-size: 14px; display: fl
     <h2>Built so you can trust it.</h2>
     <p class="sub">An entry can balance and still describe the wrong transaction. Check the company, amount and direction against the source document.</p>
     <div class="grid">
-      <div class="card"><h3>The engine enforces accounting</h3><p>Every entry balances exactly; money is exact decimal, never floating point. Posted entries are permanent; corrections are reversing entries. The receipt rule is enforced by the server, not left to the AI's judgment.</p></div>
+      <div class="card"><h3>Review before posting</h3><p>Every posted entry balances exactly. The server checks the receipt policy. Correct a posted mistake with a reversal so you can still see the original.</p></div>
       <div class="card"><h3>A tamper-evident journal</h3><p>Every change is an event hash-chained to the one before. The database is checked against the journal table by table, and rebuilt if it ever drifts; every receipt is checked against its hash. The viewer shows you the result.</p></div>
       <div class="card"><h3>Choose who can post</h3><p>Review drafts in the viewer. Your assistant needs permission to post to that company. Switching tabs leaves existing connections and their permissions in place.</p></div>
     </div>
@@ -292,16 +291,16 @@ footer { padding: 72px 0 48px; color: var(--faint); font-size: 14px; display: fl
     <h2>Install</h2>
     <p class="sub">Choose your download on the <a href="https://github.com/swaits/wanderbooks/releases">desktop releases page</a> and follow the instructions for that version. Use sample data in the preview.</p>
     <div class="grid">
-      <div class="card"><h3>macOS</h3><p>Open the universal disk image. Drag Wanderbooks into Applications, then launch it from there.</p></div>
+      <div class="card"><h3>macOS</h3><p>Drag Wanderbooks from the disk image into Applications. The <a href="https://github.com/swaits/wanderbooks/releases/tag/v0.1.1">0.1.1 preview</a> lacks Apple notarization. Follow its download checks if macOS warns you.</p></div>
       <div class="card"><h3>Windows</h3><p>Open the x64 installer. When it finishes, choose Wanderbooks from Start.</p></div>
       <div class="card"><h3>Linux</h3><p>Install the package for your distribution, or make the AppImage executable and open it.</p></div>
     </div>
-    <p>Explore Juniper Studio to see sample transactions. To try an entry of your own, set up separate practice books, choose a short name and currency, then open <b>Books → Connect an assistant…</b> in that company.</p>
+    <p>Explore Juniper Studio to see sample transactions. To try a draft, choose <b>Start with a practice company</b> if available. In older versions, create separate sample books with a distinctive short name. Open <b>Books → Connect an assistant…</b> in that company. Ask which company it can see before you share a sample receipt.</p>
     <details><summary>Build from source on Linux or macOS</summary>
-    <p>Review the <a href="install.sh">installer</a> first. Replace <code class="inline">yourcompany</code> with a unique short name. This command installs Rust if needed, creates books and connects Claude Code.</p>
+    <p>Review the <a href="install.sh">installer</a> first. It installs Rust if needed and sets up Wanderbooks. Then run <code class="inline">wanderbooks gui</code> to choose your sample company and connect your assistant.</p>
     <div class="install">
       <span class="prompt">$</span>
-      <code id="cmd">curl -fsSL https://wanderbooks.ai/install.sh | sh -s -- yourcompany</code>
+      <code id="cmd">curl -fsSL https://wanderbooks.ai/install.sh | sh</code>
       <button class="copy" id="copy">Copy</button>
     </div>
     </details>
@@ -311,13 +310,13 @@ footer { padding: 72px 0 48px; color: var(--faint); font-size: 14px; display: fl
     <h2>Questions</h2>
     <details><summary>What does it cost?</summary><p>Wanderbooks has no subscription, account fee or per-company charge. You can view the demo for free. Your assistant provider sets the price of its own plan or usage.</p></details>
     <details><summary>Does it replace my bank?</summary><p>No. Use your bank to send money, receive payments and get statements. Use Wanderbooks to record and reconcile that activity.</p></details>
-    <details><summary>Wait, what's an MCP server?</summary><p>MCP is the standard way AI tools like Claude Code and Codex plug into other software. wanderbooks is an accounting engine that speaks it: your AI calls its tools to draft entries, attach receipts, and run reports, and the engine enforces the accounting rules. The one-line installer sets it up; you never have to touch it.</p></details>
+    <details><summary>What does MCP do?</summary><p>MCP connects your assistant to Wanderbooks. It lets the assistant request a report, create a draft or attach a receipt. You choose which company and permissions it gets.</p></details>
     <details><summary>Do I need a terminal?</summary><p>You can install the desktop preview and explore the sample books with clicks. For bookkeeping, choose a supported assistant in the app. Its own setup may need an account or additional software.</p></details>
-    <details><summary>How does it find my receipts?</summary><p>Give your AI access to your email (in Claude, an email connector like Gmail's or the Claude browser extension with your mail open) and ask. It searches for the vendor and amount, files one clean PDF per receipt, and attaches it to the entry. It asks before downloading anything, and it never types passwords or account numbers.</p></details>
+    <details><summary>How does it find my receipts?</summary><p>Share a sample receipt with your assistant and ask it to attach the file to a draft. Email access is separate and depends on the assistant and the permissions you grant.</p></details>
     <details><summary>Where are my books and what can an assistant see?</summary><p>The journal and receipts stay on your computer. Each company has its own assistant connections. Check the company and permissions before sharing a file. Data the assistant reads may go to its provider. Other access you grant to files or email is separate.</p></details>
     <details><summary>What if the AI gets something wrong?</summary><p>Ask to review the draft and its receipt before posting. Correct a posted mistake with a reversing entry so both the original and correction remain visible.</p></details>
     <details><summary>Is this real accounting, or a spreadsheet with an AI on top?</summary><p>Real double-entry accounting, with the rules enforced in code: exact decimal money, balanced entries, immutable posting, closes, depreciation, accrual or cash basis. Its statements are tested against hand-computed numbers, golden files, and property tests.</p></details>
-    <details><summary>Can I bring my history from QuickBooks or a spreadsheet?</summary><p>Yes. Export your chart of accounts, journal, and reports, and ask your bookkeeper to move you over. It rebuilds the history and compares every statement against the old system, to the cent, before calling it done. Keep the old system read-only until you've closed a month in wanderbooks.</p></details>
+    <details><summary>Can I bring my history from QuickBooks or a spreadsheet?</summary><p>Start with a sample chart of accounts and a month of bank or card transactions. File layouts vary. Compare each balance and receipt against the originals. Keep your existing records and backups while you evaluate the preview.</p></details>
   </section>
 
   <footer>
@@ -330,7 +329,7 @@ footer { padding: 72px 0 48px; color: var(--faint); font-size: 14px; display: fl
 (function () {
   var cmd = document.getElementById("cmd");
   if (location.protocol === "https:" && location.hostname !== "wanderbooks.ai") {
-    cmd.textContent = "curl -fsSL " + location.origin + "/install.sh | sh -s -- yourcompany";
+    cmd.textContent = "curl -fsSL " + location.origin + "/install.sh | sh";
   }
   document.getElementById("copy").addEventListener("click", function () {
     var b = this;

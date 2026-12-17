@@ -1372,6 +1372,25 @@ impl Remote {
         (BookId::parse(book).is_ok()).then(|| book.to_string())
     }
 
+    /// A token request's `resource`, if it names a company other than the
+    /// one the person approved: refused with `invalid_target` (RFC 8707),
+    /// before anything is spent. No `resource` keeps the grant's own company.
+    fn other_company_asked(
+        &self,
+        door: &Door,
+        form: &BTreeMap<String, String>,
+        granted: &str,
+    ) -> Option<OauthError> {
+        let asked = self.book_of_resource(&door.issuer, form.get("resource")?)?;
+        (asked != granted).then(|| {
+            OauthError::new(
+                400,
+                "invalid_target",
+                "resource isn't the company this was approved for",
+            )
+        })
+    }
+
     /// Make room for one more waiting request from `key`, without turning
     /// the new one away (a few addresses must not be able to fill the
     /// person's window): an address at its own limit gives up its oldest
@@ -2183,6 +2202,17 @@ impl Remote {
         let (taken, replay) = {
             let mut inner = self.inner();
             self.sweep(&mut inner);
+            // A resource for another company than the code was approved for
+            // is refused before the code is taken: it stays usable for the
+            // right one. Only this client's own live code is looked at.
+            if let Some(code) = inner.codes.get(&key)
+                && code.client == client.id
+                && code.issuer == door.issuer
+                && code.exp > now
+                && let Some(e) = self.other_company_asked(door, form, &code.book)
+            {
+                return Err(e);
+            }
             let taken = inner.codes.remove(&key);
             // A code used before: whoever holds what it made may be a
             // thief; end that family (RFC 9700 4.3).
@@ -2311,6 +2341,12 @@ impl Remote {
                         ) =>
                     {
                         Err((bad("that connection was revoked"), false))
+                    }
+                    Some(approval)
+                        if let Some(e) = self.other_company_asked(door, form, &approval.book) =>
+                    {
+                        // Refused before the refresh token is used.
+                        Err((e, false))
                     }
                     Some(approval) => self
                         .mint(

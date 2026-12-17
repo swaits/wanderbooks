@@ -497,12 +497,12 @@ pub fn resolve_payer(ledger: &Ledger, entry_id: EntryId, account_id: AccountId) 
     }
 }
 
-/// If the current directory would silently move a recorded payment to a
-/// different person, keep both names visible for review.
-fn recipient(ledger: &Ledger, payment: EntryId, account: AccountId) -> PayerResolution {
-    let current = resolve_payer(ledger, payment, account);
+/// The directory may have changed since posting or matching. Keep both
+/// members visible for review instead of moving a purchase or payment.
+fn member(ledger: &Ledger, entry: EntryId, account: AccountId) -> PayerResolution {
+    let current = resolve_payer(ledger, entry, account);
     if let (Some(old), Some(now)) = (
-        ledger.recorded_recipient(payment, account),
+        ledger.recorded_member(entry, account),
         current.known_party_id(),
     ) && old != now
     {
@@ -622,7 +622,7 @@ fn most_already_paid(
             else {
                 continue;
             };
-            if recipient(ledger, e.id(), a.account_id) != recipient(ledger, payment, a.account_id) {
+            if member(ledger, e.id(), a.account_id) != member(ledger, payment, a.account_id) {
                 return Err(LedgerError::InvalidEvidence(format!(
                     "confirm the recipient of payment {} before adding another allocation to expense {}",
                     e.id(),
@@ -791,8 +791,8 @@ pub(crate) fn check_set_allocations(
             )));
         }
 
-        let exp_payer = resolve_payer(ledger, a.expense_id, a.account_id);
-        let pay_payer = recipient(ledger, payment, a.account_id);
+        let exp_payer = member(ledger, a.expense_id, a.account_id);
+        let pay_payer = member(ledger, payment, a.account_id);
         if exp_payer.known_party_id().is_none() || exp_payer != pay_payer {
             return Err(LedgerError::InvalidEvidence(format!(
                 "expense {} payer ({}) and payment {payment} recipient ({}) must identify the same member. Confirm the account creditor and name the member on both entries when shared",
@@ -923,7 +923,7 @@ pub fn reimbursements_report(
     as_of: NaiveDate,
     cash_codes: &[String],
 ) -> Result<ReimbursementReport, LedgerError> {
-    let recorded: HashSet<_> = ledger.allocated_accounts().collect();
+    let recorded: HashSet<_> = ledger.recorded_member_accounts().collect();
     let owner_accounts: Vec<AccountId> = ledger
         .chart()
         .all()
@@ -1019,11 +1019,11 @@ pub fn reimbursements_report(
                     .unwrap_or_default();
                 linked_payments.sort_by_key(|p| (p.date, p.payment_id));
                 let has_legacy = linked_payments.iter().any(|p| p.legacy);
-                let mut payer = resolve_payer(ledger, e.id(), account_id);
+                let mut payer = member(ledger, e.id(), account_id);
                 let conflict = linked_payments
                     .iter()
                     .filter(|p| !p.legacy)
-                    .map(|p| recipient(ledger, p.payment_id, account_id))
+                    .map(|p| member(ledger, p.payment_id, account_id))
                     .find(|paid_to| *paid_to != payer);
                 let review_reason = if let Some(other) = conflict {
                     if payer.known_party_id().is_some() {
@@ -1146,7 +1146,7 @@ pub fn reimbursements_report(
                     account_id,
                     account_code: acct.code.clone(),
                     account_name: acct.name.clone(),
-                    payer: recipient(ledger, e.id(), account_id),
+                    payer: member(ledger, e.id(), account_id),
                     capacity: net_dr,
                     allocated,
                     unallocated,

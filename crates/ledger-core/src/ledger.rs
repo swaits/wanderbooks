@@ -357,6 +357,9 @@ pub struct Ledger {
     /// reimbursement allocations): the one record a member-paid entry's
     /// reimbursement state is derived from (IZ-18, WB-ledger-15).
     entry_settles: std::collections::BTreeMap<EntryId, crate::reimbursements::EntrySettlement>,
+    /// A later directory change must not silently transfer an existing
+    /// purchase or repayment. Derived in posting order, including on replay.
+    member_at_post: HashMap<(EntryId, AccountId), crate::PartyId>,
     /// What posted the entries the ledger's other state doesn't say
     /// ([`crate::evidence::Origin`]): an asset's disposal, a payroll tax
     /// remittance. Read by [`crate::evidence::requirement`].
@@ -430,6 +433,7 @@ impl Ledger {
             conventions: crate::conventions::Conventions::default(),
             annotations: std::collections::BTreeMap::new(),
             entry_settles: std::collections::BTreeMap::new(),
+            member_at_post: HashMap::new(),
             entry_origins: std::collections::BTreeMap::new(),
             posted_seq: std::collections::BTreeMap::new(),
             expected_seq: std::collections::BTreeMap::new(),
@@ -2060,6 +2064,19 @@ impl Ledger {
         self.order.push(entry);
         if let Some(o) = snapshot.reversal_of() {
             self.reversed_by.entry(o).or_insert(entry);
+        } else if !self.parties.is_empty() {
+            for line in snapshot.lines() {
+                let id = line.account;
+                if self
+                    .chart
+                    .get(id)
+                    .is_some_and(|a| a.account_type == AccountType::Liability)
+                    && let Some(member) =
+                        crate::reimbursements::resolve_payer(self, entry, id).known_party_id()
+                {
+                    self.member_at_post.insert((entry, id), member);
+                }
+            }
         }
         Ok(())
     }
@@ -8932,22 +8949,30 @@ impl Ledger {
         }
     }
 
-    pub(crate) fn recorded_recipient(
+    pub(crate) fn recorded_member(
         &self,
-        payment: EntryId,
+        entry: EntryId,
         account: AccountId,
     ) -> Option<crate::PartyId> {
-        self.entry_settles
-            .get(&payment)?
-            .recipients
-            .get(&account)
+        self.member_at_post
+            .get(&(entry, account))
             .copied()
+            .or_else(|| {
+                // A shared account's recipient can first be identified when
+                // the payment is matched, after the original posting.
+                self.entry_settles
+                    .get(&entry)?
+                    .recipients
+                    .get(&account)
+                    .copied()
+            })
     }
 
-    pub(crate) fn allocated_accounts(&self) -> impl Iterator<Item = AccountId> + '_ {
+    pub(crate) fn recorded_member_accounts(&self) -> impl Iterator<Item = AccountId> + '_ {
         self.entry_settles
             .values()
             .flat_map(|s| s.allocations.iter().flatten().map(|a| a.account_id))
+            .chain(self.member_at_post.keys().map(|&(_, id)| id))
     }
 
     /// Derive the full reimbursement report as of `as_of` (WB-ledger-15).

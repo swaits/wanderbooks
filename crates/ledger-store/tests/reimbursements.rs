@@ -407,3 +407,92 @@ fn a_changed_creditor_cannot_erase_or_inherit_an_old_allocation() {
     assert_eq!(report(&s), before);
     s.verify().unwrap();
 }
+
+#[test]
+fn changing_the_creditor_cannot_move_an_unpaid_purchase_or_a_payment() {
+    let dir = tempfile::tempdir().unwrap();
+    let book = dir.path().join("owner-history");
+    let mut s = Store::create(&book, Currency::USD).unwrap();
+    let cash = s
+        .add_account("1000", "Cash", AccountType::Asset, None, false)
+        .unwrap();
+    let due = s
+        .add_account("2180", "Advances", AccountType::Liability, None, false)
+        .unwrap();
+    let expense = s
+        .add_account("6100", "Supplies", AccountType::Expense, None, false)
+        .unwrap();
+    let alice = s.add_party("Alice", &[ledger_core::Role::Member]).unwrap();
+    let bob = s.add_party("Bob", &[ledger_core::Role::Member]).unwrap();
+    s.set_party_creditor(alice, due, true).unwrap();
+    let day = d(2026, 1, 5);
+    let original = post(
+        &mut s,
+        day,
+        "Monitor",
+        &[(expense, Side::Debit, "100"), (due, Side::Credit, "100")],
+    );
+    let to_alice = post(
+        &mut s,
+        day,
+        "Alice",
+        &[(due, Side::Debit, "20"), (cash, Side::Credit, "20")],
+    );
+    let report = |s: &Store| s.ledger().reimbursements_report(day, &[]).unwrap();
+    assert_eq!(report(&s).outstanding, dec("100"));
+    s.set_party_creditor(alice, due, false).unwrap();
+    assert_eq!(
+        report(&s).review_credits,
+        dec("100"),
+        "keep an account even if its last creditor is removed"
+    );
+    s.set_party_creditor(bob, due, true).unwrap();
+    let later = post(
+        &mut s,
+        day,
+        "Desk",
+        &[(expense, Side::Debit, "80"), (due, Side::Credit, "80")],
+    );
+    let to_bob = post(
+        &mut s,
+        day,
+        "Bob",
+        &[(due, Side::Debit, "100"), (cash, Side::Credit, "100")],
+    );
+    let check = |s: &mut Store| {
+        let r = report(s);
+        assert_eq!(r.review_count, 1);
+        assert_eq!(r.review_credits, dec("100"));
+        assert_eq!(r.outstanding, dec("80"));
+        assert_eq!(r.expenses[0].payer.known_party_id(), None);
+        assert_eq!(r.expenses[0].open, None);
+        assert_eq!(r.expenses[1].payer.known_party_id(), Some(bob));
+        assert_eq!(r.payments[0].payer.known_party_id(), None);
+        let before = journal_bytes(&book);
+        for (p, e, amount) in [(to_bob, original, "100"), (to_alice, later, "20")] {
+            assert!(
+                s.set_entry_reimbursement_allocations(
+                    p,
+                    &[alloc(e, due, amount)],
+                    day,
+                    &Default::default()
+                )
+                .is_err()
+            );
+        }
+        assert_eq!(before, journal_bytes(&book));
+    };
+    check(&mut s);
+    drop(s);
+    let mut s = Store::open(&book).unwrap();
+    check(&mut s);
+    s.set_entry_reimbursement_allocations(
+        to_bob,
+        &[alloc(later, due, "80")],
+        day,
+        &Default::default(),
+    )
+    .unwrap();
+    assert_eq!(report(&s).known_paid, dec("80"));
+    s.verify().unwrap();
+}

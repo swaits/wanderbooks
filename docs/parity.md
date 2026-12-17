@@ -392,8 +392,8 @@ after restarting with both corrected drafts.
 
 The feature `reimbursement_allocations` extends `entry.settles` with
 the liability, exact amount and validation date. The live check covers
-all dates when the entries stand. Replaying the event recovers the
-recipient at the time. A changed creditor needs review. Unassigned
+all dates when the entries stand. Replay remembers the member known
+at posting, even on an unpaid purchase. A changed creditor needs review. Unassigned
 credits, missing amounts and excesses stay visible. The read-only
 viewer shows the purchase, the payments and the remaining amount
 (`ledger-gui/tests/reimbursement_view.rs`). MCP exports CSV, JSON, XLSX

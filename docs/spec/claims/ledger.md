@@ -415,7 +415,9 @@ INVARIANTS:
      same identified member creditor. A name alone, a shared account
      without a unique member, and a mix of purchase and financing need
      review. Loans, transfers and distributions alone are excluded.
-     Changing a creditor cannot reassign a recorded payment on replay.
+     The member identified at the original posting is reconstructed in
+     journal order. Changing a creditor cannot transfer an old purchase
+     or payment to another person, even before the first allocation.
      All allocations on the payment fit its net debit to that liability.
      At creation, on every recorded date when payment and expense stand,
      the allocations fit the purchase's net credit. No earlier `as_of`

@@ -507,6 +507,89 @@ fn moving_a_file_in_takes_its_fiscal_year() {
     );
 }
 
+/// A journal line whose amount and shares are longer than a `Decimal`
+/// holds: replay always rounded them, so the books open, in the store, the
+/// viewer and a restored backup alike, to those figures (WB-entry-1), and
+/// the line stays as written; the same text as a new change is refused,
+/// journaling nothing (BS-entry-7).
+#[test]
+fn a_long_journaled_decimal_opens_backs_up_and_restores_to_its_figure() {
+    use ledger_store::backup::{Ctx, Cut, Destination, find, verify_found, write_destination};
+    let (dir, s) = books("long-decimals");
+    drop(s);
+    let long = [
+        set(
+            "policy.evidence.threshold",
+            json!("24.99999999999999999999999999999"),
+        ),
+        set(
+            "company.members",
+            json!([
+                {"name": "A", "share": "0.666666666666666666666666666667", "capital_account": "3000"},
+                {"name": "B", "share": "0.333333333333333333333333333333", "capital_account": "3001"},
+            ]),
+        ),
+    ];
+    let journal = dir.join(ledger_store::JOURNAL_FILE);
+    let mut w = ledger_store::JournalWriter::open(&journal).unwrap();
+    w.append(
+        "settings.set",
+        ledger_store::meta::settings_set(&long, &src("A")),
+    )
+    .unwrap();
+    drop(w);
+    let written = std::fs::read(&journal).unwrap();
+
+    let check = |l: &ledger_core::Ledger| {
+        let policy = ledger_core::evidence::Policy::from_settings(l.settings());
+        assert_eq!(policy.threshold, Decimal::from(25));
+        let shares: Vec<String> = l
+            .settings()
+            .company("USD")
+            .members
+            .iter()
+            .map(|m| m.share.to_string())
+            .collect();
+        assert_eq!(
+            shares,
+            [
+                "0.6666666666666666666666666667",
+                "0.3333333333333333333333333333"
+            ]
+        );
+    };
+    let mut s = Store::open(&dir).unwrap();
+    check(s.ledger());
+    assert_every_reader_agrees(&dir, &s);
+    for c in &long {
+        assert!(matches!(
+            s.change_settings(std::slice::from_ref(c), &src("A")),
+            Err(StoreError::Ledger(
+                ledger_core::LedgerError::InvalidSetting(_)
+            ))
+        ));
+    }
+
+    let disk = dir.join("disk");
+    std::fs::create_dir(&disk).unwrap();
+    let to = Destination {
+        folder: disk.clone(),
+        key: None,
+    };
+    let cut = Cut::take("acme", &dir, s.head()).unwrap();
+    write_destination(&to, &cut, true, &Ctx::new()).unwrap();
+    let found = find(&disk, None, &Ctx::new()).unwrap();
+    let restored = verify_found(&found, &dir.join("restored"), &Ctx::new()).unwrap();
+    assert_eq!(
+        std::fs::read(restored.tree.join(ledger_store::JOURNAL_FILE)).unwrap(),
+        written
+    );
+    check(Snapshot::load(&restored.tree).unwrap().ledger());
+    check(Store::open(&restored.tree).unwrap().ledger());
+    // Opening, refusing and backing up wrote nothing to the journal.
+    assert_eq!(std::fs::read(&journal).unwrap(), written);
+}
+
 /// A rule this version can't read is a newer version's on replay;
 /// changing the party after an approval voids it.
 #[test]

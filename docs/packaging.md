@@ -16,7 +16,7 @@ not a tool, so there is nothing for a recipe to call.
 | `.rpm` | `cargo-generate-rpm` (table in `crates/ledger-cli/Cargo.toml`) | same paths, marker `rpm`; 36 MB | dnf repository (`repo-indexes.sh dnf`) | unsigned until step 5 (`--signing-key` takes the PGP key then) |
 | AUR `PKGBUILD` | `cargo packager` makes the tarball (`pacman` format) and a PKGBUILD for it; ours is `deploy/packaging/aur/PKGBUILD`, which repacks the release's tarball (package `wanderbooks-bin`) | same paths, marker `aur`; built with `makepkg` | pacman (the AUR keeps old PKGBUILDs) | n/a (pacman trusts the AUR's checksums) |
 | AppImage | `cargo packager` (`appimage`); 44 MB | one file the owner puts anywhere and runs; needs no admin password | `wanderbooks update` (`$APPIMAGE` is the file replaced) against the manifest; minisign | minisign by the release key (step 5) |
-| `.dmg` | `deploy/packaging/macos/build-macos.sh` (P15 C1; it replaced the cargo-packager `dmg` config, unrun) | `Wanderbooks.app` dragged to Applications; one universal program at `Contents/MacOS/wanderbooks`; no admin password | the newer app dragged over the old (the program tells the person one exists) | hardened runtime; Developer ID and notarization when the owner's secrets are in the release workflow, else ad hoc |
+| `.dmg` | `deploy/packaging/macos/build-macos.sh` (P15 C1; it replaced the cargo-packager `dmg` config, unrun) | `Wanderbooks.app` dragged to Applications; one universal program at `Contents/MacOS/wanderbooks`; no admin password | the newer app dragged over the old (the program tells the person one exists) | hardened runtime; an official release (a tag) is Developer ID signed, notarized, stapled and Gatekeeper-checked as mounted, or it fails; local and by-hand try-out builds are ad hoc |
 | Windows `.exe` | `deploy/packaging/windows/build-windows.sh` with NSIS (P15 C1; not cargo-packager's `nsis`) | `%LOCALAPPDATA%\Programs\Wanderbooks\wanderbooks.exe`, Start Menu entry, Settings > Apps uninstaller; per user, no admin | the newer installer run over the old one (the program tells the person one exists) | Authenticode when the owner's certificate secrets are in the release workflow, else unsigned |
 
 `just package-linux` builds the first four (`deploy/packaging/build-linux.sh`,
@@ -306,8 +306,24 @@ installer. macOS (`APPLE_CERTIFICATE_P12_BASE64`, `APPLE_CERTIFICATE_PASSWORD`,
 `APPLE_SIGNING_IDENTITY`; to notarize `APPLE_ID`, `APPLE_TEAM_ID`,
 `APPLE_APP_SPECIFIC_PASSWORD`): `import-certificate.sh` puts the certificate in
 a temporary keychain, `build-macos.sh` signs with the hardened runtime,
-notarizes and staples. With none, each step prints a notice and the package is
-unsigned (macOS: ad hoc, so it runs, but Gatekeeper refuses a download).
+notarizes and staples. **Windows** with none prints a notice and is unsigned.
+**macOS fails closed:** with `WB_RELEASE=1` (the workflow sets it on every tag,
+and on a run by hand unless `allow_unsigned_macos` is ticked) the job's first
+step, `check-release-credentials.sh`, stops it before the hours of tests unless
+all six secrets are present, the identity is `Developer ID Application: ...
+(TEAMID)` of the notary's team, and no test shortcut (`WB_NO_ICNS`,
+`WB_BUNDLE_ONLY`, `WB_PROGRAM`) is set. `build-macos.sh` then signs the app,
+notarizes it (the status line must say `Accepted`: `notarytool --wait` exits 0
+on Invalid), staples it, builds and signs the `.dmg`, notarizes and staples
+that, and `verify-macos-dmg.sh` checks the finished file **mounted**: Developer
+ID signature of the team, hardened runtime, both architectures, valid tickets
+on the `.dmg` and the app, `spctl` accepting both. Any failure removes the
+`.dmg`; the workflow runs the verifier again on the file it uploads and deletes
+the temporary keychain (`remove-keychain.sh`, `if: always()`). Without
+`WB_RELEASE` (local `just package-macos`, a try-out) the app is ad hoc and
+says so. Tested on Linux with fakes of the Apple tools:
+`crates/ledger-cli/tests/macos_release.rs`. What no test reaches: Apple's real
+answers; the first tagged release is that test.
 
 **The Claude desktop extension** (`ledger_host::extension`): an MCP Bundle
 (`.mcpb`, the renamed `.dxt`; manifest version 0.3), one per company, made by the

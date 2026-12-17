@@ -25,6 +25,16 @@
 # can block the first launch of a download (see docs/install.md).
 # Without the notarization variables the .dmg is signed but not notarized.
 #
+# An OFFICIAL release sets WB_RELEASE=1 (the release workflow does on every
+# tag). Then nothing is optional: check-release-credentials.sh must pass (all
+# of the above, plus APPLE_CERTIFICATE_*, a Developer ID Application identity
+# of the notary team), the app and the .dmg are both signed, notarized
+# (status Accepted) and stapled, and verify-macos-dmg.sh checks the finished
+# .dmg as mounted (signature, team, hardened runtime, ticket, Gatekeeper). Any
+# gap fails the build and leaves no .dmg behind. No test shortcut below
+# (WB_NO_ICNS, WB_BUNDLE_ONLY, WB_PROGRAM) is allowed. Without WB_RELEASE the
+# ad hoc path above is unchanged.
+#
 # WB_NO_ICNS=1 skips the icon (no `iconutil` off a Mac): the structure
 # tests build the bundle that way on Linux; a release never does.
 # WB_BUNDLE_ONLY=1 stops after the .app (the structure tests).
@@ -35,6 +45,11 @@ root=$(CDPATH='' cd -- "$here/../../.." && pwd)
 cd "$root"
 fail() { echo "build-macos: $*" >&2; exit 1; }
 notice() { echo "::notice title=$1::$2"; echo "build-macos: $2"; }
+
+release=${WB_RELEASE:-}
+if [ -n "$release" ]; then
+  bash "$here/check-release-credentials.sh"
+fi
 
 own=$(sh deploy/packaging/version.sh)
 version=${1:-$own}
@@ -52,6 +67,11 @@ for f in LICENSE-MIT LICENSE-APACHE THIRD-PARTY-NOTICES.txt deploy/packaging/ico
          deploy/packaging/macos/Info.plist.in deploy/packaging/macos/entitlements.plist; do
   test -f "$f" || fail "$f is missing from the repository"
 done
+
+# A release that fails leaves no .dmg that could be attached by hand.
+if [ -n "$release" ]; then
+  trap '[ "$?" = 0 ] || rm -f "${out:?}/${dmg:?}"' EXIT
+fi
 
 # 1. The program: universal, or the one given.
 rm -rf "${stage:?}"
@@ -113,10 +133,35 @@ if [ -z "$identity" ]; then
 else
   timestamp=--timestamp
 fi
+notarize=
+if [ "$identity" != "-" ] && [ -n "${WB_NOTARY_APPLE_ID:-}" ] && [ -n "${WB_NOTARY_TEAM_ID:-}" ] && [ -n "${WB_NOTARY_PASSWORD:-}" ]; then
+  notarize=1
+fi
+# Submit a file to Apple and wait. `notarytool --wait` exits 0 even when the
+# answer is Invalid, so the status line itself must say Accepted. The password
+# goes only to notarytool; nothing here prints it.
+notarize_file() {
+  local reply
+  reply=$(xcrun notarytool submit "$1" \
+    --apple-id "$WB_NOTARY_APPLE_ID" --team-id "$WB_NOTARY_TEAM_ID" \
+    --password "$WB_NOTARY_PASSWORD" --wait 2>&1) || { echo "$reply" >&2; fail "notarization of $(basename "$1") failed"; }
+  echo "$reply"
+  grep -Eq '^[[:space:]]*status: Accepted[[:space:]]*$' <<<"$reply" || fail "Apple did not accept $(basename "$1")"
+}
 codesign --force --options runtime "$timestamp" \
   --entitlements deploy/packaging/macos/entitlements.plist \
   --sign "$identity" "$app"
 codesign --verify --deep --strict --verbose=2 "$app"
+# 3b. A release notarizes and staples the app itself, so it is still accepted
+#     offline once dragged out of the .dmg.
+if [ -n "$release" ]; then
+  zip="$stage/Wanderbooks-app.zip"
+  ditto -c -k --keepParent "$app" "$zip"
+  notarize_file "$zip"
+  rm -f "$zip"
+  xcrun stapler staple "$app"
+  xcrun stapler validate "$app"
+fi
 
 # 4. The .dmg: the app and a shortcut to Applications (drag to install).
 mkdir -p "$stage/dmg"
@@ -129,15 +174,18 @@ if [ "$identity" != "-" ]; then
 fi
 
 # 5. Notarize and staple (the Developer ID signature and Apple's ticket).
-if [ "$identity" != "-" ] && [ -n "${WB_NOTARY_APPLE_ID:-}" ] && [ -n "${WB_NOTARY_TEAM_ID:-}" ] && [ -n "${WB_NOTARY_PASSWORD:-}" ]; then
-  xcrun notarytool submit "$out/$dmg" \
-    --apple-id "$WB_NOTARY_APPLE_ID" --team-id "$WB_NOTARY_TEAM_ID" \
-    --password "$WB_NOTARY_PASSWORD" --wait
+if [ -n "$notarize" ]; then
+  notarize_file "$out/$dmg"
   xcrun stapler staple "$out/$dmg"
   xcrun stapler validate "$out/$dmg"
   spctl --assess --type open --context context:primary-signature --verbose=2 "$out/$dmg"
 else
+  [ -z "$release" ] || fail "a release reached the end without notarizing (this cannot happen: check-release-credentials.sh)"
   notice "macOS notarization skipped" "no signing identity or no WB_NOTARY_APPLE_ID / WB_NOTARY_TEAM_ID / WB_NOTARY_PASSWORD: the .dmg is not notarized, and macOS will warn on the first open"
+fi
+# 6. A release is checked as it will be distributed: the finished .dmg, mounted.
+if [ -n "$release" ]; then
+  bash "$here/verify-macos-dmg.sh" "$out/$dmg"
 fi
 rm -rf "${stage:?}"
 ls -l "$out"

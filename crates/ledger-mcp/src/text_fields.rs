@@ -655,6 +655,10 @@ pub(crate) const TABLE: &[(&str, &[(&str, Class)])] = &[
             ("title", FREE),
         ],
     ),
+    (
+        "books.set_draft_line_account",
+        &[("expected_account", LOOKUP), ("new_account", LOOKUP)],
+    ),
     ("books.set_draft_state", &[("note", FREE), ("state", ENUM)]),
     ("books.set_entry_instrument", &[("instrument", LOOKUP)]),
     (

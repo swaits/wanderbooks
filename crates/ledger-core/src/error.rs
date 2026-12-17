@@ -878,6 +878,22 @@ pub enum LedgerError {
     #[error("{0}")]
     InvalidDraft(String),
 
+    /// Recategorizing a draft line expected a different current account
+    /// than the line holds now (optimistic concurrency / stale read).
+    #[error(
+        "line {line_index} of entry {entry} is on account {found}, not expected account {expected}: re-read the draft before recategorizing"
+    )]
+    DraftLineAccountMismatch {
+        /// The draft entry id.
+        entry: u64,
+        /// The zero-based line index.
+        line_index: usize,
+        /// The account the caller expected on the line.
+        expected: String,
+        /// The account currently on the line.
+        found: String,
+    },
+
     /// A void invoice can't be recorded as sent: it was never a document
     /// the customer should have received (plan P4b S5, BS-arap-2).
     #[error("invoice {0} is void: a void invoice was never sent")]

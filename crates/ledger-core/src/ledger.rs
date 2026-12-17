@@ -9535,6 +9535,215 @@ impl Ledger {
         Ok(())
     }
 
+    /// Change the account of one line on a draft entry in place, requiring
+    /// `expected_account` to match the line's current account.
+    ///
+    /// Preserves entry id, date, description, draft state, line count and
+    /// order, every amount and side, foreign-currency fields, class tags, and
+    /// entry-level tags (party, vendor, instrument, settles). Any prior
+    /// approval fingerprint becomes stale because the fingerprint includes
+    /// each line's account.
+    ///
+    /// ```text
+    /// GOAL: recategorize one line of a draft entry in place without
+    ///       discarding and re-drafting the entry.
+    /// SOURCE: BS-entry-5, BS-ledger-4, BS-period-2, BS-arap-2; Lean Step.recategorize.
+    /// INVARIANTS:
+    ///   1. Only a draft entry in an open period changes; posted entries,
+    ///      unknown entries, closed periods, reversals, document-tagged
+    ///      entries, and generated/system entries are refused.
+    ///   2. `expected_account` MUST match the line's current account, and
+    ///      `new_account` MUST differ from it, exist in the chart, take
+    ///      postings (not a placeholder), match the line's currency, and not
+    ///      be a document control account.
+    ///   3. Only `lines[line_index].account` changes; every other field of
+    ///      the line and entry stays identical, and a refusal leaves the
+    ///      ledger unchanged.
+    /// ```
+    pub fn set_draft_line_account(
+        &mut self,
+        entry: EntryId,
+        line_index: usize,
+        expected_account: AccountId,
+        new_account: AccountId,
+    ) -> Result<(), LedgerError> {
+        let e = self
+            .entries
+            .get(&entry)
+            .ok_or(LedgerError::UnknownEntry(entry))?;
+        if e.status() != EntryStatus::Draft {
+            return Err(LedgerError::PostedEntryImmutable);
+        }
+        if let Some(pid) = self.closed_period_containing(e.date()) {
+            return Err(LedgerError::ClosedPeriod(pid, e.date().to_string()));
+        }
+        if e.reversal_of().is_some() {
+            return Err(LedgerError::InvalidDraft(format!(
+                "entry {entry} is a reversal and its accounts cannot be changed"
+            )));
+        }
+        if self.line_docs.keys().any(|&(eid, _)| eid == entry)
+            || self.invoices.values().any(|i| i.entry_id == entry)
+            || self.bills.values().any(|b| b.entry_id == entry)
+        {
+            return Err(LedgerError::InvalidDraft(format!(
+                "entry {entry} belongs to an invoice or bill and cannot be recategorized in place"
+            )));
+        }
+        if self.is_closing_entry(entry)
+            || self.schedule_month_of(entry).is_some()
+            || self
+                .asset_runs
+                .values()
+                .any(|runs| runs.iter().any(|r| r.entry == entry))
+            || self.payroll_runs.values().any(|r| r.entry_id == entry)
+            || self.entry_origins.contains_key(&entry)
+        {
+            return Err(LedgerError::InvalidDraft(format!(
+                "entry {entry} is a system-generated entry and cannot be recategorized in place"
+            )));
+        }
+        let line = e
+            .lines()
+            .get(line_index)
+            .ok_or(LedgerError::LineIndexOutOfRange(line_index, entry))?;
+        if line.account != expected_account {
+            return Err(LedgerError::DraftLineAccountMismatch {
+                entry,
+                line_index,
+                expected: self.account_label(expected_account),
+                found: self.account_label(line.account),
+            });
+        }
+        if new_account == expected_account {
+            return Err(LedgerError::InvalidDraft(format!(
+                "line {line_index} of entry {entry} is already on account {}: nothing to recategorize",
+                self.account_label(new_account)
+            )));
+        }
+        self.check_line_account(new_account)?;
+        let target = self
+            .chart
+            .get(new_account)
+            .ok_or(LedgerError::UnknownAccount(new_account))?;
+        if target.currency != line.amount.currency {
+            return Err(LedgerError::CurrencyMismatch {
+                expected: target.currency.code().to_string(),
+                found: line.amount.currency.code().to_string(),
+            });
+        }
+        if line.foreign_currency.is_some() != line.foreign_amount.is_some() {
+            return Err(LedgerError::IncompleteFxLine);
+        }
+        if line.foreign_currency == Some(target.currency) {
+            return Err(LedgerError::CurrencyMismatch {
+                expected: "foreign currency".to_string(),
+                found: target.currency.code().to_string(),
+            });
+        }
+        if !crate::parties::is_replaying() && self.control_role_of(new_account).is_some() {
+            return Err(LedgerError::UntaggedControlLine {
+                account: self.account_label(new_account),
+                at: format!("line {line_index} of entry {entry}"),
+            });
+        }
+        // When the draft already carries party shares and is balanced, ensure
+        // recategorization does not break share resolution when journaled
+        // settings define the cash/member context (or unambiguously when no
+        // non-cash Asset disambiguation is needed).
+        let shares = self.entry_parties(entry).to_vec();
+        if !shares.is_empty() {
+            self.check_party_shares(&shares)?;
+            let balanced = e.lines().len() >= 2 && {
+                let dr = crate::kernel::total_of(
+                    e.lines().iter().filter(|l| l.side == Side::Debit),
+                    |l| l.amount.amount,
+                );
+                let cr = crate::kernel::total_of(
+                    e.lines().iter().filter(|l| l.side == Side::Credit),
+                    |l| l.amount.amount,
+                );
+                matches!((dr, cr), (Some(d), Some(c)) if d == c && d > Decimal::ZERO)
+            };
+            let multi_derived = shares.len() > 1
+                && shares
+                    .iter()
+                    .all(|s| matches!(s.share, crate::Share::Derived));
+            let cash_codes = self.settings.cash_accounts();
+            let financing_codes = self.settings.financing_accounts();
+            let members = self
+                .settings
+                .company(self.base_currency.code())
+                .party_members(self);
+            let can_check_shares = balanced
+                && (!multi_derived || !members.is_empty())
+                && (!cash_codes.is_empty()
+                    || target.account_type != AccountType::Asset
+                    || e.lines()
+                        .iter()
+                        .enumerate()
+                        .any(|(i, l)| i != line_index && l.account == new_account));
+            if can_check_shares {
+                let mut probe = self.clone();
+                probe
+                    .draft_mut(entry)?
+                    .set_line_account(line_index, new_account);
+                let cash_ids: Vec<AccountId> = cash_codes
+                    .iter()
+                    .filter_map(|c| probe.chart().find_by_code(c).map(|a| a.id))
+                    .collect();
+                let financing_ids: Vec<AccountId> = financing_codes
+                    .iter()
+                    .filter_map(|c| probe.chart().find_by_code(c).map(|a| a.id))
+                    .collect();
+                let money = crate::parties::money_accounts(&probe, &cash_ids, &financing_ids);
+                crate::shares::resolve(&probe, entry, &shares, &money, &members)
+                    .map_err(LedgerError::InvalidParty)?;
+            }
+        }
+        self.draft_mut(entry)?
+            .set_line_account(line_index, new_account);
+        Ok(())
+    }
+
+    /// [`Self::set_draft_line_account`] as journaled, for replay (BS-entry-4):
+    /// restores a journaled draft line recategorization on a draft that exists
+    /// with a known target account and matching prior account.
+    #[doc(hidden)]
+    pub fn replay_set_draft_line_account(
+        &mut self,
+        entry: EntryId,
+        line_index: usize,
+        expected_account: AccountId,
+        new_account: AccountId,
+    ) -> Result<(), LedgerError> {
+        if self.chart.get(new_account).is_none() {
+            return Err(LedgerError::UnknownAccount(new_account));
+        }
+        let e = self
+            .entries
+            .get(&entry)
+            .ok_or(LedgerError::UnknownEntry(entry))?;
+        if e.status() != EntryStatus::Draft {
+            return Err(LedgerError::PostedEntryImmutable);
+        }
+        let line = e
+            .lines()
+            .get(line_index)
+            .ok_or(LedgerError::LineIndexOutOfRange(line_index, entry))?;
+        if line.account != expected_account {
+            return Err(LedgerError::DraftLineAccountMismatch {
+                entry,
+                line_index,
+                expected: self.account_label(expected_account),
+                found: self.account_label(line.account),
+            });
+        }
+        self.draft_mut(entry)?
+            .set_line_account(line_index, new_account);
+        Ok(())
+    }
+
     /// Record a class without allocating: replay support for journaling
     /// stores. The id must be the next class id — anything else means the
     /// journal and the allocator disagree.

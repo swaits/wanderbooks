@@ -5829,6 +5829,42 @@ pub struct SetDraftStateOut {
     pub note: String,
 }
 
+/// Parameters for `books.set_draft_line_account`.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SetDraftLineAccountParams {
+    /// The draft's id.
+    pub entry_id: u64,
+    /// Zero-based index of the line within the draft.
+    pub line_index: usize,
+    /// Account currently on the line (code or id from `books.chart`); refuses
+    /// if the line's account changed since it was read.
+    pub expected_account: String,
+    /// Replacement account (code or id from `books.chart`).
+    pub new_account: String,
+}
+
+/// Result of `books.set_draft_line_account`.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct SetDraftLineAccountOut {
+    /// The draft's id.
+    pub entry_id: u64,
+    /// Zero-based index of the updated line.
+    pub line_index: usize,
+    /// Previous account id.
+    pub previous_account_id: u64,
+    /// Previous account code.
+    pub previous_code: String,
+    /// Previous account name.
+    pub previous_name: String,
+    /// New account id.
+    pub account_id: u64,
+    /// New account code.
+    pub code: String,
+    /// New account name.
+    pub name: String,
+}
+
 /// Parameters for `books.discard_draft`.
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]

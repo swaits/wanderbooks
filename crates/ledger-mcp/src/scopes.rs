@@ -56,7 +56,7 @@ const C: Needs = PostWhenConfirmed;
 const K: Needs = PostForApprovalRules;
 
 /// Every tool and what it needs (INVARIANT 1).
-pub const TABLE: [(&str, Needs); 140] = [
+pub const TABLE: [(&str, Needs); 141] = [
     ("books.handbook", R),
     ("books.start", R),
     // Settings are committed at once: the settings commit of the plan.
@@ -199,6 +199,7 @@ pub const TABLE: [(&str, Needs); 140] = [
     // P4: drafts (plan P4; a discard previews, then acts).
     ("books.list_drafts", R),
     ("books.set_draft_state", W),
+    ("books.set_draft_line_account", W),
     ("books.discard_draft", C),
     // P5
     ("books.journal_history", R),

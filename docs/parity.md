@@ -371,3 +371,12 @@ from `ledger_package::find_with_entries`. Open an entry to see its receipt.
 Back keeps the list expanded and restores the page’s scroll position.
 The account link and Ask assistant are unchanged
 (`ledger-gui` `ui::tests::a_grouped_attention_item_opens_each_entry`).
+
+## Drafts: in-place offset recategorization (2026-12-16)
+
+One new row (`partial` until Bookspec's `Step.recategorize` pin and a
+hand-verified golden land); no existing row moved, so the floor stands.
+
+| Area | Counterpart (a cross-check, not the spec) | Status | Notes |
+|---|---|---|---|
+| In-place draft line recategorization (`books.set_draft_line_account`; `Ledger::set_draft_line_account`; `Step.recategorize`) | Re-categorizing an unposted bank feed / draft line in QBO/Xero | partial | `entry.line_account_set` under journal feature `draft_line_account`; preserves entry id, amounts, sides, receipts, class, FX fields, draft state, and party tags; refuses stale `expected_account`, posted entries, closed periods, placeholder/control/unknown accounts, restricted entries, and inconsistent party shares; invalidates prior approvals and previews; tests in `ledger-core`, `ledger-store`, `ledger-gui`, and `ledger-cli` `tests/draft_line_account.rs` |

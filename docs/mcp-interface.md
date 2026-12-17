@@ -3114,6 +3114,17 @@ state and discard tools wait for the books' format upgrade).
   being worked on. A state is a note: no line or figure changes, and the
   receipt policy is still checked when the draft posts. Only a draft has
   one.
+- `books.set_draft_line_account { entry_id, line_index, expected_account,
+  new_account }` → `{ entry_id, line_index, previous_account_id,
+  previous_code, previous_name, account_id, code, name }`. Recategorizes
+  one line of an open draft in place (`entry.line_account_set`, journal
+  feature `draft_line_account`; requires `books:write` and `request_key`).
+  Preserves entry id, amounts, sides, receipts, class (project), FX
+  metadata, draft state, and party tags. Refuses stale `expected_account`,
+  no-op same-account edits, posted entries, closed periods, unknown,
+  placeholder, or control accounts, document-tagged/reversal/system
+  entries, and changes that make existing party shares inconsistent.
+  Invalidates prior approvals and posting/discard previews.
 - `books.discard_draft { entry_id, reason, confirmed?, preview? }` →
   `{ status: "preview" | "discarded", entry_id, description, total,
   holds_open?, preview }`. Throws away a draft that will never post; only a

@@ -729,6 +729,34 @@ pub fn draft_discarded_of(p: &Value) -> Result<(u64, String), StoreError> {
     Ok((u64_of(p, E, "id")?, str_of(p, E, "reason")?))
 }
 
+/// `entry.line_account_set {entry_id, line_index, from_account_id, account_id}`:
+/// recategorize one line of a draft entry in place.
+pub fn draft_line_account_set(
+    entry_id: u64,
+    line_index: usize,
+    from_account_id: u64,
+    account_id: u64,
+) -> Value {
+    json!({
+        "entry_id": entry_id,
+        "line_index": line_index as u64,
+        "from_account_id": from_account_id,
+        "account_id": account_id,
+    })
+}
+
+/// Read an `entry.line_account_set`:
+/// `(entry_id, line_index, from_account_id, account_id)`.
+pub fn draft_line_account_set_of(p: &Value) -> Result<(u64, usize, u64, u64), StoreError> {
+    const E: &str = "entry.line_account_set";
+    let entry_id = u64_of(p, E, "entry_id")?;
+    let line_index = usize::try_from(u64_of(p, E, "line_index")?)
+        .map_err(|_| StoreError::JournalCorrupt(format!("{E} line_index")))?;
+    let from_account_id = u64_of(p, E, "from_account_id")?;
+    let account_id = u64_of(p, E, "account_id")?;
+    Ok((entry_id, line_index, from_account_id, account_id))
+}
+
 // ---------------------------------------------------------------------------
 // Audits and attestations (plan P8, feature `audits`)
 // ---------------------------------------------------------------------------

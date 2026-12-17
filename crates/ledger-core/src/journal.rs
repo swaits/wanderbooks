@@ -182,6 +182,13 @@ impl JournalEntry {
         self.lines[index].class_id = class_id;
     }
 
+    /// Change a draft line's account in place, keeping its side, amount,
+    /// foreign-currency fields, and class tag intact. Only while drafted;
+    /// only via [`crate::Ledger::set_draft_line_account`].
+    pub(crate) fn set_line_account(&mut self, index: usize, account: AccountId) {
+        self.lines[index].account = account;
+    }
+
     /// Set the draft's state. Only while drafted; only via
     /// [`crate::Ledger::set_draft_state`].
     pub(crate) fn set_draft_state(&mut self, state: DraftState) {

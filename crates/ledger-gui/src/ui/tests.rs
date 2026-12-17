@@ -444,9 +444,30 @@ fn check_group(
             .enumerate()
             .filter(|(_, item)| item.target == Some(Route::Account(acct)))
             .collect();
+        // The ID-only payments also have a separate, non-expandable
+        // reminder. A link says nothing about how much was repaid.
+        let (missing, groups): (Vec<_>, Vec<_>) = groups
+            .into_iter()
+            .partition(|(_, item)| item.entries.is_empty());
+        assert_eq!(missing.len(), 1, "one amount review at {width}");
+        assert!(missing[0].1.title.contains("Confirm how much was repaid"));
+        let linked = if want.is_empty() {
+            "2 expenses are"
+        } else {
+            "1 expense is"
+        };
+        assert!(
+            missing[0].1.detail.starts_with(linked),
+            "{}",
+            missing[0].1.detail
+        );
         let count = usize::from(!want.is_empty());
         assert_eq!(groups.len(), count, "group count at {width}");
-        assert_eq!(books.attention.len(), others + count, "total at {width}");
+        assert_eq!(
+            books.attention.len(),
+            others + count + 1,
+            "total at {width}"
+        );
         let Some(&(i, group)) = groups.first() else {
             continue;
         };

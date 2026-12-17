@@ -1294,7 +1294,11 @@ impl ReimbursementReport {
             |a| a.review_credits,
             "unconfirmed owner credits",
         )?;
-        self.review_count = self.accounts.iter().map(|a| a.review_count).sum();
+        self.review_count = self
+            .expenses
+            .iter()
+            .filter(|r| r.review_reason.is_some())
+            .count();
         Ok(())
     }
 }

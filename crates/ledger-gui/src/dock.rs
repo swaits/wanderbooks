@@ -40,6 +40,10 @@
 //!      pty is dropped; no kill after a grace (its pty type has no child
 //!      handle). The reaping is a thread of the tab's, so the tab can say
 //!      when nothing of its agent is left.
+//!   9. An agent's last output is never lost to the viewer reading its
+//!      screen: the dock holds the terminal only with the PTY thread's
+//!      lease ([`Session::locked`]), so that thread's read of output
+//!      followed by the agent's hang-up always parses what it read.
 //! ```
 
 use alacritty_terminal::event::{Event as TermEvent, EventListener, WindowSize};
@@ -280,7 +284,48 @@ fn kill(pid: u32) {
 #[cfg(not(unix))]
 fn kill(_pid: u32) {}
 
+/// The terminal, held by its lease for as long as it is held (see
+/// [`Session::locked`]). The terminal is dropped before the lease, so the
+/// PTY thread is let in only once the terminal is free.
+struct Held<G, L> {
+    term: G,
+    _lease: L,
+}
+
+impl<G: std::ops::Deref<Target = Term<Proxy>>, L> std::ops::Deref for Held<G, L> {
+    type Target = Term<Proxy>;
+    fn deref(&self) -> &Term<Proxy> {
+        &self.term
+    }
+}
+
+impl<G: std::ops::DerefMut<Target = Term<Proxy>>, L> std::ops::DerefMut for Held<G, L> {
+    fn deref_mut(&mut self) -> &mut Term<Proxy> {
+        &mut self.term
+    }
+}
+
 impl Session {
+    /// Lock the terminal for the dock's own reading and writing of it.
+    ///
+    /// Take the PTY thread's lease before the lock and keep it until the
+    /// lock is let go. The PTY thread takes the lease first of all, then
+    /// only *tries* the lock for each read and, when it is held, reads on
+    /// without parsing; if the next read is the hang-up of an agent that
+    /// has just ended (`EIO` on Linux), alacritty_terminal 0.26 returns
+    /// that error with the bytes read so far unparsed, and the agent's
+    /// last output (its goodbye, or its error) is lost. Holding the lease
+    /// means the lock is never held while the PTY thread has the lease,
+    /// so its try never fails. Never call this with the terminal already
+    /// held on the same thread.
+    fn locked(&self) -> Held<impl std::ops::DerefMut<Target = Term<Proxy>>, impl Sized> {
+        let lease = self.term.lease();
+        let term = self.term.lock_unfair();
+        Held {
+            term,
+            _lease: lease,
+        }
+    }
     /// Run `program args` in `dir` with `env` added, on a terminal of `cells`;
     /// `wake` is called when there is something new to draw.
     pub fn spawn(
@@ -377,7 +422,7 @@ impl Session {
             cell_height: 1,
         };
         *self.size.lock().unwrap_or_else(|e| e.into_inner()) = window;
-        self.term.lock().resize(cells);
+        self.locked().resize(cells);
         let _ = self.to_pty.send(Msg::Resize(window));
     }
 
@@ -403,7 +448,7 @@ impl Session {
     /// The screen as text, a line each, trailing blanks cut (tests and
     /// accessibility).
     pub fn text(&self) -> String {
-        let term = self.term.lock();
+        let term = self.locked();
         let (rows, cols) = (term.screen_lines(), term.columns());
         let mut out = Vec::new();
         for line in 0..rows {
@@ -416,7 +461,7 @@ impl Session {
 
     /// The program's application-cursor and bracketed-paste modes.
     pub fn modes(&self) -> (bool, bool) {
-        let mode = *self.term.lock().mode();
+        let mode = *self.locked().mode();
         (
             mode.contains(TermMode::APP_CURSOR),
             mode.contains(TermMode::BRACKETED_PASTE),
@@ -426,7 +471,7 @@ impl Session {
     /// Send a key's bytes, the view back at the bottom first (typing
     /// scrolls back down, as a terminal does).
     pub fn type_key(&self, bytes: Vec<u8>) {
-        self.term.lock().scroll_display(Scroll::Bottom);
+        self.locked().scroll_display(Scroll::Bottom);
         self.write(bytes);
     }
 
@@ -446,7 +491,7 @@ impl Session {
     /// pastes, let the caller offer a copy instead of typing raw keystrokes.
     pub fn paste_prompt(&self, text: &str) -> bool {
         let bytes = prompt_paste_bytes(text);
-        let mut term = self.term.lock();
+        let mut term = self.locked();
         if bytes.is_empty() || self.exited() || !term.mode().contains(TermMode::BRACKETED_PASTE) {
             return false;
         }
@@ -457,14 +502,14 @@ impl Session {
 
     /// Start a selection at a cell of the screen (`line` from the top).
     pub fn select_from(&self, line: usize, col: usize) {
-        let mut term = self.term.lock();
+        let mut term = self.locked();
         let at = self.viewport_point(&term, line, col);
         term.selection = Some(Selection::new(SelectionType::Simple, at, Side::Left));
     }
 
     /// Stretch the selection to a cell of the screen.
     pub fn select_to(&self, line: usize, col: usize) {
-        let mut term = self.term.lock();
+        let mut term = self.locked();
         let at = self.viewport_point(&term, line, col);
         if let Some(sel) = term.selection.as_mut() {
             sel.update(at, Side::Right);
@@ -473,18 +518,18 @@ impl Session {
 
     /// Drop the selection.
     pub fn clear_selection(&self) {
-        self.term.lock().selection = None;
+        self.locked().selection = None;
     }
 
     /// The selected text, if any.
     pub fn selection_text(&self) -> Option<String> {
-        self.term.lock().selection_to_string()
+        self.locked().selection_to_string()
     }
 
     /// Scroll the view by `lines` (up is positive).
     pub fn scroll(&self, lines: i32) {
         if lines != 0 {
-            self.term.lock().scroll_display(Scroll::Delta(lines));
+            self.locked().scroll_display(Scroll::Delta(lines));
         }
     }
 
@@ -498,7 +543,7 @@ impl Session {
     /// look, the selection, and the cursor. Colors come from `fg` and `bg`
     /// (the theme's) and the 16-color table for `dark`.
     pub fn screen_cells(&self, dark: bool, fg: Rgb, bg: Rgb) -> Screen {
-        let term = self.term.lock();
+        let term = self.locked();
         let content = term.renderable_content();
         let offset = content.display_offset;
         let mut cells = Vec::new();
@@ -957,5 +1002,68 @@ mod tests {
             term_rgb(TermColor::Indexed(232), true, fg, bg, false),
             (Rgb { r: 8, g: 8, b: 8 }, 1.0)
         );
+    }
+
+    /// Output written just before the agent ends reaches the screen even
+    /// while the viewer holds the terminal (the screen being drawn) as the
+    /// agent writes and exits (INVARIANT 9). Without the lease, the PTY
+    /// thread's read took the output, found the terminal held, read again,
+    /// met the hang-up and dropped what it had read.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn last_output_survives_the_terminal_being_held_as_the_agent_ends() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let program = dir.path().join("bye");
+        std::fs::write(&program, "#!/bin/bash\necho ready-and-bye\nexit 0\n").unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let jobs = crate::jobs::Jobs::new();
+        let session = Session::spawn(
+            &program,
+            &[],
+            dir.path(),
+            &[("TERM".into(), "xterm-256color".into())],
+            Cells { cols: 80, rows: 24 },
+            Arc::new(|| {}),
+            &jobs.spawner(),
+        )
+        .unwrap();
+        let pid = libc::id_t::from(session.pid.unwrap());
+        {
+            // Held across the agent's write and its end: wait (without
+            // reaping it) until the child has ended.
+            let _held = session.locked();
+            let end = Instant::now() + Duration::from_secs(20);
+            loop {
+                // SAFETY: a zeroed siginfo_t is a valid out-parameter, and
+                // WNOWAIT leaves the child for the PTY thread to reap.
+                let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+                let got = unsafe {
+                    libc::waitid(
+                        libc::P_PID,
+                        pid,
+                        &mut info,
+                        libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
+                    )
+                };
+                // Already reaped (ECHILD) is as good as ended.
+                // SAFETY: waitid filled `info` in when it returned 0.
+                if got != 0 || unsafe { info.si_pid() } != 0 {
+                    break;
+                }
+                assert!(Instant::now() < end, "the agent never ended");
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        }
+        let end = Instant::now() + Duration::from_secs(20);
+        while !(session.exited() && session.text().contains("ready-and-bye")) {
+            assert!(
+                Instant::now() < end,
+                "the agent's last output was lost: exited={} screen={:?}",
+                session.exited(),
+                session.text().trim()
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
     }
 }

@@ -22,7 +22,9 @@
 //!      must hold together ([`Settings::check_whole`]), or none is made.
 //!   3. Replay takes any value of the right shape ([`shape`]): a check a
 //!      later version tightens never makes older books unreadable
-//!      (BS-entry-4).
+//!      (BS-entry-4). A journaled amount or share longer than a `Decimal`
+//!      holds keeps the rounded value it always replayed to; a new one is
+//!      refused ([`decimal`], BS-entry-7).
 //!   4. A setting never holds a full TIN, except the company's own EIN
 //!      (`company.ein`, decided 2026-10-16, D-5): nine digits standing
 //!      alone, bare or printed the way an SSN or EIN is (3-2-4 or 2-7,
@@ -730,6 +732,51 @@ pub fn decimal(s: &str) -> Option<Decimal> {
     Decimal::from_str_exact(&spelled(zeros))
         .or_else(|_| Decimal::from_str_exact(&spelled(kept)))
         .ok()
+}
+
+/// A decimal string already in the journal: [`decimal`], or for a number
+/// too long to be taken whole, the value every version before the exact
+/// reading gave it (rounded to the places a `Decimal` holds), so an old
+/// line replays to the same figure (BS-entry-4, WB-entry-1). The grammar is
+/// the same strict one. For replay only; intake uses [`decimal`].
+fn journaled_decimal(s: &str) -> Option<Decimal> {
+    decimal(s).or_else(|| {
+        let digits = s.strip_prefix('-').unwrap_or(s);
+        let (whole, frac) = digits.split_once('.').unwrap_or((digits, "0"));
+        let plain = [whole, frac]
+            .iter()
+            .all(|t| !t.is_empty() && t.bytes().all(|b| b.is_ascii_digit()));
+        plain.then(|| s.parse().ok()).flatten()
+    })
+}
+
+/// A journaled value of its key's [`shape`], as the settings hold it: each
+/// amount or share [`decimal`] can't take whole is respelled as the value
+/// [`journaled_decimal`] reads, so every reader gets that figure and none
+/// falls back to a default. Anything else is held as journaled. The journal
+/// line itself never changes.
+fn as_replayed(key: &Key, v: &Value) -> Value {
+    let respell = |v: &mut Value| {
+        if let Some(d) = v
+            .as_str()
+            .filter(|s| decimal(s).is_none())
+            .and_then(journaled_decimal)
+        {
+            *v = json!(d.to_string());
+        }
+    };
+    let mut v = v.clone();
+    match key.kind {
+        Kind::Amount => respell(&mut v),
+        Kind::Members => v
+            .as_array_mut()
+            .into_iter()
+            .flatten()
+            .filter_map(|m| m.get_mut("share"))
+            .for_each(respell),
+        _ => {}
+    }
+    v
 }
 
 /// Whether `text` holds a number that reads as a full TIN (INVARIANT 4):
@@ -1549,7 +1596,7 @@ pub fn shape(key: &Key, v: &Value) -> Result<(), String> {
         }
         Kind::Amount => {
             let s = want_str(name, v)?;
-            decimal(s)
+            journaled_decimal(s)
                 .map(|_| ())
                 .ok_or_else(|| format!("{name} {s:?} is not a decimal"))
         }
@@ -1738,7 +1785,7 @@ fn members_from_json(v: &Value) -> Result<Vec<Member>, String> {
                 name: s("name").ok_or_else(|| bad("name"))?,
                 share: s("share")
                     .as_deref()
-                    .and_then(decimal)
+                    .and_then(journaled_decimal)
                     .ok_or_else(|| bad("share"))?,
                 capital_account: s("capital_account").ok_or_else(|| bad("capital_account"))?,
                 distribution_account: s("distribution_account"),
@@ -2064,14 +2111,16 @@ impl Settings {
     /// checked and journaled): every key known and every value of its
     /// key's shape (INVARIANT 3), or nothing changes.
     pub fn apply(&mut self, changes: &[Change], source: &Source, seq: u64) -> Result<(), String> {
+        let mut read = Vec::new();
         for ch in changes {
             let k = key(&ch.key).ok_or_else(|| format!("unknown setting {:?}", ch.key))?;
             if let Some(v) = &ch.value {
                 shape(k, v)?;
             }
+            read.push((k.name, ch.value.as_ref().map(|v| as_replayed(k, v))));
         }
-        for ch in changes {
-            self.apply_one(&ch.key, ch.value.clone(), seq, source);
+        for (name, value) in read {
+            self.apply_one(name, value, seq, source);
         }
         self.last_seq = Some(seq);
         Ok(())

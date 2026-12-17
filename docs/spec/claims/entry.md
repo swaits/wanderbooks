@@ -115,6 +115,26 @@ past the cap, read off `LedgerError::DateOutOfRange` and
 `LedgerError::AmountOutOfRange`), run by `every_bookspec_example_holds` and
 `the_runner_reports_every_claimed_rule_green`.
 
+**Exact intake (BS-entry-7, refuse rather than round):** an amount is
+refused when taking it would lose a digit, before any rounding.
+`settings::decimal`, the one reading of a decimal string by the MCP tools
+and settings, takes -?digits[.digits] with the decimal type's exact reading (from_str_exact): a
+place past the 28th that is not zero, or a number past 96 bits, is `None`
+(the decimal parser alone rounded it, so 12.49999999999999999999999999999
+reached a line as 12.50); zeros written past the 28th place and leading
+zeros carry no digit and are dropped, and a fraction of up to 28 places
+keeps the zeros it was written with. The bank CSV reader
+(`ledger-import` `bank_csv`) reads the same way, accepts commas only as
+thousands groups (one to three digits, then groups of three: "-12,50" is
+refused, not -1250), and a sign in the separate money out or money in
+columns, which hold positive magnitudes, is refused (it was read as a flip
+of direction). A refused cell refuses the whole file. Checked:
+`ledger-import` `tests/exact_intake.rs` (an oracle-checked round trip over
+2,000 random decimal spellings and 2,000 random bank cells each run),
+`ledger-cli` `tests/exact_intake.rs` (`add_line` refusal with the journal
+unchanged, whole-file refusal with no draft, and 300 random decimals
+through the server).
+
 ### Product rules
 
 **WB-entry-1** Replay accepts every line an earlier version accepted.

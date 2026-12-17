@@ -7,7 +7,7 @@
 
 use super::{N, any_amount, any_side, wide};
 use crate::Side;
-use crate::kernel::{self, Amount};
+use crate::kernel;
 
 /// Most figures in each of the two runs `total_append` joins.
 const A: usize = 3;

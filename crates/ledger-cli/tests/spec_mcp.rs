@@ -1084,10 +1084,24 @@ fn happy_path(name: &str) -> Mcp {
         .as_u64()
         .unwrap();
     let up = m.upload(csv.as_bytes(), "bank.csv", "text/csv", "import");
+    let mut args = json!({"upload_id": up, "bank_account_code": "1000",
+        "default_offset_code": "6999", "source_attachment_id": source});
+    let plan = m.ok("books.preview_bank_csv", args.clone());
+    assert_eq!(plan["ready_to_import"], true);
+    args["preview_digest"] = plan["preview_digest"].clone();
+    let imported = m.ok("books.import_bank_csv", args);
+    let draft = &imported["imported"][0]["entry_id"];
+    let entry = m.ok("books.get_entry", json!({"entry_id":draft}));
+    let offset = entry["lines"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .position(|line| line["code"] == "6999")
+        .unwrap();
     m.ok(
-        "books.import_bank_csv",
-        json!({"upload_id": up, "bank_account_code": "1000", "default_offset_code": "6999",
-               "source_attachment_id": source}),
+        "books.set_draft_line_account",
+        json!({"entry_id":draft, "line_index":offset,
+        "expected_account":"6999", "new_account":"6010"}),
     );
     m.ok(
         "books.reconcile",

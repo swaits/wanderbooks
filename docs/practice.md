@@ -30,6 +30,31 @@ or make a bookkeeping change. An assistant with posting permission can
 post, so choose its permissions carefully. Switching tabs leaves existing
 connections unchanged.
 
+## Try a card preview without importing
+
+In the same practice company, ask your assistant to do the following.
+Replace the short name with the one in your practice tab.
+
+> Check that `books.start` shows my practice book `practice-20261216`.
+> Stop if it differs. In that book only, set up 2050 Sample Card as
+> a liability if needed. Make a CSV from the three lines below. Preview
+> it with `books.preview_bank_csv`, using `bank_account_code` 2050 and
+> `default_offset_code` 6000. Map Date, Merchant and USD. Keep Notes
+> visible. Purchases are positive in this file. Show which way each
+> row moves, the suggested categories, totals and any possible matches.
+> Stop after the preview. Do not import or post anything.
+
+```csv
+Date,Merchant,USD,Notes
+2026-01-12,Sample Software,29.00,Purchase
+2026-01-13,Sample Software,-29.00,Refund
+```
+
+Expect $29 out for the purchase, $29 in for the refund and $0 net.
+The assistant should use `positive_purchases: true`. Reversing both
+directions also gives $0 net, so check the two rows individually.
+The preview creates no transactions.
+
 ## How the guide stays separate
 
 The app makes new USD books with a short name like `practice-20261216`

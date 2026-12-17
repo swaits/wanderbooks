@@ -133,7 +133,15 @@ of direction). A refused cell refuses the whole file. Checked:
 2,000 random decimal spellings and 2,000 random bank cells each run),
 `ledger-cli` `tests/exact_intake.rs` (`add_line` refusal with the journal
 unchanged, whole-file refusal with no draft, and 300 random decimals
-through the server).
+through the server). Law 48 and the seven-path check in
+`docs/verification.md` cover the exact conversion. Both CSV layouts
+share `bank_csv::decimal_cell`. The clipboard reader also uses that
+grammar. Receipt annotations, asset aliases and allocation amounts
+(including expected amounts) use the MCP amount reader. Settings and
+configuration files share `parse_share`, including exact division of
+a percentage by 100. See `ledger-cli` tests `evidence`, `spec_assets`
+and `reimbursements`, `ledger-config` test `spec_config`, and
+`ledger-core` test `settings_units`.
 
 ### Product rules
 
@@ -171,6 +179,15 @@ replay pair); `ledger-store` `tests/store.rs`
 `tests/fixtures/old-books`, written by main 188c90ea, opens in the writer
 and the viewer and replays to exactly the figures main computed);
 `ledger-gui` `tests/old_books.rs`.
+
+`Settings::apply` keeps the figure an earlier reader used for a
+journaled threshold or member share. `as_replayed` and
+`journaled_decimal` isolate the old plain-decimal fallback. Template
+shares and approval thresholds use the same replay rule. New submissions
+must still be exact. The journal is never rewritten. Checked by
+`ledger-core` tests `settings_replay_decimals` and `conventions_units`
+and the open, snapshot, backup and restore cases in `ledger-store`
+`tests/settings.rs`.
 
 **WB-entry-2** The full-TIN rule (B-26) is one of these bounds: P3's
 detector finds a TIN across every Unicode space and dash and invisible

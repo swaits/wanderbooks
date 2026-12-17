@@ -115,24 +115,12 @@ fn group(d: Decimal) -> String {
 /// `$1,234.56` → `1234.56`, `(318.42)` and `−12.00` → `-318.42`, `-12.00`.
 /// Exact (the display never rounds). None when the text isn't an amount.
 pub fn plain(display: &str) -> Option<String> {
-    let t = display.trim();
-    let (neg, t) = match t.strip_prefix('(').and_then(|x| x.strip_suffix(')')) {
-        Some(inner) => (true, inner),
-        None => (false, t),
-    };
-    let (neg, t) = match t.strip_prefix('\u{2212}').or_else(|| t.strip_prefix('-')) {
-        Some(rest) => (!neg, rest),
-        None => (neg, t.strip_prefix('+').unwrap_or(t)),
-    };
-    let digits: String = t.chars().filter(|c| !matches!(c, '$' | ',')).collect();
-    let d: Decimal = digits.parse().ok()?;
-    if digits.is_empty() || !digits.chars().all(|c| c.is_ascii_digit() || c == '.') {
-        return None;
-    }
-    Some(if neg && !d.is_zero() {
-        format!("-{digits}")
+    let (negative, amount) =
+        ledger_import::bank_csv::decimal_cell(&display.replace('−', "-")).ok()?;
+    Some(if negative && !amount.is_zero() {
+        format!("-{amount}")
     } else {
-        digits
+        amount.to_string()
     })
 }
 
@@ -292,6 +280,14 @@ mod tests {
         assert_eq!(plain("1_000.00"), None);
         assert_eq!(plain("1e3"), None);
         assert_eq!(plain(""), None);
+        for bad in [
+            "-12,50",
+            "1$2.00",
+            "(-10)",
+            "1.00000000000000000000000000001",
+        ] {
+            assert_eq!(plain(bad), None, "{bad}");
+        }
     }
 
     /// pct_change: exact decimal percent to one place; no percent of a

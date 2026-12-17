@@ -21,11 +21,13 @@ fn s<'a>(p: &'a Value, k: &str) -> &'a str {
 }
 
 fn amount(p: &Value) -> String {
-    p.get("amount")
-        .and_then(|v| v.as_str())
-        .and_then(|a| a.parse().ok())
+    dollars(s(p, "amount"))
+}
+
+fn dollars(text: &str) -> String {
+    ledger_core::settings::decimal(text)
         .map(fmt::dollars)
-        .unwrap_or_default()
+        .unwrap_or_else(|| "amount unavailable".to_owned())
 }
 
 fn entry_text(b: &Books, id: u64) -> String {
@@ -68,7 +70,7 @@ fn tax_basis_text(b: &Books, asset_id: Option<u64>, p: &Value, legacy: bool) -> 
     let dec = |k: &str| -> Option<rust_decimal::Decimal> {
         p.get(k)
             .and_then(|v| v.as_str())
-            .and_then(|v| v.parse().ok())
+            .and_then(ledger_core::settings::decimal)
     };
     let rule = if legacy {
         ledger_core::BasisRule::parse_legacy(s(p, "rule"))
@@ -304,10 +306,7 @@ pub fn describe(b: &Books, line: &JournalLine) -> Option<Event> {
         }
         "statement.recorded" => {
             let account = p.get("account_id").and_then(|v| v.as_u64());
-            let closing = s(p, "closing_balance")
-                .parse()
-                .map(fmt::dollars)
-                .unwrap_or_default();
+            let closing = dollars(s(p, "closing_balance"));
             Some(Event {
                 icon: icon::FILE_TEXT,
                 text: format!(
@@ -332,10 +331,7 @@ pub fn describe(b: &Books, line: &JournalLine) -> Option<Event> {
         }),
         "reconciliation.completed" => {
             let account = p.get("account_id").and_then(|v| v.as_u64());
-            let balance = s(p, "statement_balance")
-                .parse()
-                .map(fmt::dollars)
-                .unwrap_or_default();
+            let balance = dollars(s(p, "statement_balance"));
             let lines = p
                 .get("cleared")
                 .and_then(|v| v.as_array())
@@ -552,6 +548,10 @@ pub fn describe(b: &Books, line: &JournalLine) -> Option<Event> {
                     entry_id.unwrap_or(0),
                     settles.join(", ")
                 )
+            };
+            let text = match p.get("as_of").and_then(Value::as_str) {
+                Some(day) => format!("{text} · checked as of {day}"),
+                None => text,
             };
             ev(icon::CHECK, text, entry_id.map(Route::Entry))
         }
@@ -1102,9 +1102,8 @@ pub fn describe(b: &Books, line: &JournalLine) -> Option<Event> {
                 p.get("proceeds")
                     .and_then(|v| v.get("amount"))
                     .and_then(|v| v.as_str())
-                    .and_then(|a| a.parse().ok())
-                    .map(fmt::dollars)
-                    .unwrap_or_default()
+                    .map(dollars)
+                    .unwrap_or_else(|| "amount unavailable".to_owned())
             ),
         ),
         "schedule.registered" => ev(
@@ -1188,10 +1187,7 @@ pub fn describe(b: &Books, line: &JournalLine) -> Option<Event> {
         ),
         "payroll.taxes_remitted" => ev(
             icon::BANK,
-            format!(
-                "Remitted payroll taxes ({})",
-                fmt::dollars(s(p, "total").parse().unwrap_or_default())
-            ),
+            format!("Remitted payroll taxes ({})", dollars(s(p, "total"))),
             entry_id.map(Route::Entry),
         ),
         "entry.no_party" => ev(
@@ -1346,9 +1342,9 @@ pub fn describe_any(b: &Books, line: &JournalLine) -> Event {
                 .get("amount")
                 .and_then(|a| a.get("amount").or(Some(a)))
                 .and_then(|v| v.as_str())
-                .and_then(|v| v.parse().ok())
+                .and_then(ledger_core::settings::decimal)
                 .map(fmt::money)
-                .unwrap_or_default();
+                .unwrap_or_else(|| "amount unavailable".to_owned());
             Event {
                 icon: icon::PLUS,
                 text: format!(
@@ -1428,6 +1424,16 @@ pub fn route_name(b: &Books, r: &Route) -> String {
 mod tests {
     use super::*;
     use crate::test_support::{Build, d};
+
+    #[test]
+    fn unreadable_money_is_not_shown_as_zero_or_rounded() {
+        for value in ["bad", "1.00000000000000000000000000001"] {
+            assert_eq!(
+                super::amount(&serde_json::json!({"amount":value})),
+                "amount unavailable"
+            );
+        }
+    }
 
     #[test]
     fn the_journal_names_a_posted_entry() {

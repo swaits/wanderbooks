@@ -978,6 +978,30 @@ has no rule of its own for the journal.
     - tests `crates/ledger-store/tests/calls.rs` (the frames, the replay of
       every prefix, the key table after a restart)
 
+### Exact input, draft correction and reimbursement
+
+48. **Conversion to integer currency units keeps the source value exactly
+    or refuses it.** `Bookspec.Input.convert_exact` and `read_exact` relate
+    a parsed coefficient and scale to the result. `split_direction` checks
+    a nonnegative magnitude with a separate direction. The digit reader
+    has regression examples, including underscores. The theorems start
+    from its interpretation. They cannot establish that a CSV adapter
+    chose the right columns or removed the right punctuation.
+    `just lean-model` compares the original strings in `CheckInput.lean`
+    with Rust's decimal reader and both bank readers for signed, outgoing
+    and incoming amounts. This exercises 2,063 strings across seven paths.
+    CSV adornments, negative zero in a split column and machine limits
+    have additional Rust tests in `ledger-import/tests/exact_intake.rs`.
+49. **Changing the account on a draft line preserves ids, dates, line
+    order, sides and amounts.** `Bookspec.Recategorization.same_lines`
+    and `same_net` check those projections. `Step.inv`, `Step.extends`
+    and `Step.frozen` cover the transition in reachable books. The
+    engine assigns unique ids. It also checks the expected account,
+    currency, party shares and entry origin, refuses a collapse to
+    zero movement and recomputes approval and preview fingerprints.
+    The store and wire tests in `tests/draft_line_account.rs` exercise
+    those checks, including restart and projection consistency.
+
 ## What the proofs found
 
 The engine already had 190+ tests, property tests, mutation testing,

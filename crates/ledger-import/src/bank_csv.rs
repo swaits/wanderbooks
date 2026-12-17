@@ -333,6 +333,17 @@ pub(crate) fn split(line: u64, out: &str, incoming: &str) -> Result<Decimal, Ban
 
 /// Preserve the written sign even for zero.
 fn parse_amount(s: &str) -> Result<(bool, Decimal), BankCsvError> {
+    let (neg, amount) = decimal_cell(s)?;
+    if amount.normalize().scale() > 2 {
+        return Err(BankCsvError::BadAmount(s.to_string()));
+    }
+    Ok((neg, amount))
+}
+
+/// Parse one displayed decimal exactly, returning its written minus sign
+/// and unsigned magnitude. Bank rows separately require whole cents.
+/// The clipboard can also carry a more precise displayed figure.
+pub fn decimal_cell(s: &str) -> Result<(bool, Decimal), BankCsvError> {
     let bad = || BankCsvError::BadAmount(s.to_string());
     let s = s.trim();
     // Parentheses mean negative: (123.45). Inside them, no sign.
@@ -373,10 +384,6 @@ fn parse_amount(s: &str) -> Result<(bool, Decimal), BankCsvError> {
         None => plain,
     };
     let amount = ledger_core::settings::decimal(&digits).ok_or_else(bad)?;
-    // Whole cents only: a bank moves no fraction of one.
-    if amount.normalize().scale() > 2 {
-        return Err(bad());
-    }
     Ok((neg, amount))
 }
 

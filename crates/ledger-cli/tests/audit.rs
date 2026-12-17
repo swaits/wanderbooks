@@ -438,3 +438,271 @@ fn audits_wait_for_the_upgrade() {
     let listed = answer_of(&w.call("books.attestations", json!({}))).unwrap();
     assert!(listed["attestations"].as_array().unwrap().is_empty());
 }
+
+/// Every file under `dir` with its bytes, sorted: what the books keep on
+/// disk, so a test that a call "filed nothing" says so of the files.
+fn files_under(dir: &std::path::Path) -> Vec<(std::path::PathBuf, Vec<u8>)> {
+    fn walk(dir: &std::path::Path, out: &mut Vec<(std::path::PathBuf, Vec<u8>)>) {
+        let Ok(read) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for e in read.map(|e| e.unwrap()) {
+            let path = e.path();
+            if path.is_dir() {
+                walk(&path, out);
+            } else {
+                out.push((path.clone(), std::fs::read(&path).unwrap()));
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(dir, &mut out);
+    out.sort();
+    out
+}
+
+/// The stored file of the first attachment, by its place on disk.
+fn a_blob(books: &Books) -> std::path::PathBuf {
+    files_under(&books.dir().join("blobs"))
+        .into_iter()
+        .next()
+        .expect("the books hold a stored file")
+        .0
+}
+
+/// `check_only` runs the programme over the books as they are now and
+/// answers with its findings: it files no workpaper, journals neither the
+/// run nor a call, moves no head, and answers the same findings the
+/// confirmed audit files.
+#[test]
+fn check_only_answers_fresh_findings_and_writes_nothing() {
+    let (books, mut w, _, _, _) = setup("p8-check-only");
+    let journal = books.journal_raw();
+    let files = files_under(&books.dir().join("blobs"));
+    let checked = answer_of(&w.call(
+        "books.audit",
+        json!({"scope": "full", "through": "2026-03-31", "check_only": true}),
+    ))
+    .unwrap();
+    assert_eq!(checked["status"], "checked", "{checked}");
+    assert_eq!(checked["through"], "2026-03-31");
+    assert!(checked["run"].is_null(), "no run is made: {checked}");
+    assert!(
+        checked["preview"].is_null(),
+        "nothing to confirm: {checked}"
+    );
+    assert!(
+        codes(&checked).contains(&"evidence_missing".to_string()),
+        "the bare 60.00 entry has no receipt: {checked}"
+    );
+    assert!(checked["summary"].as_str().unwrap().contains("failure"));
+    assert!(!checked["checks"].as_array().unwrap().is_empty());
+    assert_eq!(
+        books.journal_raw(),
+        journal,
+        "nothing is journaled: no run, no call frame"
+    );
+    assert_eq!(
+        files_under(&books.dir().join("blobs")),
+        files,
+        "no workpaper, no file of any kind is stored"
+    );
+    // It made nothing for the preview to find, and a later confirmed audit
+    // is the first run, whose findings are the ones the check gave.
+    let preview = answer_of(&w.call(
+        "books.audit",
+        json!({"scope": "full", "through": "2026-03-31"}),
+    ))
+    .unwrap();
+    assert_eq!(preview["status"], "preview", "{preview}");
+    assert_eq!(preview["head"], checked["head"]);
+    let first = audit(&mut w, "full", "2026-03-31");
+    assert_eq!(first["status"], "audited");
+    assert_eq!(first["run"]["id"], 1);
+    assert_eq!(first["findings"], checked["findings"]);
+    assert_eq!(first["head"], checked["head"]);
+    // With a run on file, the check still gives no run and files nothing
+    // more: asking it again is the same answer.
+    let journal = books.journal_raw();
+    let files = files_under(&books.dir().join("blobs"));
+    let again = answer_of(&w.call(
+        "books.audit",
+        json!({"scope": "full", "through": "2026-03-31", "check_only": true}),
+    ))
+    .unwrap();
+    assert_eq!(again["status"], "checked", "{again}");
+    assert!(again["run"].is_null());
+    assert_eq!(again["findings"], first["findings"]);
+    assert_eq!(books.journal_raw(), journal);
+    assert_eq!(files_under(&books.dir().join("blobs")), files);
+    let runs = answer_of(&w.call(
+        "books.audit",
+        json!({"scope": "full", "through": "2026-03-31"}),
+    ))
+    .unwrap();
+    assert_eq!(runs["status"], "already_run");
+    assert_eq!(runs["run"]["id"], 1, "no second run");
+}
+
+/// A run that stands is never the answer: damage that leaves the head
+/// where it was shows in a check, while the confirmed audit still returns
+/// the cached run.
+#[test]
+fn check_only_never_returns_a_stored_run() {
+    let (books, mut w, _, _, _) = setup("p8-check-only-stale");
+    let first = audit(&mut w, "full", "2026-03-31");
+    assert!(
+        !codes(&first).contains(&"blob_damaged".to_string()),
+        "{first}"
+    );
+    std::fs::write(a_blob(&books), b"tampered after the audit").unwrap();
+    let cached = audit(&mut w, "full", "2026-03-31");
+    assert_eq!(cached["status"], "already_run");
+    assert!(!codes(&cached).contains(&"blob_damaged".to_string()));
+    let journal = books.journal_raw();
+    let checked = answer_of(&w.call(
+        "books.audit",
+        json!({"scope": "full", "through": "2026-03-31", "check_only": true}),
+    ))
+    .unwrap();
+    assert_eq!(checked["status"], "checked", "{checked}");
+    assert!(checked["run"].is_null());
+    assert!(
+        codes(&checked).contains(&"blob_damaged".to_string()),
+        "the damage is found now: {checked}"
+    );
+    assert_eq!(books.journal_raw(), journal);
+    // A change since moves the head the check reports.
+    let extra = post(&mut w, "2026-03-09", "Stamps", "10.00");
+    confirm_post(&mut w, extra);
+    let later = answer_of(&w.call(
+        "books.audit",
+        json!({"scope": "full", "through": "2026-03-31", "check_only": true}),
+    ))
+    .unwrap();
+    assert!(later["head"].as_u64() > checked["head"].as_u64(), "{later}");
+    assert_eq!(later["status"], "checked");
+}
+
+/// A stored file that exists and cannot be read is a finding, not a pass.
+#[test]
+fn check_only_does_not_pass_an_unreadable_stored_file() {
+    let (books, mut w, _, _, _) = setup("p8-check-only-unreadable");
+    let blob = a_blob(&books);
+    std::fs::remove_file(&blob).unwrap();
+    // A directory where the file was: it exists, and no read of it works.
+    std::fs::create_dir(&blob).unwrap();
+    let checked = answer_of(&w.call(
+        "books.audit",
+        json!({"scope": "full", "through": "2026-03-31", "check_only": true}),
+    ))
+    .unwrap();
+    let found: Vec<&Value> = checked["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|f| f["code"] == "blob_damaged")
+        .collect();
+    assert_eq!(found.len(), 1, "{checked}");
+    assert!(
+        found[0]["message"]
+            .as_str()
+            .unwrap()
+            .contains("can't be read"),
+        "{checked}"
+    );
+    assert!(
+        !checked["summary"]
+            .as_str()
+            .unwrap()
+            .starts_with("0 failure"),
+        "{checked}"
+    );
+}
+
+/// Misuse is refused before anything is read or written: a check does not
+/// take the confirmation or the preview of a run, and its scope is still
+/// one of the four.
+#[test]
+fn check_only_refuses_what_contradicts_it() {
+    let (books, mut w, _, _, _) = setup("p8-check-only-misuse");
+    let journal = books.journal_raw();
+    let files = files_under(&books.dir().join("blobs"));
+    let preview = answer_of(&w.call(
+        "books.audit",
+        json!({"scope": "full", "through": "2026-03-31"}),
+    ))
+    .unwrap();
+    let digest = preview["preview"].as_str().unwrap().to_string();
+    for (what, args) in [
+        (
+            "confirmed",
+            json!({"scope": "full", "through": "2026-03-31", "check_only": true,
+                   "confirmed": true}),
+        ),
+        (
+            "preview",
+            json!({"scope": "full", "through": "2026-03-31", "check_only": true,
+                   "preview": digest}),
+        ),
+        (
+            "both",
+            json!({"scope": "full", "through": "2026-03-31", "check_only": true,
+                   "confirmed": true, "preview": digest}),
+        ),
+    ] {
+        let e = answer_of(&w.call_raw("books.audit", args)).unwrap_err();
+        assert!(e.contains("check_only"), "{what}: {e}");
+        assert!(
+            e.contains("confirmed") || e.contains("preview"),
+            "{what}: {e}"
+        );
+    }
+    let bad = answer_of(&w.call(
+        "books.audit",
+        json!({"scope": "weekly", "check_only": true}),
+    ))
+    .unwrap_err();
+    assert!(bad.contains("bad scope"), "{bad}");
+    assert_eq!(books.journal_raw(), journal, "a refusal journals nothing");
+    assert_eq!(files_under(&books.dir().join("blobs")), files);
+    // check_only: false is the ordinary audit.
+    let plain = answer_of(&w.call(
+        "books.audit",
+        json!({"scope": "full", "through": "2026-03-31", "check_only": false}),
+    ))
+    .unwrap();
+    assert_eq!(plain["status"], "preview", "{plain}");
+}
+
+/// Books that have not declared `audits` can still be checked: nothing is
+/// filed, so nothing waits on the upgrade, and the books are left as they
+/// were.
+#[test]
+fn check_only_works_on_books_waiting_for_the_upgrade() {
+    let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../ledger-store/tests/fixtures/old-books/p8_before");
+    let only = tempfile::tempdir().unwrap();
+    std::fs::copy(src.join("journal.jsonl"), only.path().join("journal.jsonl")).unwrap();
+    common::copy_private(&src.join("blobs"), &only.path().join("blobs"));
+    let books = Books::placed("p8-check-only-legacy", only.path());
+    let mut w = books.session("p8");
+    let journal = books.journal_raw();
+    let files = files_under(&books.dir().join("blobs"));
+    let checked = answer_of(&w.call(
+        "books.audit",
+        json!({"scope": "full", "through": "2026-02-28", "check_only": true}),
+    ))
+    .unwrap();
+    assert_eq!(checked["status"], "checked", "{checked}");
+    assert!(checked["run"].is_null());
+    assert_eq!(books.journal_raw(), journal, "no format upgrade, no line");
+    assert_eq!(files_under(&books.dir().join("blobs")), files);
+    // The run is still refused until the upgrade.
+    let e = answer_of(&w.call(
+        "books.audit",
+        json!({"scope": "full", "through": "2026-02-28", "confirmed": true}),
+    ))
+    .unwrap_err();
+    assert!(e.starts_with("format_upgrade_pending"), "{e}");
+}

@@ -372,6 +372,31 @@ fn the_store_refuses_text_that_looks_like_a_tax_id_and_journals_nothing() {
     s.verify().unwrap();
 }
 
+/// A stored file that is on disk and cannot be read is not known to be
+/// whole: it is found damaged, never passed (the read's error was once
+/// dropped, and only a SHA-256 mismatch was reported).
+#[test]
+fn integrity_does_not_pass_an_unreadable_stored_file() {
+    let dir = test_dir("unreadable-blob");
+    let (mut s, fx) = books(&dir, None);
+    let (_, sha, _) = s
+        .attach_receipt(Some(fx.entry), "r.txt", "text/plain", b"paper 40.00", None)
+        .unwrap();
+    assert_eq!(s.integrity_findings(), vec![]);
+    let head = s.head();
+    let path = walk(&dir.join("blobs"), &sha).expect("the blob file");
+    std::fs::remove_file(&path).unwrap();
+    // A directory in the file's place: it exists, and a read of it fails.
+    std::fs::create_dir(&path).unwrap();
+    let found = s.integrity_findings();
+    let f = found
+        .iter()
+        .find(|f| f.code == "blob_damaged")
+        .unwrap_or_else(|| panic!("an unreadable file passed: {found:?}"));
+    assert!(f.message.contains("can't be read"), "{}", f.message);
+    assert_eq!(s.head(), head, "reads only");
+}
+
 /// The integrity table: each code seeded alone.
 #[test]
 fn integrity_detects_each_seeded_defect() {

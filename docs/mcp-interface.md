@@ -3183,8 +3183,8 @@ finds; the attestations stand behind it; the CPA package waits for both
 and the attestations wait for the books' format upgrade, refused with
 `format_upgrade_pending` until then).
 
-- `books.audit { scope, through?, confirmed?, preview? }` → `{ status:
-  "preview" | "audited" | "already_run", preview, head, checks: [{ code,
+- `books.audit { scope, through?, confirmed?, preview?, check_only? }` → `{ status:
+  "preview" | "audited" | "already_run" | "checked", preview, through?, head, checks: [{ code,
   severity, predicate }], run?: { id, through, through_seq, scope,
   program_version, tb_hash, findings_sha256, workpaper_attachment,
   workpaper_pdf, at_current_head }, findings: [{ severity, code, subject,
@@ -3193,7 +3193,17 @@ and the attestations wait for the books' format upgrade, refused with
   checks and changes nothing; with `confirmed` and the `preview` digest it
   runs them, files the workpaper as two documents (category `workpaper`:
   JSON, and a PDF whose bytes depend only on the findings) and journals
-  `audit.run`. The checks are the statements (trial balance, the
+  `audit.run`. With `check_only: true` the same programme runs now over
+  the books as they stand and the findings are answered (`status:
+  "checked"`, `through`, `head`, no `run`, no `preview`), changing
+  nothing: no run, workpaper, document, journal line (not even a call
+  frame: it has no `confirmed`, so it is not a write call), repair or
+  feature declaration, so it also works on books that have not declared
+  `audits`. It never answers from a stored run, so it sees damage that
+  leaves the head where it was. It is refused with `confirmed` or
+  `preview` (a check is not a run; attestations rest only on a run). A
+  stored file that is on disk but cannot be read is a `blob_damaged`
+  finding, not a pass. The checks are the statements (trial balance, the
   accounting equation, the profit and loss against equity, the cash flow's
   footing), the A/R and A/P control accounts, closes, schedules and
   depreciation, the asset register, each posted entry against the receipt

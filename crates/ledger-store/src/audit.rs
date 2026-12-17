@@ -475,16 +475,32 @@ impl Store {
                 format!("the journal does not verify: {e}"),
             )),
         }
-        let shas = |sql: &str| -> Vec<String> {
-            self.conn
-                .prepare(sql)
-                .and_then(|mut s| {
-                    s.query_map([], |r| r.get::<_, String>(0))?
-                        .collect::<Result<Vec<_>, _>>()
-                })
-                .unwrap_or_default()
+        // A read of the books' own tables that fails is a finding, never an
+        // empty list: a check that could not look has not passed.
+        let unread = |what: &str, e: &dyn std::fmt::Display| {
+            found(
+                "projection_differs",
+                Subject::Books,
+                format!("the books' database can't be read for {what}: {e}"),
+            )
         };
-        let mut blobs = shas("SELECT sha256 FROM blobs ORDER BY sha256");
+        let shas = |sql: &str, what: &str, out: &mut Vec<Finding>| -> Vec<String> {
+            match self.conn.prepare(sql).and_then(|mut s| {
+                s.query_map([], |r| r.get::<_, String>(0))?
+                    .collect::<Result<Vec<_>, _>>()
+            }) {
+                Ok(v) => v,
+                Err(e) => {
+                    out.push(unread(what, &e));
+                    Vec::new()
+                }
+            }
+        };
+        let mut blobs = shas(
+            "SELECT sha256 FROM blobs ORDER BY sha256",
+            "the stored files",
+            &mut out,
+        );
         blobs.dedup();
         for sha in blobs {
             if !self.blobs.exists(&sha) {
@@ -493,12 +509,22 @@ impl Store {
                     Subject::Named(sha.chars().take(12).collect()),
                     format!("the stored file {sha} is not on disk"),
                 ));
-            } else if let Err(StoreError::CorruptBlob(_)) = self.blobs.get(&sha) {
-                out.push(found(
-                    "blob_damaged",
-                    Subject::Named(sha.chars().take(12).collect()),
-                    format!("the stored file {sha} does not match its SHA-256"),
-                ));
+            } else {
+                match self.blobs.get(&sha) {
+                    Ok(_) => {}
+                    Err(StoreError::CorruptBlob(_)) => out.push(found(
+                        "blob_damaged",
+                        Subject::Named(sha.chars().take(12).collect()),
+                        format!("the stored file {sha} does not match its SHA-256"),
+                    )),
+                    // On disk and unreadable (permissions, a device error):
+                    // not known to be whole, so not passed.
+                    Err(e) => out.push(found(
+                        "blob_damaged",
+                        Subject::Named(sha.chars().take(12).collect()),
+                        format!("the stored file {sha} can't be read, so it is not known to match its SHA-256: {e}"),
+                    )),
+                }
             }
         }
         if let Err(e) = crate::access::read(&self.data_dir) {
@@ -510,6 +536,8 @@ impl Store {
         }
         for sha in shas(
             "SELECT DISTINCT text_sha256 FROM extractions WHERE text_sha256 IS NOT NULL ORDER BY text_sha256",
+            "the extracted texts",
+            &mut out,
         ) {
             if !self.blobs.exists(&sha) {
                 out.push(found(
@@ -519,7 +547,7 @@ impl Store {
                 ));
             }
         }
-        let dups: Vec<(String, String)> = self
+        let dups: Vec<(String, String)> = match self
             .conn
             .prepare(
                 "SELECT blob_sha, GROUP_CONCAT(id) FROM
@@ -529,8 +557,13 @@ impl Store {
             .and_then(|mut s| {
                 s.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
                     .collect::<Result<Vec<_>, _>>()
-            })
-            .unwrap_or_default();
+            }) {
+            Ok(v) => v,
+            Err(e) => {
+                out.push(unread("the attachments", &e));
+                Vec::new()
+            }
+        };
         for (sha, ids) in dups {
             out.push(found(
                 "duplicate_blob",
@@ -548,7 +581,7 @@ impl Store {
     /// and the journal is never rewritten; the audit says where each one
     /// is, by line and field, and never what the number is.
     fn tax_id_findings(&self) -> Vec<Finding> {
-        let rows: Vec<(u64, String, String)> = self
+        let rows: Vec<(u64, String, String)> = match self
             .conn
             .prepare("SELECT seq, type, payload FROM events ORDER BY seq")
             .and_then(|mut s| {
@@ -556,8 +589,16 @@ impl Store {
                     Ok((r.get::<_, i64>(0)? as u64, r.get(1)?, r.get(2)?))
                 })?
                 .collect::<Result<Vec<_>, _>>()
-            })
-            .unwrap_or_default();
+            }) {
+            Ok(v) => v,
+            Err(e) => {
+                return vec![found(
+                    "projection_differs",
+                    Subject::Books,
+                    format!("the books' database can't be read for the journal's lines: {e}"),
+                )];
+            }
+        };
         let mut out = Vec::new();
         for (seq, kind, payload) in rows {
             let Ok(v) = serde_json::from_str::<Value>(&payload) else {

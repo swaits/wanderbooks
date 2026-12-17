@@ -5942,6 +5942,13 @@ pub struct AuditParams {
     /// (stale_preview).
     #[serde(default)]
     pub preview: Option<String>,
+    /// True: run the checks now over the books as they stand and answer
+    /// with the findings (status "checked"), changing nothing: no run, no
+    /// workpaper, no journal line, no repair, and never a stored run in
+    /// place of a fresh look. A check is not a run: attestations rest only
+    /// on a run. Not with `confirmed` or `preview`.
+    #[serde(default)]
+    pub check_only: Option<bool>,
 }
 
 /// One check the audit runs.
@@ -5999,14 +6006,18 @@ pub struct AuditRunOut {
 /// Result of `books.audit`.
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct AuditOut {
-    /// "preview", "audited" or "already_run" (the same books, day, scope
+    /// "preview", "audited", "already_run" (the same books, day, scope
     /// and programme were audited before: that run is returned and
-    /// nothing is journaled).
+    /// nothing is journaled) or "checked" (check_only: fresh findings,
+    /// nothing filed or journaled).
     pub status: String,
     /// The digest of what this shows: pass it back as `preview` with
-    /// confirmed=true.
+    /// confirmed=true. None for a check_only answer.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preview: Option<String>,
+    /// The day a check_only answer was taken through.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub through: Option<String>,
     /// The books' figure head the audit rests on.
     pub head: u64,
     /// The checks it runs (a preview lists them; so does a run).

@@ -363,6 +363,10 @@ impl BooksServer {
     ///   2. Idempotent on the figure head, day, scope and programme.
     ///   3. The workpaper is JSON and PDF, filed as documents (category
     ///      workpaper), the PDF with deterministic bytes.
+    ///   4. `check_only` is a third thing: the checks run now, the
+    ///      findings answered, and nothing changes (no run, workpaper,
+    ///      journal line or repair); never a stored run; refused with
+    ///      `confirmed` or `preview`.
     /// SCENARIOS:
     ///   1. IF the books haven't declared audits: the run is refused with
     ///      format_upgrade_pending; the preview still lists the checks.
@@ -372,7 +376,7 @@ impl BooksServer {
     #[tool(
         name = "books.audit",
         title = "Audit the books",
-        description = "Audit the books through a day (through, default today) at a scope: month, annual, cpa_handoff (the year, for the CPA package) or full. It checks the statements, the A/R and A/P control accounts, closes, schedules, assets, each posted entry against the receipt policy, open drafts, tax categories, 1099 decisions and settings, then the journal, stored files, access log and backups. Without confirmed, a preview of the checks, changing nothing. With confirmed and the preview, it files the workpaper (books.workpaper) and journals the run; the same books, day and scope give the run that exists. Attestations rest on a run only while no entry, document, close, settings or role change follows it",
+        description = "Audit the books through a day (through, default today) at a scope: month, annual, cpa_handoff (the year, for the CPA package) or full. It checks the statements, the A/R and A/P control accounts, closes, schedules, assets, each posted entry against the receipt policy, open drafts, tax categories, 1099 decisions and settings, then the journal, stored files, access log and backups. Without confirmed, a preview of the checks, changing nothing. With check_only=true, the checks run now and the findings are answered (status checked), changing nothing: no run, no workpaper, no journal line, no repair, never a stored run, and nothing an attestation can rest on; not with confirmed or preview. With confirmed and the preview, it files the workpaper (books.workpaper) and journals the run; the same books, day and scope give the run that exists. Attestations rest on a run only while no entry, document, close, settings or role change follows it",
         annotations(
             read_only_hint = false,
             destructive_hint = false,
@@ -389,6 +393,32 @@ impl BooksServer {
         })?;
         let through = self.as_of(p.through.as_deref())?;
         let confirmed = p.confirmed.unwrap_or(false);
+        if p.check_only == Some(true) {
+            if confirmed || p.preview.is_some() {
+                return Err(
+                    "check_only looks at the books and files nothing: it takes neither confirmed nor a preview. Leave them out for a check, or leave check_only out to run and file the audit"
+                        .into(),
+                );
+            }
+            // Reads only (`audit_findings`): no feature is declared, no
+            // run is looked up or made, no file is stored, and the call is
+            // not a write call (it has no `confirmed`), so it writes no
+            // call frame either.
+            let store = self.lock()?;
+            let head = store.figure_head().map_err(err)?;
+            let (findings, _) = self.audit_findings(&store, through)?;
+            let summary = summary(&findings);
+            return Ok(Json(AuditOut {
+                status: "checked".into(),
+                preview: None,
+                through: Some(through.to_string()),
+                head,
+                checks: checks(),
+                run: None,
+                findings: findings.iter().map(finding_out).collect(),
+                summary: Some(summary),
+            }));
+        }
         let mut store = self.lock()?;
         let head = store.figure_head().map_err(err)?;
         let digest = self.preview_of(&store, "books.audit", confirmed, p.preview.as_deref())?;
@@ -397,6 +427,7 @@ impl BooksServer {
             return Ok(Json(AuditOut {
                 status: "already_run".into(),
                 preview: Some(digest),
+                through: None,
                 head,
                 checks: checks(),
                 summary: Some(summary_of(&findings)),
@@ -408,6 +439,7 @@ impl BooksServer {
             return Ok(Json(AuditOut {
                 status: "preview".into(),
                 preview: Some(digest),
+                through: None,
                 head,
                 checks: checks(),
                 run: None,
@@ -519,6 +551,7 @@ impl BooksServer {
         Ok(Json(AuditOut {
             status: "audited".into(),
             preview: Some(digest),
+            through: None,
             head,
             checks: check_rows,
             summary: Some(summary),

@@ -599,3 +599,221 @@ fn check_late_member(shared: bool) {
     check(&mut s);
     s.verify().unwrap();
 }
+
+mod payer_history {
+    use super::*;
+    use ledger_core::{PartyId, PartyShare, Role, Share};
+    enum Creditors {
+        NoneYet,
+        Alice,
+        AliceWithoutMemberRole,
+        Shared,
+    }
+
+    // Every case starts from the same $100 purchase and independently
+    // checks the report, the write decision and journal replay.
+    fn check(
+        initial: Creditors,
+        change: impl FnOnce(&mut Store, EntryId, AccountId, PartyId, PartyId),
+        confirmed: bool,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let book = dir.path().join("payer");
+        let mut s = Store::create(&book, Currency::USD).unwrap();
+        let day = d(2026, 2, 1);
+        let due = s
+            .add_account("2180", "Advances", AccountType::Liability, None, false)
+            .unwrap();
+        let expense = s
+            .add_account("6100", "Supplies", AccountType::Expense, None, false)
+            .unwrap();
+        let cash = s
+            .add_account("1000", "Checking", AccountType::Asset, None, false)
+            .unwrap();
+        let alice = s.add_party("Alice", &[Role::Member]).unwrap();
+        let bob = s.add_party("Bob", &[Role::Member]).unwrap();
+        if matches!(initial, Creditors::AliceWithoutMemberRole) {
+            s.set_party_role(alice, Role::Member, false).unwrap();
+        }
+        if !matches!(initial, Creditors::NoneYet) {
+            s.set_party_creditor(alice, due, true).unwrap();
+        }
+        if matches!(initial, Creditors::Shared) {
+            s.set_party_creditor(bob, due, true).unwrap();
+        }
+        let purchase = post(
+            &mut s,
+            day,
+            "Books",
+            &[(expense, Side::Debit, "100"), (due, Side::Credit, "100")],
+        );
+        change(&mut s, purchase, due, alice, bob);
+        let payment = post(
+            &mut s,
+            day,
+            "Paid Bob",
+            &[(due, Side::Debit, "100"), (cash, Side::Credit, "100")],
+        );
+        s.set_entry_party(payment, Some(bob)).unwrap();
+        let report = |s: &Store| s.ledger().reimbursements_report(day, &[]).unwrap();
+        let expected = report(&s);
+        assert_eq!(
+            expected.outstanding,
+            if confirmed { dec("100") } else { Decimal::ZERO }
+        );
+        assert_eq!(
+            expected.review_credits,
+            if confirmed { Decimal::ZERO } else { dec("100") }
+        );
+        assert_eq!(
+            expected.expenses[0].payer.known_party_id(),
+            confirmed.then_some(bob)
+        );
+        assert_eq!(expected.payments[0].payer.known_party_id(), Some(bob));
+        let link = |s: &mut Store| {
+            s.set_entry_reimbursement_allocations(
+                payment,
+                &[alloc(purchase, due, "100")],
+                day,
+                &Default::default(),
+            )
+        };
+        let bytes = journal_bytes(&book);
+        if !confirmed {
+            assert!(link(&mut s).is_err());
+        }
+        drop(s);
+        let mut s = Store::open(&book).unwrap();
+        assert_eq!(report(&s), expected);
+        if confirmed {
+            link(&mut s).unwrap();
+            let paid = report(&s);
+            assert_eq!(paid.known_paid, dec("100"));
+            assert_eq!(paid.outstanding, Decimal::ZERO);
+            drop(s);
+            s = Store::open(&book).unwrap();
+            assert_eq!(report(&s), paid);
+        } else {
+            assert!(link(&mut s).is_err());
+            assert_eq!(journal_bytes(&book), bytes);
+        }
+        s.verify().unwrap();
+    }
+
+    #[test]
+    fn two_tags_do_not_become_one_when_a_member_leaves() {
+        check(
+            Creditors::Shared,
+            |s, e, a, x, y| {
+                s.set_entry_parties(e, &[PartyShare::whole(x), PartyShare::whole(y)])
+                    .unwrap();
+                s.set_party_role(x, Role::Member, false).unwrap();
+                s.set_party_creditor(x, a, false).unwrap();
+            },
+            false,
+        );
+    }
+
+    #[test]
+    fn removing_a_role_cannot_turn_a_forty_dollar_share_into_one_hundred() {
+        check(
+            Creditors::Shared,
+            |s, e, _, x, y| {
+                s.set_entry_parties(
+                    e,
+                    &[
+                        PartyShare {
+                            party: x,
+                            share: Share::Amount(dec("60")),
+                        },
+                        PartyShare {
+                            party: y,
+                            share: Share::Amount(dec("40")),
+                        },
+                    ],
+                )
+                .unwrap();
+                s.set_party_role(x, Role::Member, false).unwrap();
+            },
+            false,
+        );
+    }
+
+    #[test]
+    fn tagged_before_the_first_creditor_then_the_member_exits() {
+        check(
+            Creditors::NoneYet,
+            |s, e, a, x, y| {
+                s.set_entry_party(e, Some(x)).unwrap();
+                s.set_party_role(x, Role::Member, false).unwrap();
+                s.set_party_creditor(y, a, true).unwrap();
+            },
+            false,
+        );
+    }
+
+    #[test]
+    fn a_creditor_without_a_member_role_is_still_evidence() {
+        check(
+            Creditors::AliceWithoutMemberRole,
+            |s, _, a, x, y| {
+                s.set_party_creditor(x, a, false).unwrap();
+                s.set_party_creditor(y, a, true).unwrap();
+            },
+            false,
+        );
+    }
+
+    #[test]
+    fn adding_creditors_one_at_a_time_does_not_override_the_named_payer() {
+        check(
+            Creditors::NoneYet,
+            |s, e, a, x, y| {
+                s.set_party_creditor(x, a, true).unwrap();
+                s.set_party_creditor(y, a, true).unwrap();
+                s.set_entry_party(e, Some(y)).unwrap();
+            },
+            true,
+        );
+    }
+
+    #[test]
+    fn the_corrected_explicit_tag_identifies_the_payer() {
+        check(
+            Creditors::Shared,
+            |s, e, _, x, y| {
+                s.set_entry_party(e, Some(x)).unwrap();
+                s.set_entry_party(e, Some(y)).unwrap();
+            },
+            true,
+        );
+    }
+
+    #[test]
+    fn a_cleared_tag_does_not_decide_a_shared_purchase() {
+        check(
+            Creditors::Shared,
+            |s, e, a, x, y| {
+                s.set_entry_party(e, Some(y)).unwrap();
+                s.set_entry_party(e, None).unwrap();
+                s.set_party_creditor(x, a, false).unwrap();
+            },
+            false,
+        );
+    }
+
+    #[test]
+    fn a_former_vendor_tag_cannot_transfer_an_old_purchase_on_promotion() {
+        check(
+            Creditors::Alice,
+            |s, e, a, x, y| {
+                s.set_party_role(y, Role::Member, false).unwrap();
+                s.set_entry_party(e, Some(y)).unwrap();
+                s.set_party_creditor(x, a, false).unwrap();
+                s.set_party_creditor(y, a, true).unwrap();
+                s.set_party_role(y, Role::Member, true).unwrap();
+            },
+            false,
+        );
+    }
+}

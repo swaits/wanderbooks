@@ -1014,7 +1014,13 @@ has no rule of its own for the journal.
     `CheckAllocations.lean` against the live Rust command and report,
     including refusals, another expense, a competing payment and reversals.
     The report's choice of entries, creditors, dates and legacy links
-    belongs to Rust. The `record` step alone says only that writing
+    belongs to Rust. `directory_changes_cannot_transfer_a_claim_without_a_new_tag`
+    exercises 98,304 transitions on a shared account. It checks the four
+    possible sets of named members against every sequence of six edits to
+    two member roles and two creditor links. The store tests reproduce
+    post-then-tag, split shares, corrections, exits and reopen. These checks
+    test how the software treats a record. They cannot identify the person
+    who actually paid. The `record` step alone says only that writing
     allocation evidence moves no ledger balance.
 
 | Kani harness | Bookspec law | Decimal bridge |
@@ -1374,8 +1380,9 @@ Lean carrying any weights.
 
 ```sh
 mise install   # once: Kani, Lean, and the rest, pinned in mise.toml
-just prove       # 87 Kani harnesses and Lean
-just prove-slow  # the other 10: the justfile's kani_slow
+just prove-list  # print the current harness lists without running them
+just prove       # the fast Kani set and the pinned Lean audit
+just prove-slow  # the justfile's kani_slow
 just prove-all   # both
 ```
 
@@ -1386,9 +1393,10 @@ parallel (`-j $(nproc)`), each harness under a 15-minute cap
 and builds bookspec's Lean proofs (seconds; the git dependency is pinned in
 `verify/lean/lakefile.toml` and its manifest); and fails if any theorem
 depends on anything beyond Lean's standard axioms (`propext`,
-`Quot.sound`, `Classical.choice`). It audits all 188 theorems: the 155
-headline theorems and the 33 named laws in `Laws.lean` that cite them. In
-particular, `sorryAx` fails it. `just prove-slow`
+`Quot.sound`, `Classical.choice`). The audit uses the pinned package's
+`lean/Audit.lean` and reports the theorem count. The December 2026 run
+at Bookspec `b808e583f` checked 271 theorems and 98 fast and 10 slow
+Kani harnesses. An occurrence of `sorryAx` fails the audit. `just prove-slow`
 runs the slow harnesses, `$(nproc)` at a time, each under its own
 30-minute timeout. Both fail if a harness they ask for isn't verified (the
 count is checked), if any cover is unsatisfiable (a vacuous proof), or if

@@ -438,93 +438,71 @@ pub(crate) fn entry_net_debit(
     )
 }
 
-/// Current directory and party tags, before checking historical evidence.
-fn directory_payer(ledger: &Ledger, entry_id: EntryId, account_id: AccountId) -> PayerResolution {
-    let candidate = |pid: PartyId| -> Option<PayerCandidate> {
-        let p = ledger.get_party(pid)?;
-        Some(PayerCandidate {
-            party_id: pid,
-            name: p.label().to_string(),
-        })
-    };
-
-    let creditors = ledger.creditors_of(account_id);
-    let account_member_creditors: Vec<_> = creditors
-        .iter()
-        .copied()
-        .filter(|&id| is_member(ledger, id))
-        .collect();
-    let entry_members: Vec<_> = ledger
-        .entry_parties(entry_id)
-        .iter()
-        .map(|ps| ps.party)
-        .filter(|&id| is_member(ledger, id))
-        .collect();
-    if account_member_creditors.is_empty() {
-        return PayerResolution::Unknown;
-    }
-    if creditors.len() == 1 {
-        let sole = account_member_creditors[0];
-        // If the entry also explicitly tags a different member, do not guess.
-        if entry_members.iter().any(|&m| m != sole) {
-            let mut ids: BTreeSet<PartyId> = BTreeSet::new();
-            ids.insert(sole);
-            ids.extend(entry_members);
-            return PayerResolution::Ambiguous {
-                candidates: ids.into_iter().filter_map(candidate).collect(),
-            };
-        }
-        return match candidate(sole) {
-            Some(c) => PayerResolution::Known {
-                party_id: c.party_id,
-                name: c.name,
-            },
-            None => PayerResolution::Unknown,
-        };
-    }
-
-    if let [id] = entry_members.as_slice()
-        && account_member_creditors.contains(id)
-        && let Some(c) = candidate(*id)
-    {
-        return PayerResolution::Known {
-            party_id: c.party_id,
-            name: c.name,
-        };
-    }
-    let mut ids: BTreeSet<_> = creditors.into_iter().collect();
-    ids.extend(entry_members);
-    PayerResolution::Ambiguous {
-        candidates: ids.into_iter().filter_map(candidate).collect(),
-    }
+/// Separate an account's first creditors from the party named on this
+/// particular purchase or payment. A later role change cannot rewrite
+/// the meaning of an existing tag. None means the current roles still
+/// describe the tag. Rebuilt on replay, never journaled as a new fact.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct PayerHistory {
+    pub(crate) creditors: Vec<PartyId>,
+    pub(crate) had_member_creditor: bool,
+    pub(crate) named_members: Option<Vec<PartyId>>,
 }
 
-/// Resolve a payer from the entry, creditor records and their history.
-/// Editing the directory cannot transfer a purchase or decide which of
-/// several people paid. An explicit tag can resolve a shared account.
+/// Only a current member creditor can be the payer. A sole original
+/// creditor is enough unless a tag conflicts. On a shared or reassigned
+/// account require one explicit member, never one survivor of a split.
+/// A recorded payment keeps the recipient it had at allocation.
 pub fn resolve_payer(ledger: &Ledger, entry: EntryId, account: AccountId) -> PayerResolution {
-    let current = directory_payer(ledger, entry, account);
-    let prior = ledger.recorded_members(entry, account);
-    if prior.is_empty() {
-        return current;
+    let creditors = ledger.creditors_of(account);
+    let eligible = |id| creditors.contains(&id) && is_member(ledger, id);
+    if !creditors.iter().copied().any(eligible) {
+        return PayerResolution::Unknown;
     }
-    let mut ids: BTreeSet<_> = prior.iter().copied().collect();
-    match &current {
-        PayerResolution::Known { party_id, .. } => {
-            if prior.contains(party_id)
-                && (prior.len() == 1 || ledger.entry_names_party(entry, *party_id))
-            {
-                return current;
-            }
-            ids.insert(*party_id);
+    let history = ledger.payer_history(entry, account);
+    let original = history.map_or(&[][..], |h| h.creditors.as_slice());
+    let previous = history.and_then(|h| h.named_members.as_deref());
+    let recipient = ledger.recorded_recipient(entry, account);
+    let parties = ledger.entry_parties(entry);
+    let named: Vec<_> = parties
+        .iter()
+        .map(|p| p.party)
+        .filter(|id| {
+            is_member(ledger, *id)
+                || previous.is_some_and(|ids| ids.contains(id))
+                || original.contains(id)
+                || creditors.contains(id)
+        })
+        .collect();
+    let inferred = match creditors.as_slice() {
+        [id] if original.is_empty() || original == [*id] => Some(*id),
+        _ => None,
+    };
+    let payer = match named.as_slice() {
+        [] => inferred,
+        [id] if parties.len() == 1
+            && eligible(*id)
+            && (inferred == Some(*id) || previous.is_none_or(|ids| ids.contains(id))) =>
+        {
+            Some(*id)
         }
-        PayerResolution::Ambiguous { candidates } => {
-            ids.extend(candidates.iter().map(|c| c.party_id));
-        }
-        PayerResolution::Unknown => return current,
+        _ => None,
+    };
+    if let Some(party_id) = payer
+        && recipient.is_none_or(|id| id == party_id)
+        && let Some(p) = ledger.get_party(party_id)
+    {
+        return PayerResolution::Known {
+            party_id,
+            name: p.label().to_owned(),
+        };
     }
+    let mut candidates = BTreeSet::from_iter(creditors);
+    candidates.extend(original);
+    candidates.extend(named);
+    candidates.extend(recipient);
     PayerResolution::Ambiguous {
-        candidates: ids
+        candidates: candidates
             .into_iter()
             .filter_map(|party_id| {
                 Some(PayerCandidate {

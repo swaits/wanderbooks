@@ -357,10 +357,8 @@ pub struct Ledger {
     /// reimbursement allocations): the one record a member-paid entry's
     /// reimbursement state is derived from (IZ-18, WB-ledger-15).
     entry_settles: std::collections::BTreeMap<EntryId, crate::reimbursements::EntrySettlement>,
-    /// Payer evidence before a directory or tag change. A singleton is
-    /// definite. Multiple candidates require an explicit party on the entry.
-    /// Rebuilt from journal order, without changing a posted line.
-    member_history: HashMap<(EntryId, AccountId), Vec<crate::PartyId>>,
+    /// Directory evidence for posted lines, reconstructed in journal order.
+    member_history: HashMap<(EntryId, AccountId), crate::reimbursements::PayerHistory>,
     /// What posted the entries the ledger's other state doesn't say
     /// ([`crate::evidence::Origin`]): an asset's disposal, a payroll tax
     /// remittance. Read by [`crate::evidence::requirement`].
@@ -4737,7 +4735,7 @@ impl Ledger {
 
     /// One entry's half of [`Self::set_entry_vendor`], checked already.
     fn tag_entry_vendor(&mut self, entry: EntryId, vendor: Option<VendorId>) {
-        self.remember_members(entry);
+        let previous = self.entry_party(entry);
         match vendor {
             Some(v) => {
                 self.entry_vendors.insert(entry, v);
@@ -4761,6 +4759,9 @@ impl Ledger {
                     self.entry_parties.remove(&entry);
                 }
             }
+        }
+        if previous != self.entry_party(entry) {
+            self.reset_member_tags(entry);
         }
     }
 
@@ -5511,7 +5512,7 @@ impl Ledger {
         vendor: Option<VendorId>,
     ) {
         for e in self.reversal_chain(entry) {
-            self.remember_members(e);
+            self.reset_member_tags(e);
             if shares.is_empty() {
                 self.entry_parties.remove(&e);
                 self.entry_vendors.remove(&e);
@@ -8970,64 +8971,83 @@ impl Ledger {
         }
     }
 
-    /// Freeze evidence just before it could change (WB-ledger-15). The
-    /// first identification may come after posting. Never bind a draft,
-    /// overwrite a known member, or resolve a shared purchase by removal.
+    /// Remember facts before a directory edit, never the answer inferred
+    /// from them (WB-ledger-15). The first creditors may be named after
+    /// posting. A party need not have acquired their Member role yet.
     fn remember_members(&mut self, entry: EntryId) {
-        use crate::PayerResolution::*;
         let Some(e) = self.entries.get(&entry) else {
             return;
         };
         if e.status() != EntryStatus::Posted || e.reversal_of().is_some() {
             return;
         }
+        let member = |id: &crate::PartyId| self.parties[id].roles.contains(&crate::Role::Member);
+        let tags: Vec<_> = self
+            .entry_parties(entry)
+            .iter()
+            .map(|p| p.party)
+            .filter(member)
+            .collect();
         for line in e.lines() {
             let account = line.account;
-            let key = (entry, account);
-            if self
-                .member_history
-                .get(&key)
-                .is_some_and(|ids| ids.len() == 1)
-                || !self
-                    .chart
-                    .get(account)
-                    .is_some_and(|a| a.account_type == AccountType::Liability)
+            if !self
+                .chart
+                .get(account)
+                .is_some_and(|a| a.account_type == AccountType::Liability)
             {
                 continue;
             }
-            match crate::reimbursements::resolve_payer(self, entry, account) {
-                Known { party_id, .. } => {
-                    self.member_history.insert(key, vec![party_id]);
+            let creditors = self.creditors_of(account);
+            let history = self.member_history.entry((entry, account)).or_default();
+            history.had_member_creditor |= creditors.iter().any(member);
+            if history.creditors.is_empty() {
+                history.creditors = creditors;
+            }
+            history.named_members.get_or_insert_with(|| tags.clone());
+        }
+    }
+
+    // A deliberate correction replaces the tag, including a mistaken
+    // member attribution. Clearing it leaves the creditor history intact.
+    fn reset_member_tags(&mut self, entry: EntryId) {
+        if let Some(e) = self.entries.get(&entry) {
+            for line in e.lines() {
+                if let Some(history) = self.member_history.get_mut(&(entry, line.account)) {
+                    history.named_members = None;
                 }
-                Ambiguous { candidates } => {
-                    self.member_history
-                        .entry(key)
-                        .or_insert_with(|| candidates.into_iter().map(|p| p.party_id).collect());
-                }
-                Unknown => {}
             }
         }
     }
 
-    pub(crate) fn recorded_members(&self, entry: EntryId, account: AccountId) -> &[crate::PartyId] {
-        self.member_history
-            .get(&(entry, account))
-            .map(Vec::as_slice)
-            .or_else(|| {
-                self.entry_settles
-                    .get(&entry)?
-                    .recipients
-                    .get(&account)
-                    .map(std::slice::from_ref)
-            })
-            .unwrap_or_default()
+    pub(crate) fn payer_history(
+        &self,
+        entry: EntryId,
+        account: AccountId,
+    ) -> Option<&crate::reimbursements::PayerHistory> {
+        self.member_history.get(&(entry, account))
+    }
+
+    pub(crate) fn recorded_recipient(
+        &self,
+        entry: EntryId,
+        account: AccountId,
+    ) -> Option<crate::PartyId> {
+        self.entry_settles
+            .get(&entry)?
+            .recipients
+            .get(&account)
+            .copied()
     }
 
     pub(crate) fn recorded_member_accounts(&self) -> impl Iterator<Item = AccountId> + '_ {
         self.entry_settles
             .values()
             .flat_map(|s| s.allocations.iter().flatten().map(|a| a.account_id))
-            .chain(self.member_history.keys().map(|&(_, id)| id))
+            .chain(
+                self.member_history
+                    .iter()
+                    .filter_map(|(&(_, id), h)| h.had_member_creditor.then_some(id)),
+            )
     }
 
     /// Derive the full reimbursement report as of `as_of` (WB-ledger-15).

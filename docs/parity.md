@@ -388,7 +388,7 @@ after restarting with both corrected drafts.
 
 | Area | Counterpart (a cross-check, not the spec) | Status | Notes |
 |---|---|---|---|
-| Member reimbursement allocations and report (`books.set_entry_settles`, `books.reimbursements`) | Pay back a member for business purchases | done | Bookspec law 50 and WB-ledger-15. The wire test compares every byte of `ledger-cli/tests/golden/reimbursements.csv` including two members, a partial payment, a reversal, reinstatement, signed excess, a separate debt and an unknown legacy amount. `ledger-core`, `ledger-store` and `ledger-package` each have `tests/reimbursements.rs`. |
+| Member reimbursement allocations and report (`books.set_entry_settles`, `books.reimbursements`) | Pay back a member for business purchases | done | Bookspec law 50 and WB-ledger-15. Store tests preserve the original creditors, distinguish party corrections from directory changes and check restart after changes to split purchases. The wire test compares every byte of `ledger-cli/tests/golden/reimbursements.csv` including two members, a partial payment, a reversal, reinstatement, signed excess, a separate debt and an unknown legacy amount. `ledger-core`, `ledger-store` and `ledger-package` each have `tests/reimbursements.rs`. |
 
 The feature `reimbursement_allocations` extends `entry.settles` with
 the liability, exact amount and validation date. The live check covers

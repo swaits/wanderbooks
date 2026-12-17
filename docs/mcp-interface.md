@@ -2236,6 +2236,12 @@ checks the text blob's presence and hash.
     the remainder unknown. Read `review_reason`, `review_credits` and
     `review_count` before relying on totals. A liability name can suggest
     a review and never establishes a member's identity.
+  - On a shared or reassigned liability, confirm who paid. Use
+    `books.set_entry_party` to record or correct the single member
+    creditor on the purchase and payment. Check the existing parties
+    first. Do not overwrite vendor information or splits to force a
+    match. Removing a creditor or role leaves ambiguous rows in review.
+    A tag correction cannot change an allocation's recorded recipient.
   - `status` accepts `all`, `open`, `unpaid`, `partial`, `paid`, `overpaid`,
     `legacy_linked` and `needs_review`. `payer` accepts a party id or name.
     Filtered totals include only selected expenses. Each `ledger_balance`

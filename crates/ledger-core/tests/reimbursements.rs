@@ -1742,3 +1742,102 @@ fn naming_a_card_does_not_hide_another_possible_card_payment() {
         "a review hint is not a confirmed card"
     );
 }
+
+#[test]
+fn retagging_both_entries_cannot_reassign_a_recorded_payment() {
+    let mut f = named_fixture();
+    let due = f.due_joint;
+    let [alice, bob] = f.l.creditors_of(due)[..] else {
+        panic!()
+    };
+    let expense = f.record(1, f.supplies, due, "100");
+    let payment = f.record(2, due, f.cash, "40");
+    let next = f.record(3, due, f.cash, "60");
+    for e in [expense, payment] {
+        f.l.set_entry_party(e, Some(alice)).unwrap();
+    }
+    f.link(payment, expense, due, "40", 2).unwrap();
+    let report = |f: &Fixture| f.l.reimbursements_report(d(2026, 3, 31), &[]).unwrap();
+    assert_eq!(report(&f).outstanding, dec("60"));
+    for e in [expense, payment, next] {
+        f.l.set_entry_party(e, Some(bob)).unwrap();
+    }
+    let r = report(&f);
+    assert_eq!(r.known_paid, dec("40"));
+    assert_eq!(r.expenses[0].open, None);
+    assert_eq!(r.review_credits, dec("100"));
+    assert_eq!(r.outstanding, Decimal::ZERO);
+    assert_eq!(
+        r.payments
+            .iter()
+            .find(|row| row.payment_id == payment)
+            .unwrap()
+            .payer
+            .known_party_id(),
+        None
+    );
+    assert!(f.link(next, expense, due, "60", 3).is_err());
+    for e in [expense, payment, next] {
+        f.l.set_entry_party(e, Some(alice)).unwrap();
+    }
+    assert_eq!(report(&f).outstanding, dec("60"));
+    f.link(next, expense, due, "60", 3).unwrap();
+    assert_eq!(report(&f).expenses[0].status, ReimbursementStatus::Paid);
+}
+
+#[test]
+fn directory_changes_cannot_transfer_a_claim_without_a_new_tag() {
+    use ledger_core::{PartyShare, resolve_payer};
+    let mut checked = 0;
+    for tags in 0..4_u8 {
+        let mut f = named_fixture();
+        let account = f.due_joint;
+        let parties = f.l.creditors_of(account);
+        assert_eq!(parties.len(), 2);
+        let entry = f.record(1, f.supplies, account, "100");
+        let shares: Vec<_> = parties
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| tags & (1 << i) != 0)
+            .map(|(_, id)| PartyShare::whole(*id))
+            .collect();
+        f.l.set_entry_parties(entry, &shares).unwrap();
+        // Each edit toggles either member role or either creditor link.
+        // Six edits cover both exit orders, a return and a second exit.
+        for edits in 0..4_u32.pow(6) {
+            let mut l = f.l.clone();
+            let expected = if tags.count_ones() == 1 {
+                Some(parties[tags.trailing_zeros() as usize])
+            } else {
+                None
+            };
+            for i in 0..6 {
+                let edit = (edits >> (2 * i)) & 3;
+                let id = parties[(edit & 1) as usize];
+                let p = l.get_party(id).unwrap();
+                if edit < 2 {
+                    l.set_party_creditor(id, account, !p.creditor_of.contains(&account))
+                        .unwrap();
+                } else {
+                    l.set_party_role(id, Role::Member, !p.roles.contains(&Role::Member))
+                        .unwrap();
+                }
+                let actual = resolve_payer(&l, entry, account).known_party_id();
+                if let Some(person) = actual {
+                    assert_eq!(
+                        Some(person),
+                        expected,
+                        "tags={tags}, edits={edits}, step={i}"
+                    );
+                    let current = l.get_party(person).unwrap();
+                    assert!(
+                        current.roles.contains(&Role::Member)
+                            && current.creditor_of.contains(&account)
+                    );
+                }
+                checked += 1;
+            }
+        }
+    }
+    assert_eq!(checked, 98_304);
+}

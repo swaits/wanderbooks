@@ -77,7 +77,13 @@ Backups need nothing installed: choose a backup folder in Wanderbooks
    answer against the tab before giving it any files. Ask it to draft a
    sample expense, attach a sample receipt and wait for you to review both.
    After you approve, the assistant can post if you gave it that permission.
-   Use the viewer to check the entry and report.
+   Use the viewer to check the entry and report. The
+   [practice exercise](practice.md) shows exactly how a $29 expense
+   affects cash and profit.
+
+The [0.1.1 preview](https://github.com/swaits/wanderbooks/releases/tag/v0.1.1)
+supports Claude Code and Codex. For the guided practice company or the
+card CSV preview in the exercise, use a newer build from `main`.
 
 Switching tabs changes what you see. An assistant already connected to
 another company keeps its existing permissions. Review or revoke them on

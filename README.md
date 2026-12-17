@@ -12,7 +12,44 @@ or usage. Check its terms before connecting.
 **Banking.** Wanderbooks records transactions and reconciles them to your
 statements. It cannot open a bank account, hold funds or move money.
 
-## What it is
+## Try the desktop preview
+
+1. [Download Wanderbooks for macOS, Windows or Linux](https://github.com/swaits/wanderbooks/releases).
+   **Use sample data only in the preview.** Follow the
+   [installation guide](docs/install.md) and the notes for your version.
+2. Explore Juniper Studio to see transactions, receipts and reports. To try
+   writing an entry, choose **Start with a practice company** if offered.
+   Otherwise create separate test books and give them a distinctive short
+   name such as `studio-practice`. The currency is permanent.
+3. Open **Books → Connect an assistant…** in that company. Check the
+   company name and short name before sending a request. Ask the assistant
+   to show the accounts and amounts and wait for your approval before posting.
+4. Inspect the draft and its receipt in the viewer. After approval, check
+   the posted entry and the change in the report.
+
+[Try a $29 sample expense](docs/practice.md) and check the result.
+A draft leaves profit unchanged. Posting the sample lowers profit and
+checking by $29.
+
+**Which version has which features?** The [0.1.1 preview](https://github.com/swaits/wanderbooks/releases/tag/v0.1.1)
+can connect to Claude Code or Codex. It already supports importing a
+standard bank CSV as drafts through an assistant. The practice guide,
+[card CSV preview](docs/practice.md#try-a-card-preview-without-importing),
+in-place draft category changes and itemized reimbursement report require
+a newer build from `main`. Ask your assistant to show you each amount
+and its direction before importing. It can flag possible duplicates and
+ask about mixed personal and business charges.
+
+Each company has its own ledger and assistant permissions. Switching tabs
+changes your view. It does not change the company an existing assistant
+session can reach. Review that company's connections before sharing access.
+A local assistant with other permissions on your computer can have access
+outside MCP. Information the assistant reads may go to its provider.
+
+See [the assistant interface](docs/mcp-interface.md) for the tool contracts,
+[project status](plan/STATUS.md) and [the roadmap](plan/roadmap.md).
+
+## How it works
 
 - **`ledger-core`** — the semantics engine. Exact decimal money, five
   account types, balanced journal entries, immutable posted log with
@@ -25,15 +62,14 @@ statements. It cannot open a bank account, hold funds or move money.
   store. Drafts are durable, corrupt projections self-heal.
 - **`ledger-mcp`** — the assistant interface. Its tools are served by the
   books server (`wanderbooks server`) on the data root's local sockets and
-  reached through the agents' bridge (`wanderbooks mcp --book ID`): draft →
-  preview → post workflow, server-side receipt
-  policy (>$25), anti-splitting detection, asset management, digest for
-  human review, plus read-only resources for dashboards.
+  reached through the assistant bridge (`wanderbooks mcp --book ID`).
+  The server checks drafts and receipt requirements, detects potential
+  splits and provides a digest for human review.
 - **`ledger-import`** — QuickBooks interop. Import bank/credit-card CSVs
   and chart-of-accounts CSVs; export IIF journal entries (for QuickBooks
   Desktop) and XLSX reports.
-- **`ledger-config`** — the company settings in a books dir's
-  `wanderbooks.toml`.
+- **`ledger-config`** — reads and exports settings in `wanderbooks.toml`
+  format. Each company's journal holds its current settings.
 - **`ledger-gui`** — the viewer: a read-only, live window on the books for owners and their
   accountant (GPUI). Answers first (cash, runway, profit, what needs
   attention), then every number drills down to its lines, its entry, the
@@ -62,33 +98,9 @@ oracles, never ship what they haven't demonstrated.
   until the P12 max-testing pass, D-33; not a CI job, D-59); fuzzing via
   cargo-fuzz (11.5M+ executions, zero crashes), weekly in CI.
 - GnuCash is *a* behavioral cross-check, never the authority and never
-  a code source (clean room, MIT OR Apache-2.0). Accounting principles,
-  proved, are the spec. Where any other program disagrees, we work out
+  a code source (clean room, MIT OR Apache-2.0). See the
+  [proofs and their limits](docs/verification.md). Where any other program disagrees, we work out
   from principles who is right.
-
-## Try the desktop preview
-
-1. [Download Wanderbooks for macOS, Windows or Linux](https://github.com/swaits/wanderbooks/releases).
-   Read the notes for the version you download. **Use sample data only in
-   the preview.** See the [installation guide](docs/install.md) for each platform.
-2. Explore Juniper Studio to see transactions, receipts and reports. To try
-   writing an entry, choose **Start with a practice company** if offered.
-   Otherwise create separate test books and give them a distinctive short
-   name such as `studio-practice`. The currency is permanent.
-3. Open **Books → Connect an assistant…** in that company. Check the
-   company name and short name before sending a request. Ask the assistant
-   to show the accounts and amounts and wait for your approval before posting.
-4. Inspect the draft and its receipt in the viewer. After approval, check
-   the posted entry and the change in the report.
-
-Each company has its own ledger and assistant permissions. Switching tabs
-changes your view. It does not change the company an existing assistant
-session can reach. Review that company's connections before sharing access.
-A local assistant with other permissions on your computer can have access
-outside MCP. Information the assistant reads may go to its provider.
-
-See [the assistant interface](docs/mcp-interface.md) for the tool contracts,
-[project status](plan/STATUS.md) and [the roadmap](plan/roadmap.md).
 
 ## Developing
 
@@ -111,7 +123,7 @@ just          # lists the recipes: check, build, prove, demo, ...
 ```
 crates/ledger-core/    # engine: money, accounts, journal, ledger, reports
 crates/ledger-store/   # journal + SQLite projection + blob store
-crates/ledger-mcp/     # MCP server: 129 tools, resources, handbook, receipt policy
+crates/ledger-mcp/     # MCP tools, resources, handbook, receipt policy
 crates/ledger-import/  # QBO CSV import, IIF/XLSX export
 crates/ledger-config/  # wanderbooks.toml company settings
 crates/ledger-cli/     # `wanderbooks`: the one executable (every mode)

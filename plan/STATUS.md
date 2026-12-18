@@ -1,5 +1,15 @@
 # STATUS — 2026-11-10: the evaluation batch: no money arithmetic outside the kernel in any crate, exact Decimal sums, four gates the build did not have
 
+## 2026-12-17: remote access design approved; relay deleted
+
+Stephen approved native Tailscale support (LocalAPI auto-detect, embedded
+tsnet for headless), Rune-style identity/policy authorization (pairing
+tokens only as Funnel fallback), read/write/admin scopes, audit log, and
+the GPUI GUI compiled to WASM for remote viewing. The relay
+(`docs/relay-deploy.md`, `plan/p15-app-and-relay.md`) is removed from the
+design — "your books never touch our servers." Full spec:
+`docs/remote-access.md`. Spike tsnet embedding and GPUI WASM maturity first.
+
 ## 2026-11-21: backups without git (plan/p15-app-and-relay.md section 9, D-91, D-92)
 
 Written on Linux; **nothing of the window's part, and nothing on Windows or

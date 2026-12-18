@@ -228,6 +228,7 @@ clone, with status. Rules:
 | `docs/parity.md` | Feature catalog and the non-regression floor |
 | `docs/capability-parity.md` | Parity vs the GSheet+GDrive system + the cutover rule |
 | `docs/mcp-interface.md` | The MCP tool surface: the primary interface spec |
+| `docs/remote-access.md` | Approved design: native Tailscale access, WASM remote GUI, relay deleted |
 | `docs/receipt-store.md` | Blob store + `ledger-store` SQLite persistence spec |
 | `docs/testing.md` | Every test layer, each unit's test record, and what P12 must mutate |
 | `docs/parties-and-attachments.md` | The party directory, roles, the TIN vault, attachments to any subject |
